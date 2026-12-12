@@ -455,12 +455,24 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       policy = p.policy;
       return true;
     };
+    const policyChangedOnDisk = (): boolean => {
+      let onDisk: string | undefined;
+      try {
+        onDisk = readFileSync(policyFile, "utf8");
+      } catch {}
+      if (onDisk === text) return false;
+      if (!out.needsYou.some((n) => n.reason_code === "policy_changed_during_sync")) {
+        out.needsYou.push({ reason_code: "policy_changed_during_sync", action: `${POLICY_FILE} changed while ${NAME} was syncing; ${NAME} did not write its edits over yours. Sync again.` });
+      }
+      return true;
+    };
     const persistPolicy = (next: string): boolean => {
       const p = parsePolicyAt(repo, next);
       if (p.errors.length) {
         out.needsYou.push({ reason_code: "policy_invalid", action: `${NAME} edits would leave ${POLICY_FILE} invalid (${p.errors[0]!.message}); they were not written. Sync again, or fix the file.` });
         return false;
       }
+      if (policyChangedOnDisk()) return false;
       writeAtomic(policyFile, next);
       text = next;
       policy = p.policy;
@@ -482,6 +494,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       }
     }
     await stage("intake", async () => {
+      if (policyChangedOnDisk()) return;
       if (pullState !== "fetch_failed") {
         const bundled = await ensureBundledSkill(repo, text, ctx);
         out.needsYou.push(...bundled.needsYou);
@@ -501,6 +514,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
           if (c.needsYou) out.needsYou.push(c.needsYou);
           continue;
         }
+        if (policyChangedOnDisk()) break;
         const r = await adopt(c, repo, text, { now, state, link: { prefer: device.linkKind } });
         if (r.text !== text) {
           text = r.text;

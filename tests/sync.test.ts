@@ -611,3 +611,24 @@ describe("status and log", () => {
     expect(Object.keys(journal[0]).sort()).toEqual(["after", "agent", "before", "event", "item", "layer", "reason_code", "scope", "timestamp"]);
   });
 });
+
+describe("sync policy hand edit", () => {
+  it("keeps a policy edit made mid-sync after sync read it, and asks the user to sync again", async () => {
+    const stale = "# policy\n# 4 \u00b7 External\n";
+    const bare = remote(stale);
+    const a = device("a", bare);
+    a.use();
+    const policyFile = join(a.clone, "enplace.toml");
+    const edited = "# policy\n# 4 \u00b7 External\n# hand edit\n";
+    // The first clock read follows the policy read and the source refresh, so the edit lands mid-sync.
+    let reads = 0;
+    const clock = () => {
+      if (++reads === 1) writeFileSync(policyFile, edited);
+      return later();
+    };
+    const r = await sync({ scope: "all", quiet: false }, a.deps({ clock }));
+    
+    expect(readFileSync(policyFile, "utf8")).toBe(edited);
+    expect(r.needsYou.map((n) => n.reason_code)).toContain("policy_changed_during_sync");
+  }, 90_000);
+});
