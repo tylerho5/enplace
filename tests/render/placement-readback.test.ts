@@ -1,9 +1,7 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { parse } from "smol-toml";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { checkoutAt, discoverCheckouts, type Checkout, type Device } from "../../src/device.js";
-import type { Runner } from "../../src/exec.js";
 import { parsePolicy } from "../../src/policy/parse.js";
 import { effective } from "../../src/policy/resolve.js";
 import type { Policy } from "../../src/policy/types.js";
@@ -11,6 +9,8 @@ import { applyLinks, planLinks } from "../../src/render/links.js";
 import { applyMcp, planMcp } from "../../src/render/mcp.js";
 import { applyOverrides, planOverrides, planUserOverrides } from "../../src/render/overrides.js";
 import { loadState } from "../../src/state.js";
+import { fakeClaude, loads } from "../../verify/delivery/agents.js";
+import { reportsOf } from "../../verify/delivery/reported.js";
 import { git, tempDir } from "../helpers/git.js";
 
 // The renderer's contract: whatever `explain` resolves visible for an (agent, checkout) is what the agent,
@@ -63,28 +63,13 @@ function checkout(rel: string, origin: string): string {
 
 const json = (p: string) => JSON.parse(readFileSync(p, "utf8"));
 const device = (): Device => ({ device: "t", repo: lib, searchRoots: [join(home, "code")], linkKind: "symlink" });
-const claudeUser = () => join(home, ".claude.json");
-const piUser = () => join(home, ".pi/agent/mcp-adapter.json");
 const codexUser = () => join(home, ".codex/config.toml");
 
 // Codex reads its project config only in trusted projects.
 function trust(dir: string) {
   const current = existsSync(codexUser()) ? readFileSync(codexUser(), "utf8") : "";
-  write(codexUser(), `${current}[projects."${dir}"]\ntrust_level = "trusted"\n`);
+  write(codexUser(), `${current}[projects.${JSON.stringify(dir)}]\ntrust_level = "trusted"\n`);
 }
-
-const fakeClaude: Runner = async (cmd, args, opts = {}) => {
-  expect(cmd).toBe("claude");
-  const doc = existsSync(claudeUser()) ? json(claudeUser()) : {};
-  const [, verb, , scope] = args;
-  const table = scope === "user" ? (doc.mcpServers ??= {}) : (((doc.projects ??= {})[opts.cwd!] ??= {}).mcpServers ??= {});
-  if (verb === "add-json") {
-    if (args[4]! in table) return { status: 1, stdout: "", stderr: "already exists" };
-    table[args[4]!] = JSON.parse(args[5]!);
-  } else delete table[args[4]!];
-  writeFileSync(claudeUser(), JSON.stringify(doc, null, 2));
-  return { status: 0, stdout: "", stderr: "" };
-};
 
 // Entries for mcp:ctx and skill:x; each takes reach keys written inline, and "" reaches everywhere.
 const entries = (ctx: string, x: string) =>
@@ -129,7 +114,7 @@ async function render(text: string, scope: string = "all"): Promise<Rendered> {
     out.outcomes.push(...ovRes.outcomes);
   }
   const mcp = await planMcp(policy, device(), scope, state, { getSecret: async () => null });
-  const mcpRes = await applyMcp(mcp.actions, state, { run: fakeClaude });
+  const mcpRes = await applyMcp(mcp.actions, state, { run: fakeClaude(home) });
   out.changed.push(...mcpRes.changed);
   out.needsYou.push(...mcp.needsYou, ...mcpRes.needsYou);
   out.untouched.push(...mcp.unchanged, ...mcpRes.unchanged);
@@ -137,105 +122,15 @@ async function render(text: string, scope: string = "all"): Promise<Rendered> {
   return out;
 }
 
-const folderSkills = (root: string): string[] => {
-  try {
-    return readdirSync(root).filter((n) => existsSync(join(root, n, "SKILL.md")));
-  } catch {
-    return [];
-  }
-};
-
-// The skill folders an agent would load in one checkout, after its own hide levers. Claude's skillOverrides
-// merges per name from user to checkout settings and disables the name for the whole checkout; Pi's "!folder"
-// and Codex's [[skills.config]] path entries disable only the repo copy, so the personal copy still wins.
-function nativeSkills(agent: string, wt: string): Set<string> {
-  const user = new Set<string>();
-  const project = new Set<string>();
-  const add = (into: Set<string>, names: string[]) => names.forEach((n) => into.add(n));
-  if (agent === "claude") {
-    add(user, folderSkills(join(home, ".claude/skills")));
-    add(project, folderSkills(join(wt, ".claude/skills")));
-    const over: Record<string, string> = {};
-    for (const f of [join(home, ".claude/settings.json"), join(wt, ".claude/settings.local.json")]) {
-      if (existsSync(f)) Object.assign(over, json(f).skillOverrides ?? {});
-    }
-    for (const [n, v] of Object.entries(over)) if (v === "off") { user.delete(n); project.delete(n); }
-    return new Set([...user, ...project]);
-  }
-  if (agent === "pi") {
-    add(user, folderSkills(join(home, ".agents/skills")));
-    add(user, folderSkills(join(home, ".pi/agent/skills")));
-    add(project, folderSkills(join(wt, ".agents/skills")));
-    add(project, folderSkills(join(wt, ".pi/skills")));
-    const settings = join(wt, ".pi/settings.json");
-    if (existsSync(settings)) {
-      const filter: unknown = json(settings).skills;
-      if (Array.isArray(filter)) for (const e of filter) if (typeof e === "string" && e.startsWith("!")) project.delete(e.slice(1));
-    }
-    return new Set([...user, ...project]);
-  }
-  if (agent === "codex") {
-    add(user, folderSkills(join(home, ".agents/skills")));
-    add(user, folderSkills(join(home, ".codex/skills")));
-    add(project, folderSkills(join(wt, ".agents/skills")));
-    if (existsSync(codexUser())) {
-      const t = parse(readFileSync(codexUser(), "utf8")) as { skills?: { config?: { path?: string; enabled?: boolean }[] } };
-      for (const c of t.skills?.config ?? []) {
-        const root = join(wt, ".agents/skills");
-        if (c.enabled === false && typeof c.path === "string" && c.path.startsWith(`${root}/`)) {
-          project.delete(c.path.slice(root.length + 1).split("/")[0]!);
-        }
-      }
-    }
-    return new Set([...user, ...project]);
-  }
-  return new Set();
-}
-
-function nativeMcp(agent: string, co: Checkout): Set<string> {
-  const out = new Set<string>();
-  if (agent === "claude") {
-    if (!existsSync(claudeUser())) return out;
-    const doc = json(claudeUser());
-    for (const n of Object.keys(doc.mcpServers ?? {})) out.add(n);
-    const project = doc.projects?.[realpathSync(co.path)] ?? doc.projects?.[co.path];
-    for (const n of Object.keys(project?.mcpServers ?? {})) out.add(n);
-    return out;
-  }
-  if (agent === "pi") {
-    if (existsSync(piUser())) for (const n of Object.keys(json(piUser()).mcpServers ?? {})) out.add(n);
-    const file = join(co.worktrees[0]!, ".pi/mcp-adapter.json");
-    if (existsSync(file)) {
-      for (const [n, v] of Object.entries(json(file).mcpServers ?? {})) {
-        const stub = typeof v === "object" && v !== null && Object.keys(v as object).length === 1 && (v as { disabled?: boolean }).disabled === true;
-        if (stub) out.delete(n);
-        else out.add(n);
-      }
-    }
-    return out;
-  }
-  if (agent === "codex") {
-    if (!existsSync(codexUser())) return out;
-    const t = parse(readFileSync(codexUser(), "utf8")) as { mcp_servers?: Record<string, { enabled?: boolean }> };
-    for (const [n, def] of Object.entries(t.mcp_servers ?? {})) if (def?.enabled !== false) out.add(n);
-    const project = join(co.path, ".codex/config.toml");
-    if (existsSync(project)) {
-      const p = parse(readFileSync(project, "utf8")) as { mcp_servers?: Record<string, { enabled?: boolean }> };
-      for (const [n, def] of Object.entries(p.mcp_servers ?? {})) {
-        if (def?.enabled === false) out.delete(n);
-        else out.add(n);
-      }
-    }
-    return out;
-  }
-  return out;
-}
+// What the agent loads, read back from its own files (verify/delivery/agents.ts states the model of each agent).
+const nativeSkills = (agent: "claude" | "pi" | "codex", wt: string): Set<string> => loads(agent, home, { dir: wt, checkout: wt }).skills;
+const nativeMcp = (agent: "claude" | "pi" | "codex", co: Checkout): Set<string> => loads(agent, home, { dir: co.worktrees[0]!, checkout: co.path }).mcp;
 
 // Every (agent, checkout) pair whose native visibility differs from the resolved one.
 async function mismatches(policy: Policy, checkouts: Checkout[]) {
   const out: string[] = [];
   for (const co of checkouts) {
-    for (const agent of ["claude", "pi", "codex"]) {
+    for (const agent of ["claude", "pi", "codex"] as const) {
       const want = effective(policy, agent, co.identity);
       const skills = nativeSkills(agent, co.worktrees[0]!);
       const mcp = nativeMcp(agent, co);
@@ -248,24 +143,12 @@ async function mismatches(policy: Policy, checkouts: Checkout[]) {
   return out;
 }
 
-// A mismatch is acceptable only when the run said something about that item: a needs-you naming a missing
-// lever, or an unchanged note about a path enplace is not allowed to touch.
-const REPORTED = new Set([
-  "tracked_path", "tracked_config", "tracked_check_failed", "tracked_settings", "cannot_enforce", "no_local_lever",
-  "pi_untrusted", "codex_untrusted", "skill_missing", "no_agent_root",
-  "personal_copy_unreachable", "policy_invalid",
-]);
-
+// A mismatch is acceptable only when the run said something about that item (verify/delivery/reported.ts).
 function unreported(view: Rendered, found: string[]): string[] {
-  const said = [
-    ...view.needsYou.filter((n) => REPORTED.has(n.reason_code)).map((n) => n.action),
-    ...view.untouched.filter((u) => REPORTED.has(u.reason_code)).flatMap((u) => u.items),
-  ].join("\n");
-  const word = (n: string) => new RegExp(`(^|[^\\w-])${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[^\\w-])`);
+  const notes = { needsYou: view.needsYou, unchanged: view.untouched };
   return found.filter((line) => {
     const name = /(?:skill|mcp):([^\s:]+)/.exec(line)?.[1];
-    if (!name) return true;
-    return !(said.includes(`skill:${name}`) || said.includes(`mcp:${name}`) || word(name).test(said));
+    return !name || reportsOf(notes, name).length === 0;
   });
 }
 
@@ -345,7 +228,7 @@ describe("resolved visibility matches the native files", () => {
     git(a, "add", ".agents/skills/x", ".claude/skills/x");
     git(a, "commit", "-q", "-m", "team skill");
     const view = await render(DENY_A);
-    for (const agent of ["claude", "pi", "codex"]) expect(nativeSkills(agent, a).has("x")).toBe(false);
+    for (const agent of ["claude", "pi", "codex"] as const) expect(nativeSkills(agent, a).has("x")).toBe(false);
     expect(nativeSkills("pi", b).has("x")).toBe(true);
     expect(unreported(view, await mismatches(view.policy, await discoverCheckouts(device())))).toEqual([]);
   });
