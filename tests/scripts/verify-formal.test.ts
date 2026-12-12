@@ -112,11 +112,14 @@ describe("command line", () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
-  test("no model and no --all lists the models and exits without needing SKILL_DIR", () => {
-    expect(vf.main([], {}, fixture())).toBe(0);
+  test("no model and no --all lists the models and the toolkit folder without fetching it", () => {
+    const cache = tempDir();
+    expect(vf.main([], { XDG_CACHE_HOME: cache }, fixture())).toBe(0);
     expect(out).toContain("Alpha");
     expect(out).toContain("Beta");
     expect(out).toContain("--changed");
+    expect(out).toContain(join(cache, "enplace-verify-formal", vf.TOOLKIT.pin));
+    expect(readdirSync(cache)).toEqual([]);
   });
 
   test("an unknown model is refused with the list", () => {
@@ -130,14 +133,15 @@ describe("command line", () => {
     expect(err).toContain("--mutations needs a model name or --all");
   });
 
-  test("a named model stops with a clear message when SKILL_DIR is unset", () => {
-    expect(vf.main(["Alpha"], {}, fixture(), "linux")).toBe(2);
+  test("a SKILL_DIR override without the toolkit scripts is refused before anything runs", () => {
+    expect(vf.main(["Alpha"], { SKILL_DIR: tempDir() }, fixture(), "linux")).toBe(2);
     expect(out).toContain("Verifying Alpha (smoke)");
-    expect(err).toContain("SKILL_DIR");
+    expect(out).not.toContain("Fetching");
+    expect(err).toContain("has no scripts/tlc-matrix.sh");
   });
 
   test("--full is reported in the tier", () => {
-    vf.main(["Alpha", "--full"], {}, fixture(), "linux");
+    vf.main(["Alpha", "--full"], { SKILL_DIR: tempDir() }, fixture(), "linux");
     expect(out).toContain("Verifying Alpha (full)");
   });
 
@@ -155,7 +159,7 @@ describe("command line", () => {
     writeFileSync(join(root, "src/repo.ts"), "export {};\n");
     git(root, "add", ".");
 
-    expect(vf.main(["--changed"], {}, root, "linux")).toBe(2);
+    expect(vf.main(["--changed"], { SKILL_DIR: tempDir() }, root, "linux")).toBe(2);
     expect(out).toContain("Verifying Gamma (smoke)");
     expect(out).not.toContain("Alpha");
   });
@@ -181,7 +185,7 @@ describe("command line", () => {
     git(root, "add", ".");
     git(root, "commit", "-q", "-m", "branch work");
 
-    expect(vf.main(["--changed"], {}, root, "linux")).toBe(2);
+    expect(vf.main(["--changed"], { SKILL_DIR: tempDir() }, root, "linux")).toBe(2);
     expect(out).toContain("Verifying Gamma (smoke)");
     expect(out).not.toContain("Alpha");
   });
