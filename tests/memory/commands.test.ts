@@ -9,6 +9,7 @@ import { memoryInstall } from "../../src/memory/install.js";
 import { exitCode } from "../../src/output.js";
 import { saveMemoryState, loadMemoryState } from "../../src/memory/state.js";
 import { memoryStatus } from "../../src/memory/status.js";
+import { withLock } from "../../src/repo.js";
 import { saveState, loadState } from "../../src/state.js";
 import { git, tempDir } from "../helpers/git.js";
 
@@ -140,6 +141,22 @@ describe("memory install", () => {
     expect(Object.keys(parseMemoryConfig(git(bare, "show", "main:memory.toml")).devices).sort()).toEqual(["box", "other"]);
     expect(codes(r)).toEqual([]);
     expect(calls.some((c) => c[0] === "launchctl" && c[1] === "bootstrap")).toBe(true);
+  });
+
+  // A sync saves owned.json under the lock; memory install's own load and save of it must not interleave with one.
+  it("holds the sync lock while it records the restarted watcher", async () => {
+    const bare = bareRepo("mem", `central = ${JSON.stringify(`remote:${join(root, "mem.git")}`)}\n\n[devices.other]\n`);
+    const state = loadState();
+    state.keys["service:darwin:watch"] = "stale";
+    saveState(state);
+    const tries: unknown[] = [];
+    const run: Runner = async (cmd, args, opts) => {
+      if (cmd === "launchctl" && args[0] === "bootstrap") tries.push(await withLock(() => "ran"));
+      return fakeRun(cmd, args, opts);
+    };
+    await memoryInstall({ repoUrl: bare, dryRun: false }, { ...deps(), run });
+    expect(tries.length).toBeGreaterThan(0);
+    expect(tries.every((t) => t === "busy")).toBe(true);
   });
 
   it("refuses a target path that is not a clone of the repo", async () => {
