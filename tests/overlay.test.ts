@@ -5,7 +5,7 @@ import { checkoutAt, type Device } from "../src/device.js";
 import { editFile } from "../src/fsedit.js";
 import { gitHook } from "../src/hooks/git.js";
 import { readJournal } from "../src/journal.js";
-import { inspectOverlays, OverlayBusyError, overlayWriter, parkOverlays, preflightOverlays, readOverlay, settleOverlays } from "../src/overlay.js";
+import { inspectOverlays, OverlayBusyError, OverlayHandEditedError, overlayGate, overlayWriter, parkOverlays, preflightOverlays, readOverlay, settleOverlays } from "../src/overlay.js";
 import { unreadOverlay } from "../src/overlay-readers.js";
 import { parsePolicy } from "../src/policy/parse.js";
 import { activeAgents, loadRegistry } from "../src/agents/registry.js";
@@ -599,10 +599,37 @@ describe("editFile with an overlay", () => {
   it("writes nothing when git's index is locked", async () => {
     writeFileSync(join(repo, ".git/index.lock"), "");
     const state = loadState();
-    const write = overlayWriter(state, piFile(), { worktree: repo, rel: ".pi/settings.json", base: "x" });
+    const write = overlayWriter(state, piFile(), { worktree: repo, rel: ".pi/settings.json", base: git(repo, "rev-parse", ":.pi/settings.json") });
     await expect(editFile(piFile(), () => "{}\n", { overlay: write })).rejects.toBeInstanceOf(OverlayBusyError);
     expect(read(piFile())).toBe(BASE);
     expect(readOverlay(state, piFile())).toBeNull();
     expect(readdirSync(join(repo, ".pi"))).toEqual(["settings.json"]);
+  });
+
+  it("refuses a hand edit made after the gate checked the file", async () => {
+    const state = loadState();
+    const gate = await overlayGate(repo, piFile(), state);
+    if (gate.kind !== "overlay") throw new Error(`expected an overlay gate, got ${gate.kind}`);
+    const mine = `{\n  "theme": "light"\n}\n`;
+    write(piFile(), mine);
+    const edit = editFile(piFile(), (cur) => cur!.replace("}", `, "skills": ["!pr"]}`), { overlay: overlayWriter(state, piFile(), gate) });
+    await expect(edit).rejects.toBeInstanceOf(OverlayHandEditedError);
+    expect(read(piFile())).toBe(mine);
+    expect(flagged()).toBe(false);
+    expect(readOverlay(state, piFile())).toBeNull();
+    expect(readdirSync(join(repo, ".pi"))).toEqual(["settings.json"]);
+  });
+
+  it("reports a hand edit made between plan and apply as needing you, and keeps it", async () => {
+    const { policy } = parsePolicy(POLICY, readdirSync(lib));
+    const state = loadState();
+    const plan = await planOverrides(policy, device(), await checkoutAt(repo), state);
+    const mine = `{\n  "theme": "light"\n}\n`;
+    write(piFile(), mine);
+    const res = await applyOverrides(plan.actions, state);
+    expect(codes(res.needsYou)).toEqual(["overlay_hand_edited"]);
+    expect(read(piFile())).toBe(mine);
+    expect(flagged()).toBe(false);
+    expect(readOverlay(state, piFile())).toBeNull();
   });
 });

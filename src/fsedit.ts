@@ -192,7 +192,8 @@ export interface EditOptions {
   // For tests and callers that resolve git themselves.
   gitBin?: string;
   // Lets a tracked path through: runs after the re-read, before the rename, and must set the skip-worktree flag or throw.
-  overlay?: (next: string) => Promise<void>;
+  // `current` is the content the rename replaces.
+  overlay?: (next: string, current: string | null) => Promise<void>;
 }
 
 // undefined keeps the file, null deletes it. Re-reads before replacing and retries once if the file moved underneath.
@@ -226,7 +227,7 @@ export async function editFile(given: string, transform: Transform, opts: EditOp
         await rm(tmp, { force: true });
         continue;
       }
-      await overlay?.(next);
+      await overlay?.(next, current);
       await rename(tmp, path);
     } catch (e) {
       // A failed write must not leave the new content beside the destination.

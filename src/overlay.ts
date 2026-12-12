@@ -197,11 +197,22 @@ export class OverlayBusyError extends Error {
   }
 }
 
-// The step editFile runs just before its rename: record the bytes, then set the flag. A failed flag rolls the record back.
+export class OverlayHandEditedError extends Error {
+  constructor(readonly path: string) {
+    super(handEditedText(path));
+    this.name = "OverlayHandEditedError";
+  }
+}
+
+// The step editFile runs just before its rename: refuse unless `current` (the bytes it is about to replace) is still
+// what the gate saw, then record the new bytes and set the flag. A failed flag rolls the record back.
 export function overlayWriter(state: State, file: string, g: { worktree: string; rel: string; base: string }) {
-  return async (next: string): Promise<void> => {
+  return async (next: string, current: string | null): Promise<void> => {
     const prev = state.keys[key(file)];
     const had = readOverlay(state, file);
+    // editFile has just re-read the file and found `current`, so hashing the file through git's filters hashes the same bytes.
+    const mine = current !== null && (sha256(Buffer.from(current, "utf8")) === had?.wrote || (await contentBlob(g.worktree, g.rel)) === g.base);
+    if (!mine) throw new OverlayHandEditedError(file);
     putOverlay(state, file, { worktree: g.worktree, rel: g.rel, base: g.base, wrote: sha256(Buffer.from(next, "utf8")) });
     const blocked = saveState(state);
     const r = blocked ? null : await flag(g.worktree, g.rel, true);
