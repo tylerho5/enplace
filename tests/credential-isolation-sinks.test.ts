@@ -10,7 +10,7 @@ import { importMachine } from "../src/importer.js";
 import { redactUrl } from "../src/redact.js";
 import { journalFile } from "../src/journal.js";
 import { renderJson, renderText } from "../src/output.js";
-import { CREDENTIAL_WORDS, inlineCredential, nativeCredential, parsePolicy, urlCredential } from "../src/policy/parse.js";
+import { CREDENTIAL_WORDS, inlineCredential, nativeCredential, parsePolicy, sourceUrlCredential, urlCredential } from "../src/policy/parse.js";
 import { loadState } from "../src/state.js";
 import { sync, type SyncDeps } from "../src/sync.js";
 import { run } from "../src/cli.js";
@@ -292,9 +292,36 @@ describe("install never prints a repository credential from a url fragment", () 
     }
   });
 
-  it("leaves a plain anchor fragment and a local path alone", () => {
-    expect(redactUrl("https://h/x.git#readme")).toBe("https://h/x.git#readme");
+  it("leaves a URL without userinfo, query or fragment and a local path alone", () => {
+    expect(redactUrl("https://h/x.git")).toBe("https://h/x.git");
     expect(redactUrl("/local/path/skills.git")).toBe("/local/path/skills.git");
+  });
+
+  // The source-add refusal prints redactUrl(repo) for whatever sourceUrlCredential flags, so each part that
+  // classifier inspects has to be masked, whatever its name or shape.
+  it.each([
+    ["a bare opaque query", "https://h.example/x.git?glpat-abcdefghij1234567890", ["glpat-abcdefghij1234567890"]],
+    ["a query parameter with an ordinary name", "https://h.example/x.git?code=abc123", ["abc123"]],
+    ["an ordinary query parameter after another", "https://h.example/x.git?a=1&sid=s3cr3tv4lue", ["s3cr3tv4lue"]],
+    ["a bare fragment", "https://h.example/x.git#abc123", ["abc123"]],
+    ["a word fragment", "https://h.example/x.git#readme", ["readme"]],
+    ["a fragment parameter with an ordinary name", "https://h.example/x.git#state=abc123", ["abc123"]],
+    ["a query and a fragment", "https://h.example/x.git?code=abc123#frag456", ["abc123", "frag456"]],
+    ["a username only", "https://tok9876@h.example/x.git", ["tok9876"]],
+    ["a username and password", "https://alice:pw5555@h.example/x.git", ["alice", "pw5555"]],
+    ["an ssh URL with a password", "ssh://git:pw5555@h.example/x.git", ["pw5555"]],
+    ["an ssh URL with a query", "ssh://git@h.example/x.git?code=abc123", ["abc123"]],
+  ])("masks %s that the source classifier flags", (_label, url, secrets) => {
+    expect(sourceUrlCredential(url)).toBe(true);
+    const out = redactUrl(url);
+    for (const s of secrets) expect(out).not.toContain(s);
+    expect(out).toContain("h.example/x.git");
+  });
+
+  it("masks a flagged URL inside free text and keeps the text around it", () => {
+    const out = redactUrl("fatal: unable to access 'https://h.example/x.git?code=abc123': 403");
+    expect(out).not.toContain("abc123");
+    expect(out).toMatch(/^fatal: unable to access 'https:\/\/h\.example\/x\.git\?.*': 403$/);
   });
 });
 
