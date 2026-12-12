@@ -251,11 +251,11 @@ type ReplayOp =
   | { kind: "reach"; item: string; was: Reach | null; reach: Reach | null }
   | { kind: "repo_copy"; item: string; was: Reach | null; reach: Reach | null }
   | { kind: "group"; name: string; was: string[] | null; repos: string[] | null }
-  | { kind: "mcp"; name: string; def: McpDef }
-  | { kind: "skill"; name: string; def: SkillSettings }
-  | { kind: "export"; repo: string; skills: Record<string, string> }
+  | { kind: "mcp"; name: string; was: McpDef | null; def: McpDef | null }
+  | { kind: "skill"; name: string; was: SkillSettings | null; def: SkillSettings | null }
+  | { kind: "export"; repo: string; was: Record<string, string | null>; skills: Record<string, string> }
   | { kind: "source"; alias: string; def: SourceFields | null }
-  | { kind: "source_fields"; alias: string; set: Partial<SourceFields>; def: SourceFields }
+  | { kind: "source_fields"; alias: string; was: Partial<SourceFields>; set: Partial<SourceFields>; def: SourceFields }
   | { kind: "follow"; move: FollowMove };
 
 const sortKeys = (v: unknown): unknown =>
@@ -264,11 +264,16 @@ const canon = (v: unknown) => JSON.stringify(sortKeys(v));
 
 function opsBetween(before: Policy, after: Policy, moves: FollowMove[]): ReplayOp[] {
   const ops: ReplayOp[] = [];
-  for (const [name, def] of Object.entries(after.mcp)) {
-    if (canon(before.mcp[name]) !== canon(def)) ops.push({ kind: "mcp", name, def });
+  // A removed definition replays as a check-only op (def null); the reach op that follows deletes the entry.
+  for (const name of new Set([...Object.keys(before.mcp), ...Object.keys(after.mcp)])) {
+    const was = before.mcp[name] ?? null;
+    const def = after.mcp[name] ?? null;
+    if (canon(was) !== canon(def)) ops.push({ kind: "mcp", name, was, def });
   }
-  for (const [name, def] of Object.entries(after.skills)) {
-    if (canon(before.skills[name]) !== canon(def)) ops.push({ kind: "skill", name, def });
+  for (const name of new Set([...Object.keys(before.skills), ...Object.keys(after.skills)])) {
+    const was = before.skills[name] ?? null;
+    const def = after.skills[name] ?? null;
+    if (canon(was) !== canon(def)) ops.push({ kind: "skill", name, was, def });
   }
   const fields = (d: Policy["sources"][string] | undefined): SourceFields | null => {
     if (!d) return null;
@@ -291,7 +296,7 @@ function opsBetween(before: Policy, after: Policy, moves: FollowMove[]): ReplayO
     const deliberate = changed.includes("follow") || (changed.includes("pin") && !move);
     if (move && !deliberate) ops.push({ kind: "follow", move });
     const keys = [...changed.filter((k) => k !== "pin" && k !== "follow"), ...(deliberate ? (["pin", "follow"] as const) : [])];
-    if (keys.length) ops.push({ kind: "source_fields", alias, set: Object.fromEntries(keys.map((k) => [k, now[k]])), def: now });
+    if (keys.length) ops.push({ kind: "source_fields", alias, was: Object.fromEntries(keys.map((k) => [k, was[k]])), set: Object.fromEntries(keys.map((k) => [k, now[k]])), def: now });
   }
   for (const name of new Set([...Object.keys(before.groups), ...Object.keys(after.groups)])) {
     const was = before.groups[name] ?? null;
@@ -311,7 +316,7 @@ function opsBetween(before: Policy, after: Policy, moves: FollowMove[]): ReplayO
   for (const [repo, skills] of Object.entries(after.exports)) {
     const was = before.exports[repo] ?? {};
     const changed = Object.fromEntries(Object.entries(skills).filter(([k, v]) => was[k] !== v));
-    if (Object.keys(changed).length) ops.push({ kind: "export", repo, skills: changed });
+    if (Object.keys(changed).length) ops.push({ kind: "export", repo, was: Object.fromEntries(Object.keys(changed).map((k) => [k, was[k] ?? null])), skills: changed });
   }
   return ops;
 }
@@ -345,13 +350,39 @@ function applyOp(text: string, op: ReplayOp, start: Policy, library: string[], s
       if (canon(current) !== canon(op.was)) throw new Error(`cannot replay group ${op.name}: the remote changed it too`);
       return setGroup(text, op.name, op.repos);
     }
-    case "mcp": return defineItem(text, `mcp:${op.name}`, op.def);
-    case "skill": return defineItem(text, `skill:${op.name}`, op.def);
-    case "export": return setExport(text, op.repo, op.skills);
+    case "mcp": {
+      const current = start.mcp[op.name] ?? null;
+      if (canon(current) === canon(op.def)) return text;
+      if (canon(current) !== canon(op.was)) throw new Error(`cannot replay mcp:${op.name}: the remote changed its definition too`);
+      return op.def ? defineItem(text, `mcp:${op.name}`, op.def) : text;
+    }
+    case "skill": {
+      const current = start.skills[op.name] ?? null;
+      if (canon(current) === canon(op.def)) return text;
+      if (canon(current) !== canon(op.was)) throw new Error(`cannot replay skill:${op.name}: the remote changed its definition too`);
+      return op.def ? defineItem(text, `skill:${op.name}`, op.def) : text;
+    }
+    case "export": {
+      const current = start.exports[op.repo] ?? {};
+      const todo = Object.fromEntries(Object.entries(op.skills).filter(([k, v]) => {
+        if (current[k] === v) return false;
+        if ((current[k] ?? null) !== op.was[k]) throw new Error(`cannot replay the export of ${k} to ${op.repo}: the remote changed it too`);
+        return true;
+      }));
+      return Object.keys(todo).length ? setExport(text, op.repo, { ...current, ...todo }) : text;
+    }
     case "source": return writeSource(text, op.alias, op.def);
     case "source_fields": {
       const current = sourceAt(op.alias);
-      return writeSource(text, op.alias, current ? { ...current, ...op.set } : op.def);
+      if (!current) return writeSource(text, op.alias, op.def);
+      const todo = Object.fromEntries(Object.entries(op.set).filter(([k, v]) => {
+        const key = k as keyof SourceFields;
+        if (canon(current[key]) === canon(v)) return false;
+        // A deliberate update of pin and follow replays over the remote's own move.
+        if (key !== "pin" && key !== "follow" && canon(current[key]) !== canon(op.was[key])) throw new Error(`cannot replay source ${op.alias}: the remote changed ${k} too`);
+        return true;
+      }));
+      return Object.keys(todo).length ? writeSource(text, op.alias, { ...current, ...todo }) : text;
     }
     // A follow move lands only where the remote still follows from the same pin; elsewhere the remote's pin
     // stands and the next sync recomputes the move from the remote's follow.
