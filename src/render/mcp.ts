@@ -17,7 +17,7 @@ import { setPath } from "../jsonedit.js";
 import { NAME } from "../name.js";
 import { agentLabel, type Change, type NeedsYou, type Unchanged } from "../output.js";
 import { blobText } from "../gitindex.js";
-import { handEditedText, OverlayBusyError, OverlayHandEditedError, overlayGate, overlayWriter, parkedReason } from "../overlay.js";
+import { OverlayBusyError, OverlayHandEditedError, overlayGate, overlayWriter, parkedReason } from "../overlay.js";
 import { effective, explain, repoChoice } from "../policy/resolve.js";
 import type { McpDef, Policy } from "../policy/types.js";
 import { getSecret, secretsInBothStores, SecretLocked, UNLOCK_ADVICE, type DoubleStored } from "../secrets.js";
@@ -819,7 +819,7 @@ export async function applyMcp(actions: McpAction[], state: State, opts: McpAppl
       return;
     }
     if (e instanceof OverlayHandEditedError) {
-      out.needsYou.push({ reason_code: "overlay_hand_edited", action: handEditedText(path) });
+      out.needsYou.push({ reason_code: "overlay_hand_edited", action: e.message });
       out.outcomes.push({ item, agent, scope, layer: "config", before: "unchanged", after: "unchanged", state: "failed", reason_code: "overlay_hand_edited", file: path });
       return;
     }

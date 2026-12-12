@@ -15,7 +15,7 @@ import { agentLabel, type Change, type NeedsYou, type Unchanged } from "../outpu
 import { effective, repoChoice } from "../policy/resolve.js";
 import type { Policy } from "../policy/types.js";
 import { blobText } from "../gitindex.js";
-import { handEditedText, OverlayBusyError, OverlayHandEditedError, overlayGate, overlayWriter, parkedReason } from "../overlay.js";
+import { OverlayBusyError, OverlayHandEditedError, overlayGate, overlayWriter, parkedReason } from "../overlay.js";
 import { saveState, type State } from "../state.js";
 import { mcpLocation, ownedAt } from "../surfaces.js";
 import { gitPath } from "../worktrees.js";
@@ -486,7 +486,7 @@ export async function applyOverrides(actions: OverrideAction[], state: State): P
     if (e instanceof OverlayBusyError) {
       out.unchanged.push({ items: [], reason_code: "index_busy", reason: `git's index was busy, so ${NAME} wrote nothing to ${path}; the next sync tries again` });
     } else if (e instanceof OverlayHandEditedError) {
-      out.needsYou.push({ reason_code: "overlay_hand_edited", action: handEditedText(path) });
+      out.needsYou.push({ reason_code: "overlay_hand_edited", action: e.message });
       out.outcomes.push({ item: "", agent, scope, layer: "config", before: "unchanged", after: "unchanged", state: "failed", reason_code: "overlay_hand_edited", file: path });
     } else if (e instanceof TrackedCheckError) {
       out.needsYou.push({ reason_code: "tracked_check_failed", action: `${path}: git could not check tracked status; nothing was written. Fix the checkout, then sync again.` });
