@@ -33,9 +33,11 @@ export interface Cell {
 // The reason codes of the notes about the item; `all` keeps codes outside REPORTED too.
 export function reportsOf(run: Notes, name: string, all = false, cell?: Cell): string[] {
   const keep = (code: string) => all || REPORTED.has(code);
+  // A note that names an agent or a repo scope speaks only to that agent and repo; one that names neither speaks to all.
+  const reaches = (n: Notes["needsYou"][number]) =>
+    !cell || ((!n.agent || n.agent === cell.agent) && (!n.scope?.startsWith("repo:") || n.scope === `repo:${cell.repo}`));
   const about = (n: Notes["needsYou"][number]) =>
-    names(n.action, name) ||
-    (!!cell && !!FOLDER_WIDE[n.reason_code]?.includes(cell.kind) && n.agent === cell.agent && cell.repo !== null && n.scope === `repo:${cell.repo}`);
+    reaches(n) && (names(n.action, name) || (!!cell && !!FOLDER_WIDE[n.reason_code]?.includes(cell.kind) && n.agent === cell.agent && cell.repo !== null && n.scope === `repo:${cell.repo}`));
   const codes = [
     ...run.needsYou.filter((n) => keep(n.reason_code) && about(n)).map((n) => n.reason_code),
     ...run.unchanged.filter((u) => keep(u.reason_code) && u.items.some((i) => names(i, name))).map((u) => u.reason_code),

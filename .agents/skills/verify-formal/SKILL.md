@@ -80,6 +80,7 @@ All unreported on the code at the sync commit below:
 3. Antigravity loads repo a's committed skill copy where the policy says off: it has no lever and nothing reports `cannot_enforce`.
 4. After `--here` in repo a, Pi, Codex and Antigravity keep a skill there that the policy now excludes: demotion waits for a full sync.
 5. Antigravity never loads a server reached "only repo a": it has no project MCP file and nothing reports it.
+6. Pi and Codex load a "user scope only" server in an undiscovered repo where the policy says off: the hide is written only in discovered checkouts, and the `cannot_enforce` notes for this server name other agents and repos a and b.
 
 ### Coverage record
 
