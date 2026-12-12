@@ -40,13 +40,26 @@ const URL_LIKE = /^[a-z][a-z0-9+.-]*:\/\//i;
 export const CREDENTIAL_WORDS = ["token", "key", "secret", "password", "auth", "credential", "cookie"];
 const AUTH_HEADER = /^(authorization|proxy-authorization|cookie|set-cookie)$/i;
 
-const opaqueSegment = (seg: string) => seg.length >= 20 && /[A-Za-z]/.test(seg) && /\d/.test(seg);
+// Well-known credential prefixes. A value starting with one and carrying a body of TOKEN_BODY_MIN or more
+// characters is a token; a shorter tail is more likely a package or product name (`sk-learn-mcp`).
+const TOKEN_PREFIXES = ["sk-", "sk_live", "sk_test", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-", "xox", "AKIA", "AIza"];
+const TOKEN_BODY_MIN = 16;
+const tokenValue = (v: string): boolean => TOKEN_PREFIXES.some((p) => v.startsWith(p) && /^[\w-]+$/.test(v) && v.length - p.length >= TOKEN_BODY_MIN);
+
+// A URL path segment that reads as a token: a known prefix, 32 or more hex characters, or 20 or more characters
+// mixing letters and digits. Letters-only names and short ids stay allowed.
+const opaqueSegment = (seg: string) =>
+  tokenValue(seg) || /^[0-9a-f]{32,}$/i.test(seg) || (seg.length >= 20 && /[A-Za-z]/.test(seg) && /\d/.test(seg));
+
+// Whole-word credential names that do not end in a credential word: `--pat`, `--bearer`, `--pwd`.
+const CREDENTIAL_NAME_WORDS = ["pat", "pwd", "passwd", "bearer"];
 
 // A name is credential-marked when one of its words ends in a credential word, so `apiKey`, `x-api-key` and
 // `client_secret` count and `searchKeywords`, `keystore` and `author` do not.
 const CREDENTIAL_WORD_END = new RegExp(`(?:${CREDENTIAL_WORDS.join("|")}|authorization)s?$`, "i");
 const credentialName = (name: string) =>
-  AUTH_HEADER.test(name) || name.split(/[_.\-\s]+|(?<=[a-z0-9])(?=[A-Z])/).some((w) => CREDENTIAL_WORD_END.test(w));
+  AUTH_HEADER.test(name) ||
+  name.split(/[_.\-\s]+|(?<=[a-z0-9])(?=[A-Z])/).some((w) => CREDENTIAL_WORD_END.test(w) || CREDENTIAL_NAME_WORDS.includes(w.toLowerCase()));
 
 // "name=value" pairs whose name is credential-marked, in a query string or a fragment.
 const credentialParams = (text: string): boolean =>
@@ -102,7 +115,7 @@ const flagCredential = (name: string, value: string | undefined): boolean => {
   if (credentialName(name) && value !== undefined && value !== "") return true;
   if (value === undefined) return false;
   if (/^headers?$/i.test(name)) return headerCredential(value) || urlCredential(value) || assignmentCredential(value);
-  return urlCredential(value) || assignmentCredential(value);
+  return urlCredential(value) || assignmentCredential(value) || tokenValue(value);
 };
 
 const hasText = (v: unknown): boolean =>
@@ -111,15 +124,15 @@ const hasText = (v: unknown): boolean =>
 // A native key with text under a credential-named key (a header, a token, a clientSecret), or a value the url,
 // header or argument checks mark.
 export function nativeCredential(v: unknown): boolean {
-  if (typeof v === "string") return urlCredential(v) || headerCredential(v) || assignmentCredential(v);
+  if (typeof v === "string") return urlCredential(v) || headerCredential(v) || assignmentCredential(v) || tokenValue(v);
   if (Array.isArray(v)) return v.every((x) => typeof x === "string") ? inlineCredential({ args: v }) : v.some(nativeCredential);
   return isTable(v) && Object.entries(v).some(([k, x]) => (credentialName(k) && hasText(x)) || nativeCredential(x));
 }
 
-// A credential a hand edit or another device could bring into the synced policy.
-export function inlineCredential(def: { url?: string; args?: string[] }): boolean {
-  if (def.url && urlCredential(def.url)) return true;
-  const args = def.args ?? [];
+// Words of a shell string or command line, quotes removed.
+const words = (text: string): string[] => (text.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map((w) => w.replace(/^(["'])(.*)\1$/, "$2"));
+
+function argsCredential(args: string[]): boolean {
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     const m = /^--?([\w.-]+)(?:=(.*))?$/.exec(a);
@@ -128,9 +141,20 @@ export function inlineCredential(def: { url?: string; args?: string[] }): boolea
       if (flagCredential(m[1]!, value)) return true;
       continue;
     }
-    if (headerCredential(a) || urlCredential(a) || assignmentCredential(a)) return true;
+    if (headerCredential(a) || urlCredential(a) || assignmentCredential(a) || tokenValue(a)) return true;
+    // a shell string such as `-c "server --token ..."` carries its own flags and assignments
+    const inner = /\s/.test(a) ? words(a) : [];
+    if (inner.length > 1 && argsCredential(inner)) return true;
   }
   return false;
+}
+
+// A credential a hand edit or another device could bring into the synced policy. The command line is read like
+// the args: a leading `NAME=value` is an env assignment and a flag after the program is a flag.
+export function inlineCredential(def: { url?: string; args?: string[]; command?: string }): boolean {
+  if (def.url && urlCredential(def.url)) return true;
+  if (def.command && argsCredential(words(def.command))) return true;
+  return argsCredential(def.args ?? []);
 }
 const ABSOLUTE = /^(\/[^/\s]+\/|[A-Za-z]:[\\/]|~([\\/]|$)|\\\\[^\\]+\\)/;
 export const isAbsolutePath = (v: string): boolean => {

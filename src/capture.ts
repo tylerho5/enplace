@@ -86,8 +86,8 @@ function toHome(v: string, home: string): string {
   return eq > 0 && !/^[a-z][a-z0-9+.-]*:\/\//i.test(v) ? v.slice(0, eq + 1) + toHome(v.slice(eq + 1), home) : v;
 }
 
-export function inlineSecret(url: string | undefined, args: string[]): boolean {
-  return inlineCredential({ url, args });
+export function inlineSecret(url: string | undefined, args: string[], command?: string): boolean {
+  return inlineCredential({ url, args, command });
 }
 
 // The credential name capture stores a native client secret under, unless the policy already names one.
@@ -118,7 +118,7 @@ export function toDef(n: NativeServer, home: string, opts: DefOptions = {}): Map
     const why = extra.length ? `fields ${NAME} cannot store (${extra.sort().join(", ")})` : "a shape other than command/args/url/env";
     return { code: "capture_unsupported", why };
   }
-  if (inlineCredential({ url: url as string | undefined, args })) return { code: "capture_secret_inline", why: "a credential in its url or args" };
+  if (inlineCredential({ url: url as string | undefined, args, command: command as string | undefined })) return { code: "capture_secret_inline", why: "a credential in its command, url or args" };
   if (nativeCredential(native)) return { code: "capture_secret_inline", why: "a credential in its native settings" };
   const auth = captureOAuth(spec, n);
   if ("why" in auth) return { code: "capture_unsupported", why: auth.why };
