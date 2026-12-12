@@ -1,6 +1,6 @@
 export function mergeExclude(current: string, block: string[], marker: string): string {
   const esc = marker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const line = (word: string) => new RegExp(`# ${esc} ${word}(\\r?\\n)`, "g");
+  const line = (word: string) => new RegExp(`# ${esc} ${word}(\\r?\\n|$)`, "g");
   const begins = [...current.matchAll(line("managed begin"))];
   const ends = [...current.matchAll(line("managed end"))];
   const b = begins[0];

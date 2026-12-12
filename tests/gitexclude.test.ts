@@ -39,6 +39,17 @@ describe("mergeExclude", () => {
     expect(mergeExclude(crlf, [], M)).toBe("# mine\r\n/after\r\n");
   });
 
+  it.each([
+    ["LF", "\n"],
+    ["CRLF", "\r\n"],
+  ])("merges a block whose end marker has no trailing newline (%s)", (_name, eol) => {
+    const trimmed = `# mine${eol}/build/${eol}# enplace managed begin${eol}/a${eol}# enplace managed end`;
+    const merged = mergeExclude(trimmed, ["/b"], M);
+    expect(merged).toBe(`# mine${eol}/build/${eol}# enplace managed begin${eol}/b${eol}# enplace managed end${eol}`);
+    expect(mergeExclude(merged, ["/b"], M)).toBe(merged);
+    expect(mergeExclude(trimmed, [], M)).toBe(`# mine${eol}/build/${eol}`);
+  });
+
   it("leaves content alone when there is no block and nothing to add", () => {
     expect(mergeExclude("x", [], M)).toBe("x");
   });
