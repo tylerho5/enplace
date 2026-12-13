@@ -20,12 +20,6 @@ export const DEBOUNCE_MS = 5_000;
 export const BUILD_CHECK_MS = 60_000;
 export const REMOTE_POLL_MS = 30_000;
 export const MAX_POLL_MS = 10 * 60_000;
-export const STOP_GRACE_MS = 10_000;
-
-// Work still running at stop gets ms to finish, then the process exits: the launcher starts the new build, and a dead pid's locks are free.
-export function exitWithin(ms = STOP_GRACE_MS, exit: () => void = () => process.exit(0)): void {
-  setTimeout(exit, ms).unref();
-}
 
 export interface WatchTarget {
   path: string;
@@ -283,9 +277,10 @@ export async function watchTargets(env: Env = process.env): Promise<WatchTarget[
 
 export async function watchMain(deps: SyncDeps = {}): Promise<void> {
   const env = deps.env ?? process.env;
+  const stopSync = new AbortController();
   // Replaces the watcher an earlier install started: wscript detaches it from its task, so schtasks /End misses it.
   claimWatcher(join(configDir(), WATCH_PID));
-  const w = startWatch({ paths: () => watchTargets(env), sync: () => { pinDeviceHomes(process.env, env); return sync({ scope: "all", quiet: true }, deps); } });
+  const w = startWatch({ paths: () => watchTargets(env), sync: () => { pinDeviceHomes(process.env, env); return sync({ scope: "all", quiet: true }, { ...deps, signal: stopSync.signal }); } });
   const fresh = startFreshness({
     poke: w.poke,
     check: async () => {
@@ -299,9 +294,10 @@ export async function watchMain(deps: SyncDeps = {}): Promise<void> {
   const ready = memoryReady();
   const m = isReady(ready) ? startMemoryDaemon({ cfg: ready.cfg, reload: () => { const r = memoryReady(); return isReady(r) ? r.cfg : null; }, env, sync: () => { pinDeviceHomes(process.env, env); return memorySync(deps); } }) : undefined;
   await new Promise<void>((resolve) => {
-    // The launcher (launchd, systemd or the Windows loop) restarts the watcher on the new build once this process exits.
+    // The launcher (launchd, systemd or the Windows loop) restarts the watcher on the new build once this process exits; a sync in flight stops at its next stage.
     const build = watchBuild({ onStale: () => stop() });
     const stop = () => {
+      stopSync.abort();
       build.close();
       fresh.close();
       w.close();
@@ -311,5 +307,4 @@ export async function watchMain(deps: SyncDeps = {}): Promise<void> {
     process.once("SIGINT", stop);
     process.once("SIGTERM", stop);
   });
-  exitWithin();
 }
