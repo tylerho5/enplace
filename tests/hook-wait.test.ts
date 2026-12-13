@@ -31,7 +31,7 @@ afterEach(() => {
   }
 });
 
-const git = (cwd: string, ...args: string[]) => spawnSync(gitBin(), args, { cwd, env: process.env, encoding: "utf8" }).stdout ?? "";
+const git = (cwd: string, ...args: string[]) => spawnSync(gitBin(), args, { cwd, env: process.env, encoding: "utf8", windowsHide: true }).stdout ?? "";
 
 function library(): void {
   const lib = join(home, "skills");

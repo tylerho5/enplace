@@ -26,7 +26,7 @@ function fixture() {
 }
 
 const rel = (dir: string, path: string) => relative(dir, path).split(sep).join("/");
-const raw = (dir: string, args: string[]) => spawnSync(gitBin(), args, { cwd: dir, encoding: "utf8" });
+const raw = (dir: string, args: string[]) => spawnSync(gitBin(), args, { cwd: dir, encoding: "utf8", windowsHide: true });
 
 // What each caller asked git before the view; `entry` is the path's own index line, empty for a folder.
 function direct(dir: string, path: string) {

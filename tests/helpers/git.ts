@@ -99,6 +99,7 @@ export function git(cwd: string, ...args: string[]): string {
   return execFileSync(gitBin(), args, {
     cwd,
     encoding: "utf8",
+    windowsHide: true,
     env: {
       ...fastConfigEnv(),
       PATH: process.env.PATH ?? "",

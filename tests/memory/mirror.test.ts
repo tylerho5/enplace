@@ -31,7 +31,7 @@ const put = (file: string, text: string) => {
 };
 const read = (file: string) => (existsSync(file) ? readFileSync(file, "utf8") : null);
 const g = (cwd: string, ...args: string[]) =>
-  execFileSync(gitBin(), args, { cwd, encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } }).trim();
+  execFileSync(gitBin(), args, { cwd, encoding: "utf8", windowsHide: true, env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } }).trim();
 
 function bareRepo(name: string, toml?: string): string {
   const bare = join(root, `${name}.git`);

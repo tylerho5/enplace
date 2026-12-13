@@ -35,7 +35,7 @@ afterEach(() => {
   }
 });
 
-const git = (cwd: string, ...args: string[]) => execFileSync(gitBin(), args, { cwd, encoding: "utf8", env: process.env, stdio: "pipe" });
+const git = (cwd: string, ...args: string[]) => execFileSync(gitBin(), args, { cwd, encoding: "utf8", env: process.env, stdio: "pipe", windowsHide: true });
 
 function project(name = "proj"): string {
   const dir = join(home, "code", name);

@@ -43,7 +43,7 @@ const read = (file: string) => (existsSync(file) ? readFileSync(file, "utf8") : 
 const tomlStr = (s: string) => JSON.stringify(s.replace(/\\/g, "/"));
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const g = (cwd: string, ...args: string[]) =>
-  execFileSync(gitBin(), args, { cwd, encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } }).trim();
+  execFileSync(gitBin(), args, { cwd, encoding: "utf8", windowsHide: true, env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } }).trim();
 const fact = (body: string) => `---\nname: x\ndescription: d\n---\n${body}\n`;
 const MERGED = fact("merged");
 
