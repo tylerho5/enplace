@@ -464,8 +464,15 @@ export function writeSource(text: string, alias: string, def: SourceFields | nul
   return doc.text;
 }
 
+// An empty skills map removes the repo's entry.
 export function setExport(text: string, repo: string, skills: Record<string, string>): string {
   const doc = new Doc(text);
+  if (!Object.keys(skills).length) {
+    const table = doc.tableBlock("exports");
+    const entry = table && scanEntries(doc.lines, table).find((e) => e.key === repo);
+    if (entry) doc.removeLines(entry.start, entry.end);
+    return doc.text;
+  }
   doc.upsertEntry("exports", repo, render(skills));
   return doc.text;
 }
