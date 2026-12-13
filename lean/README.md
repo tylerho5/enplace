@@ -52,8 +52,8 @@ Limits:
 
 ## Recheck
 
-Install the `agent-formal-verify` skill and set `SKILL_DIR` to its `formal-verify` directory. Then run from the
-repository root:
+The `verify-formal` skill (`.agents/skills/verify-formal/SKILL.md`) covers when to run these checks and how to update a
+model. Run from the repository root:
 
 ```sh
 npm run verify:formal -- CredentialFlow

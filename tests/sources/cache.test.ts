@@ -140,6 +140,25 @@ describe("source cache", { timeout: 30_000 }, () => {
     });
   });
 
+  it("locks pin trees against direct and atomic writes and still prunes them", async () => {
+    const up = makeUpstream(FILES);
+    const head0 = up.head();
+    const head1 = up.commit({ "skills/a/SKILL.md": "a v2" });
+    await fetchSource("s", up.url);
+    const tree0 = (await ensurePinTree("s", head0))!;
+    const target = join(tree0, "skills/a/SKILL.md");
+
+    expect(readFileSync(target, "utf8")).toBe("a v1");
+    expect(() => writeFileSync(target, "edited")).toThrow();
+    expect(() => writeFileSync(`${target}.tmp`, "edited")).toThrow();
+    expect(readFileSync(target, "utf8")).toBe("a v1");
+
+    await ensurePinTree("s", head1);
+    const removed = await pruneTrees("s", (tree) => tree === pinTree("s", head1));
+    expect(removed).toEqual([tree0]);
+    expect(existsSync(tree0)).toBe(false);
+  });
+
   it("prunes only the trees keep rejects", async () => {
     const up = makeUpstream(FILES);
     const head0 = up.head();

@@ -1,6 +1,6 @@
 // Opt-in runner for the TLA+ and Lean checks. `npm test` never starts java or lake; this does.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -11,6 +11,12 @@ const SMOKE_MARKER = /^#@\s*smoke\s*$/m;
 const SOURCE_REF = /\b(?:src|scripts)\/[\w./-]+\.(?:tsx?|mjs)/g;
 const HEAP_MB = 4096;
 const WORKERS = Math.max(1, Math.min(4, Math.floor(os.availableParallelism() / 2)));
+// The agent-formal-verify scripts this repo's models run under. They are GPL-3.0, so they are fetched, not vendored.
+export const TOOLKIT = {
+  repo: "michael-denyer/agent-formal-verify",
+  pin: "441779befaf519dacbab33b97c76aa82d63218fd",
+  dir: "skills/formal-verify",
+};
 
 const USAGE = `usage: npm run verify:formal -- <model>... | --changed | --all  [--full] [--mutations]
   --changed    models whose header names a file changed since the merge-base with origin/main, uncommitted changes included
@@ -76,10 +82,35 @@ export function matrixTier(text, tier) {
   return tier === "smoke" ? text.slice(m.index + m[0].length) : text.slice(0, m.index);
 }
 
-export function formatListing(models) {
+export function formatListing(models, toolkit) {
   const width = Math.max(...models.map((m) => m.name.length));
   const rows = models.map((m) => `  ${m.name.padEnd(width)}  ${m.kind.padEnd(4)}  ${m.mutations ? "mutations" : ""}`.trimEnd());
-  return ["Models:", ...rows, "", USAGE].join("\n");
+  return ["Models:", ...rows, "", `Toolkit: ${toolkit}`, "", USAGE].join("\n");
+}
+
+// SKILL_DIR overrides the pinned toolkit, for trying a newer agent-formal-verify before moving the pin.
+export function toolkitDir(env) {
+  if (env.SKILL_DIR) return env.SKILL_DIR;
+  const cache = env.XDG_CACHE_HOME || join(os.homedir(), ".cache");
+  return join(cache, "enplace-verify-formal", TOOLKIT.pin, TOOLKIT.dir);
+}
+
+const hasToolkit = (dir) => existsSync(join(dir, "scripts", "tlc-matrix.sh"));
+
+function fetchToolkit(dir) {
+  const root = resolve(dir, ...TOOLKIT.dir.split("/").map(() => ".."));
+  const partial = `${root}.partial-${process.pid}`;
+  mkdirSync(partial, { recursive: true });
+  const url = `https://codeload.github.com/${TOOLKIT.repo}/tar.gz/${TOOLKIT.pin}`;
+  process.stdout.write(`Fetching ${TOOLKIT.repo} at ${TOOLKIT.pin.slice(0, 12)}\n`);
+  const r = spawnSync("bash", ["-c", 'curl -fsSL "$1" | tar -xz -C "$2" --strip-components=1', "_", url, posix(partial)], { stdio: "inherit" });
+  if (r.status === 0 && hasToolkit(join(partial, TOOLKIT.dir))) {
+    rmSync(root, { recursive: true, force: true });
+    renameSync(partial, root);
+    return true;
+  }
+  rmSync(partial, { recursive: true, force: true });
+  return false;
 }
 
 // A Ctrl-C skips the `finally` that removes a tier copy, so each run clears what an earlier one left.
@@ -122,7 +153,7 @@ export function main(argv, env = process.env, root = resolve(fileURLToPath(impor
   const named = [...new Set(positionals)];
   const unknown = named.filter((n) => !models.some((m) => m.name === n));
   if (unknown.length) {
-    process.stderr.write(`unknown model: ${unknown.join(", ")}\n\n${formatListing(models)}\n`);
+    process.stderr.write(`unknown model: ${unknown.join(", ")}\n\n${formatListing(models, toolkitDir(env))}\n`);
     return 2;
   }
   if (values.mutations && !named.length && !values.all) {
@@ -130,7 +161,7 @@ export function main(argv, env = process.env, root = resolve(fileURLToPath(impor
     return 2;
   }
   if (!named.length && !values.all && !values.changed) {
-    process.stdout.write(`${formatListing(models)}\n`);
+    process.stdout.write(`${formatListing(models, toolkitDir(env))}\n`);
     return 0;
   }
 
@@ -165,15 +196,16 @@ export function main(argv, env = process.env, root = resolve(fileURLToPath(impor
 `);
   if (platform === "win32") {
     process.stderr.write(
-      "verify:formal does not run on Windows yet: bash resolves to WSL here and in the skill's tlc.py. Run it on macOS.\n",
+      "verify:formal does not run on Windows yet: bash resolves to WSL here and in the toolkit's tlc.py. Run it on macOS, Linux or WSL.\n",
     );
     return 2;
   }
-  const skillDir = env.SKILL_DIR;
-  if (!skillDir || !existsSync(join(skillDir, "scripts", "tlc-matrix.sh"))) {
+  const skillDir = toolkitDir(env);
+  if (!hasToolkit(skillDir) && (env.SKILL_DIR || !fetchToolkit(skillDir))) {
     process.stderr.write(
-      "SKILL_DIR is not set to the agent-formal-verify skill's formal-verify directory " +
-        "(it must contain scripts/tlc-matrix.sh). Install the skill, set SKILL_DIR, and rerun.\n",
+      env.SKILL_DIR
+        ? `SKILL_DIR=${skillDir} has no scripts/tlc-matrix.sh. Point it at an agent-formal-verify formal-verify folder, or unset it to use the pinned toolkit.\n`
+        : `Could not fetch ${TOOLKIT.repo} at ${TOOLKIT.pin} into ${skillDir}. It needs bash, curl, tar and network access.\n`,
     );
     return 2;
   }
