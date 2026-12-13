@@ -449,10 +449,22 @@ describe("delivery gaps the run reports", () => {
       git(a, "commit", "-q", "-m", "team skill");
       const view = await render(text);
       expect(nativeSkills("antigravity", a).has("x")).toBe(true);
-      expect(gapped(view, "antigravity", "skill:x", a)).toBe(true);
+      expect(gapped(view, "antigravity", "skill:x", "github.com/o/a")).toBe(true);
       expect(gaps(view, "skills", "x", ["antigravity"], [A()])).toEqual([]);
     });
   }
+
+  it("[C] reports the repo's copy once for a repo with a linked worktree", async () => {
+    trust(a);
+    trust(b);
+    write(join(a, ".agents/skills/x/SKILL.md"), "---\nname: x\n---\nrepo copy\n");
+    git(a, "add", ".agents/skills/x");
+    git(a, "commit", "-q", "-m", "team skill");
+    git(a, "worktree", "add", "-q", "-b", "wt", join(home, "wt-a"));
+    const view = await render(entries(OFF, OFF));
+    expect(nativeSkills("antigravity", join(home, "wt-a"), a).has("x")).toBe(true);
+    expect(view.untouched.filter((u) => u.reason_code === "reach_gap" && u.agent === "antigravity" && u.items.includes("skill:x"))).toHaveLength(1);
+  });
 
   // [D] --here moves no user-scope link, so an exclusion added after a full sync waits for the next full sync.
   for (const [form, text] of Object.entries(demoted)) {
@@ -605,5 +617,16 @@ describe("a committed claude skill hide", () => {
     expect(json(join(a, ".claude/settings.local.json")).skillOverrides).toEqual({ x: "off" });
     expect(view.needsYou.filter((n) => n.reason_code === "tracked_settings" && n.agent === "claude").map((n) => n.scope)).toEqual(["repo:github.com/o/a"]);
     expect(unreported(view, await mismatches(view.policy, await discoverCheckouts(device())))).toEqual([]);
+  });
+
+  it("a hand-written off in a committed .claude/settings.local.json is reported once for a repo with a linked worktree", async () => {
+    trust(a);
+    trust(b);
+    write(join(a, ".claude/settings.local.json"), `${JSON.stringify({ skillOverrides: { x: "off" } }, null, 2)}\n`);
+    git(a, "add", "-f", ".claude/settings.local.json");
+    git(a, "commit", "-q", "-m", "team settings");
+    git(a, "worktree", "add", "-q", "-b", "wt", join(home, "wt-a"));
+    const view = await render(entries(OFF, ""));
+    expect(view.needsYou.filter((n) => n.reason_code === "tracked_settings" && n.agent === "claude").map((n) => n.scope)).toEqual(["repo:github.com/o/a"]);
   });
 });
