@@ -141,6 +141,8 @@ const ROOT_KEY = "#key";
 const KEY_PART = `(?:[A-Za-z0-9_-]+|"(?:[^"\\\\]|\\\\.)*"|'[^']*')`;
 const KEY_LINE = new RegExp(`^\\s*${KEY_PART}(?:\\s*\\.\\s*${KEY_PART})*\\s*=`);
 const isRootKey = (p: readonly string[]) => p[0] === ROOT_KEY;
+// A chunk's path as a person reads it: a top-level key by its name.
+export const shownPath = (p: readonly string[]): string => (isRootKey(p) ? p.slice(1) : p).join(".");
 const isComment = (l: string) => bare(l).trim().startsWith("#");
 
 // One chunk per top-level key: its lines and the comment lines directly above. Null when the keys do not split cleanly,
@@ -250,7 +252,7 @@ const toml: Format = {
     if (isRootKey(path)) return isObj(whole) && path[1]! in whole ? { "(top-level keys, not split)": whole } : undefined;
     if (path.length === 0) {
       const keys = [...blocks.values()].filter((b) => isRootKey(b.path));
-      return keys.length ? Object.assign(Object.create(null), Object.fromEntries(keys.map((b) => [b.path[1]!, b.value]))) : undefined;
+      return keys.length ? Object.fromEntries(keys.map((b) => [b.path[1]!, b.value])) : undefined;
     }
     return undefined;
   },

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { localEdits, replay } from "../src/localedit.js";
+import { localEdits, replay, shownPath } from "../src/localedit.js";
 
 const j = (o: unknown) => `${JSON.stringify(o, null, 2)}\n`;
 const base = { mcpServers: { db: { command: "db" }, lint: { command: "lint" } } };
@@ -122,6 +122,20 @@ describe("localEdits and replay, TOML", () => {
     const repo = 'model = "a"\nflags = { x = 1 }\n\n[t]\ny = 1\n';
     const stored = JSON.parse(JSON.stringify(localEdits(".codex/config.toml", repo, repo.replace("x = 1", "x = 2"))));
     expect(replay(".codex/config.toml", repo, stored)).toMatchObject({ conflicts: [], text: repo.replace("x = 1", "x = 2") });
+  });
+
+  it("replays a top-of-file edit that does not split onto a repo version that does, when the repo changed only a table", () => {
+    const repo = 'a.b = 1\nmodel = "a"\n\n[t]\ny = 1\n';
+    const mine = localEdits(".codex/config.toml", repo, repo.replace("a.b = 1\n", "a.b = 1\na.c = 2\n"));
+    expect(mine.map((e) => e.path)).toEqual([[]]);
+    const r = replay(".codex/config.toml", `${repo}\n[u]\nz = 1\n`, JSON.parse(JSON.stringify(mine)));
+    expect(r.conflicts).toEqual([]);
+    expect(r.text).toContain("a.c = 2");
+  });
+
+  it("names a top-level key in a conflict by the key alone", () => {
+    expect(shownPath(["#key", "model"])).toBe("model");
+    expect(shownPath(["mcp_servers", "db"])).toBe("mcp_servers.db");
   });
 
   it("refuses an array of tables, which it cannot split", () => {
