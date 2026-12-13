@@ -198,10 +198,12 @@ export class OverlayBusyError extends Error {
 }
 
 export class OverlayHandEditedError extends Error {
-  constructor(readonly path: string, readonly repoMoved = false) {
+  constructor(readonly path: string, readonly repoMoved = false, readonly recorded = true) {
     super(repoMoved
-      ? `${path} now matches a newer version from the repo, which arrived while ${NAME} was syncing, so ${NAME} wrote nothing. Sync again.`
-      : `${path} was edited by hand while ${NAME} was syncing, so ${NAME} left your version in place. Commit or discard the change, or run ${NAME} park ${path} to keep it, then sync again.`);
+      ? `${path} now matches git's version, which changed while ${NAME} was syncing, so ${NAME} wrote nothing. Sync again.`
+      : recorded
+        ? `${path} was edited by hand while ${NAME} was syncing, so ${NAME} left your version in place. Commit or discard the change, or run ${NAME} park ${path} to keep it, then sync again.`
+        : `${path} was edited by hand while ${NAME} was syncing, so ${NAME} left your version in place. Commit or discard the change, then sync again.`);
     this.name = "OverlayHandEditedError";
   }
 }
@@ -217,7 +219,7 @@ export function overlayWriter(state: State, file: string, g: { worktree: string;
     const mine = current !== null && currentRaw !== null && (sha256(currentRaw) === had?.wrote || blob === g.base);
     if (!mine) {
       const moved = current !== null && blob !== null && blob === (await indexEntry(g.worktree, g.rel))?.blob;
-      throw new OverlayHandEditedError(file, moved);
+      throw new OverlayHandEditedError(file, moved, !!had);
     }
     putOverlay(state, file, { worktree: g.worktree, rel: g.rel, base: g.base, wrote: sha256(Buffer.from(next, "utf8")) });
     const blocked = saveState(state);
