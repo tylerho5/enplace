@@ -681,6 +681,20 @@ describe("a file you marked skip-worktree and handed over with take-over", () =>
     expect(blocks?.action).not.toContain("park");
   }, 60_000);
 
+  it("keeps the repo's new value when the index moves under a flagged file", async () => {
+    await takeOver();
+    await render();
+    write(piFile(), JSON.stringify({ ...JSON.parse(read(piFile())), font: "mono" }, null, 2) + "\n");
+    const moved = join(home, "moved.json");
+    write(moved, `{\n  "theme": "light"\n}\n`);
+    const blob = git(repo, "hash-object", "-w", moved);
+    git(repo, "update-index", "--cacheinfo", `100644,${blob},.pi/settings.json`);
+    git(repo, "update-index", "--skip-worktree", "--", ".pi/settings.json");
+    expect(flagged()).toBe(true);
+    expect((await render()).needsYou).toEqual([]);
+    expect(JSON.parse(read(piFile()))).toEqual({ theme: "light", editor: "vim", font: "mono", skills: ["!pr"] });
+  }, 60_000);
+
   it("takes a hand edit after enplace's write as yours, and keeps it through a pull", async () => {
     await takeOver();
     await render();

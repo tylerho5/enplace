@@ -284,7 +284,9 @@ export function overlayWriter(state: State, file: string, g: { worktree: string;
 async function folded(state: State, file: string, rec: Overlay): Promise<Overlay> {
   const disk = readText(file);
   if (!rec.yours || rec.parked?.why === "upstream" || disk === null || sha256(Buffer.from(disk, "utf8")) === rec.wrote) return rec;
-  const committed = await committedText(rec.worktree, rec.rel);
+  // Your edits were made on rec.base; against the index blob, a repo change since would read as yours.
+  const r = await runGit(rec.worktree, ["cat-file", "--filters", `--path=${rec.rel}`, rec.base], { raw: true }).catch(() => null);
+  const committed = r?.status === 0 ? r.stdout : null;
   if (committed === null) return rec;
   try {
     return { ...rec, wrote: sha256(Buffer.from(disk, "utf8")), yours: { edits: localEdits(file, committed, disk, ownedEntries(state, file)) } };
