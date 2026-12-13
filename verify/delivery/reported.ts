@@ -3,7 +3,7 @@ import type { NeedsYou, Unchanged } from "../../src/output.js";
 // The notes that tell the user an item may not reach an agent the way its entry says: a Needs-you naming a missing
 // lever, or an Unchanged note about a path enplace is not allowed to touch.
 export const REPORTED = new Set([
-  "tracked_path", "tracked_config", "tracked_check_failed", "tracked_settings", "cannot_enforce", "no_local_lever",
+  "tracked_path", "tracked_config", "tracked_check_failed", "tracked_settings", "cannot_enforce", "reach_gap", "no_local_lever",
   "pi_untrusted", "codex_untrusted", "skill_missing", "no_agent_root",
   "personal_copy_unreachable", "policy_invalid",
 ]);

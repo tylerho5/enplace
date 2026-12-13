@@ -208,8 +208,9 @@ describe("MCP rendering", () => {
     if (trust) write(codexUser(), `[projects."${a}"]\ntrust_level = "trusted"\n`);
     const { needsYou } = await run(defs({ atlas: ACME }));
     expect(parse(read(join(a, ".codex/config.toml")))).toEqual({ mcp_servers: { atlas: { url: "https://atlas.acme.com/mcp" } } });
-    expect(needsYou.map((n) => n.reason_code)).toEqual(codes);
-    if (codes.length) expect(needsYou[0]!.action).toContain(a);
+    const codex = needsYou.filter((n) => n.agent !== "antigravity");
+    expect(codex.map((n) => n.reason_code)).toEqual(codes);
+    if (codes.length) expect(codex[0]!.action).toContain(a);
   });
 
   it("leaves a tracked project file alone when Codex does not trust the project", async () => {

@@ -133,7 +133,9 @@ describe("capture", () => {
     expect(out.effects).toEqual([
       { item: "mcp:exa", agent: "claude", scope: `repo:${DECK}`, layer: "config", before: "enabled", after: "removed here", state: "applied" },
     ]);
-    expect((await render(out.text)).filter((n) => !["codex_untrusted", "pi_untrusted"].includes(n.reason_code))).toEqual([]);
+    // Antigravity has no per-repo server file, so a server on only in side-project is reported for it.
+    expect((await render(out.text)).filter((n) => !["codex_untrusted", "pi_untrusted"].includes(n.reason_code)).map((n) => [n.reason_code, n.agent]))
+      .toEqual([["cannot_enforce", "antigravity"]]);
     expect(JSON.parse(read(claudeJson())).projects[deck].mcpServers).toEqual({});
   });
 

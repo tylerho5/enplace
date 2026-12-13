@@ -273,6 +273,15 @@ export async function planOverrides(
           for (const f of [...hideable(a, wt, duplicateFolders(root, visible(a)).filter(kept)), ...off]) codexEntries.push(join(root, f, "SKILL.md"));
         }
       }
+      if (!hide && !def.skillHide) {
+        const off = [...new Set(def.skillRoots.project.flatMap((r) => repoSkillFolders(join(wt, r.path))))].filter((f) => choice(a, f) === "disable");
+        if (off.length) {
+          plan.needsYou.push({
+            reason_code: "cannot_enforce", agent: a, scope: scopeId,
+            action: `${agentLabel(a)} loads the repo's own copy of ${off.map((f) => `skill:${f}`).join(", ")} in ${wt}, which its entry turns off there: ${agentLabel(a)} has no switch to turn off one skill of a repo. Remove the copy from the repo or change the entry.`,
+          });
+        }
+      }
       if (def.mcpjsonHide) {
         const w = want(join(wt, def.mcpjsonHide.file), def.mcpjsonHide.key, "list", "cannot_enforce", a, wt, "mcp");
         for (const n of repoMcpOff(a, wt, def.mcpjsonHide.source)) w.entries.add(n);

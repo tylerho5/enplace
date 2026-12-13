@@ -197,6 +197,9 @@ const markerAction = (dir: string, m: ManualOnlyMarker) =>
     ? `Set ${m.key}: ${m.value} in ${join(dir, m.file)}.`
     : `Add "${m.key}: ${m.value}" to the frontmatter of ${join(dir, "SKILL.md")}.`;
 
+// Stands for a repo this device never discovered: an entry's "*" takes it in, a named repo or narrower pattern does not.
+const ELSEWHERE = "\0undiscovered";
+
 export async function planLinks(
   policy: Policy, device: Device, scope: LinkScope, state: State, env: Env = process.env,
   plugins: PluginStates = pluginStates(policy, device, state, env),
@@ -341,8 +344,20 @@ export async function planLinks(
   // A name visible at user scope but not in some checkout needs a per-checkout hide. An agent with a verified
   // lever keeps its user-scope placement and hides the copy there; one without a lever is demoted to the checkout.
   const placed = Object.fromEntries(agents.map((a) => [a, userSkills[a]!])) as Record<string, string[]>;
+  // reach_gap, not cannot_enforce: the entry still holds in every discovered repo, so a change command is not refused for it.
+  const skillList = (names: Iterable<string>) => [...names].sort().map((s) => `skill:${s}`).join(", ");
   for (const a of agents) {
-    if (registry[a]!.skillHide) continue;
+    if (registry[a]!.skillHide) {
+      // The lever is written only in discovered checkouts, so a repo this device never scanned keeps the user link.
+      const off = scope === "all" ? userSkills[a]!.filter((s) => !skillsFor(a, ELSEWHERE).includes(s)) : [];
+      if (off.length) {
+        plan.needsYou.push({
+          reason_code: "reach_gap", agent: a,
+          action: `${agentLabel(a)} still loads ${skillList(off)} in a repo outside search_roots, which their entries exclude: ${NAME} turns them off only in the repos it discovers. Add that repo's folder to search_roots and sync again.`,
+        });
+      }
+      continue;
+    }
     const user = new Set(userSkills[a]);
     const hidden = new Set<string>();
     // Demotion is a user-scope change, so it needs every checkout this device knows: with --here, one repo's
@@ -352,6 +367,18 @@ export async function planLinks(
         const here = new Set(skillsFor(a, co.identity));
         for (const s of user) if (!here.has(s)) hidden.add(s);
       }
+    } else {
+      const roots = registry[a]!.skillRoots.user.map((r) => realish(expandHome(r.path)));
+      const linked = new Set(Object.keys(state.links).filter((p) => roots.includes(dirname(p))).map((p) => basename(p)));
+      for (const co of checkouts) {
+        const here = new Set(skillsFor(a, co.identity));
+        const kept = [...user].filter((s) => !here.has(s) && linked.has(s));
+        if (!kept.length) continue;
+        plan.needsYou.push({
+          reason_code: "reach_gap", agent: a, scope: `repo:${co.identity ?? co.path}`,
+          action: `${agentLabel(a)} keeps ${skillList(kept)} in ${co.identity ?? co.path}, which their entries exclude: a --here sync does not move user-scope links. Run ${NAME} sync to take them out.`,
+        });
+      }
     }
     if (hidden.size && !registry[a]!.skillRoots.project.length) {
       plan.needsYou.push({
@@ -359,6 +386,12 @@ export async function planLinks(
         action: `${a} has no per-checkout skill folder, so it cannot hide ${[...hidden].sort().join(", ")} in the repo their entries exclude. Give that repo back in the entries or link the skills there by hand.`,
       });
       continue;
+    }
+    if (hidden.size) {
+      plan.needsYou.push({
+        reason_code: "reach_gap", agent: a,
+        action: `${agentLabel(a)} has no per-repo off switch for skills, so ${NAME} links ${skillList(hidden)} only into the discovered repos that turn them on. Wherever their entries turn them on in a folder outside git or in a repo outside search_roots, ${agentLabel(a)} does not load them.`,
+      });
     }
     placed[a] = userSkills[a]!.filter((s) => !hidden.has(s));
   }

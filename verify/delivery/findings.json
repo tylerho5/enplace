@@ -1,138 +1,18 @@
 {
-  "no repo copy, trusted, --here in a after a full sync with everything off": [
-    "server only repo a: antigravity in checkout a and linked worktree of a: mcp:m-only-a policy says on but does not load; nothing reported; no repo copy; trusted; --here in a after a full sync with everything off"
-  ],
-  "no repo copy, trusted, --here in a after a full sync with everything on": [
-    "skill antigravity denied in repo a: antigravity in checkout a and linked worktree of a: skill:s-antigravity-denied-in-a loads but policy says off; nothing reported; no repo copy; trusted; --here in a after a full sync with everything on",
-    "skill codex denied in repo a: codex in checkout a and linked worktree of a: skill:s-codex-denied-in-a loads but policy says off; nothing reported; no repo copy; trusted; --here in a after a full sync with everything on",
-    "skill everywhere except repo a: antigravity in checkout a and linked worktree of a: skill:s-not-a loads but policy says off; nothing reported; no repo copy; trusted; --here in a after a full sync with everything on",
-    "skill everywhere except repo a: codex in checkout a and linked worktree of a: skill:s-not-a loads but policy says off; nothing reported; no repo copy; trusted; --here in a after a full sync with everything on",
-    "skill everywhere except repo a: pi in checkout a and linked worktree of a: skill:s-not-a loads but policy says off; nothing reported; no repo copy; trusted; --here in a after a full sync with everything on",
-    "skill pi denied in repo a: pi in checkout a and linked worktree of a: skill:s-pi-denied-in-a loads but policy says off; nothing reported; no repo copy; trusted; --here in a after a full sync with everything on",
-    "skill user scope only: antigravity in checkout a and linked worktree of a: skill:s-user-only loads but policy says off; nothing reported; no repo copy; trusted; --here in a after a full sync with everything on",
-    "skill user scope only: codex in checkout a and linked worktree of a: skill:s-user-only loads but policy says off; nothing reported; no repo copy; trusted; --here in a after a full sync with everything on",
-    "skill user scope only: pi in checkout a and linked worktree of a: skill:s-user-only loads but policy says off; nothing reported; no repo copy; trusted; --here in a after a full sync with everything on"
-  ],
   "no repo copy, trusted, full sync": [
-    "server only repo a: antigravity in checkout a and linked worktree of a: mcp:m-only-a policy says on but does not load; nothing reported; no repo copy; trusted; full sync",
     "server user scope only: codex in undiscovered repo c: mcp:m-user-only loads but policy says off; nothing reported; no repo copy; trusted; full sync",
-    "server user scope only: pi in undiscovered repo c: mcp:m-user-only loads but policy says off; nothing reported; no repo copy; trusted; full sync",
-    "skill antigravity denied in repo a: antigravity in plain folder and undiscovered repo c: skill:s-antigravity-denied-in-a policy says on but does not load; nothing reported; no repo copy; trusted; full sync",
-    "skill codex denied in repo a: codex in plain folder and undiscovered repo c: skill:s-codex-denied-in-a policy says on but does not load; nothing reported; no repo copy; trusted; full sync",
-    "skill everywhere except repo a: antigravity in plain folder and undiscovered repo c: skill:s-not-a policy says on but does not load; nothing reported; no repo copy; trusted; full sync",
-    "skill everywhere except repo a: codex in plain folder and undiscovered repo c: skill:s-not-a policy says on but does not load; nothing reported; no repo copy; trusted; full sync",
-    "skill everywhere except repo a: pi in plain folder and undiscovered repo c: skill:s-not-a policy says on but does not load; nothing reported; no repo copy; trusted; full sync",
-    "skill pi denied in repo a: pi in plain folder and undiscovered repo c: skill:s-pi-denied-in-a policy says on but does not load; nothing reported; no repo copy; trusted; full sync",
-    "skill user scope only: antigravity in plain folder: skill:s-user-only policy says on but does not load; nothing reported; no repo copy; trusted; full sync",
-    "skill user scope only: claude in undiscovered repo c: skill:s-user-only loads but policy says off; nothing reported; no repo copy; trusted; full sync",
-    "skill user scope only: codex in plain folder: skill:s-user-only policy says on but does not load; nothing reported; no repo copy; trusted; full sync",
-    "skill user scope only: pi in plain folder: skill:s-user-only policy says on but does not load; nothing reported; no repo copy; trusted; full sync"
-  ],
-  "no repo copy, untrusted, --here in a after a full sync with everything off": [
-    "server only repo a: antigravity in checkout a and linked worktree of a: mcp:m-only-a policy says on but does not load; nothing reported; no repo copy; untrusted; --here in a after a full sync with everything off"
-  ],
-  "no repo copy, untrusted, --here in a after a full sync with everything on": [
-    "skill antigravity denied in repo a: antigravity in checkout a and linked worktree of a: skill:s-antigravity-denied-in-a loads but policy says off; nothing reported; no repo copy; untrusted; --here in a after a full sync with everything on",
-    "skill codex denied in repo a: codex in checkout a and linked worktree of a: skill:s-codex-denied-in-a loads but policy says off; nothing reported; no repo copy; untrusted; --here in a after a full sync with everything on",
-    "skill everywhere except repo a: antigravity in checkout a and linked worktree of a: skill:s-not-a loads but policy says off; nothing reported; no repo copy; untrusted; --here in a after a full sync with everything on",
-    "skill everywhere except repo a: codex in checkout a and linked worktree of a: skill:s-not-a loads but policy says off; nothing reported; no repo copy; untrusted; --here in a after a full sync with everything on",
-    "skill user scope only: antigravity in checkout a and linked worktree of a: skill:s-user-only loads but policy says off; nothing reported; no repo copy; untrusted; --here in a after a full sync with everything on",
-    "skill user scope only: codex in checkout a and linked worktree of a: skill:s-user-only loads but policy says off; nothing reported; no repo copy; untrusted; --here in a after a full sync with everything on"
+    "server user scope only: pi in undiscovered repo c: mcp:m-user-only loads but policy says off; nothing reported; no repo copy; trusted; full sync"
   ],
   "no repo copy, untrusted, full sync": [
-    "server only repo a: antigravity in checkout a and linked worktree of a: mcp:m-only-a policy says on but does not load; nothing reported; no repo copy; untrusted; full sync",
     "server user scope only: codex in undiscovered repo c: mcp:m-user-only loads but policy says off; nothing reported; no repo copy; untrusted; full sync",
-    "server user scope only: pi in undiscovered repo c: mcp:m-user-only loads but policy says off; nothing reported; no repo copy; untrusted; full sync",
-    "skill antigravity denied in repo a: antigravity in plain folder and undiscovered repo c: skill:s-antigravity-denied-in-a policy says on but does not load; nothing reported; no repo copy; untrusted; full sync",
-    "skill codex denied in repo a: codex in plain folder and undiscovered repo c: skill:s-codex-denied-in-a policy says on but does not load; nothing reported; no repo copy; untrusted; full sync",
-    "skill everywhere except repo a: antigravity in plain folder and undiscovered repo c: skill:s-not-a policy says on but does not load; nothing reported; no repo copy; untrusted; full sync",
-    "skill everywhere except repo a: codex in plain folder and undiscovered repo c: skill:s-not-a policy says on but does not load; nothing reported; no repo copy; untrusted; full sync",
-    "skill everywhere except repo a: pi in plain folder and undiscovered repo c: skill:s-not-a policy says on but does not load; nothing reported; no repo copy; untrusted; full sync",
-    "skill pi denied in repo a: pi in plain folder and undiscovered repo c: skill:s-pi-denied-in-a policy says on but does not load; nothing reported; no repo copy; untrusted; full sync",
-    "skill user scope only: antigravity in plain folder: skill:s-user-only policy says on but does not load; nothing reported; no repo copy; untrusted; full sync",
-    "skill user scope only: claude in undiscovered repo c: skill:s-user-only loads but policy says off; nothing reported; no repo copy; untrusted; full sync",
-    "skill user scope only: codex in plain folder: skill:s-user-only policy says on but does not load; nothing reported; no repo copy; untrusted; full sync",
-    "skill user scope only: pi in plain folder: skill:s-user-only policy says on but does not load; nothing reported; no repo copy; untrusted; full sync"
-  ],
-  "repo a ships its own copy, trusted, --here in a after a full sync with everything off": [
-    "server only repo a: antigravity in checkout a and linked worktree of a: mcp:m-only-a policy says on but does not load; nothing reported; repo a ships its own copy; trusted; --here in a after a full sync with everything off",
-    "skill everywhere except antigravity: antigravity in checkout a and linked worktree of a: skill:s-not-antigravity loads but policy says off; nothing reported; repo a ships its own copy; trusted; --here in a after a full sync with everything off",
-    "skill off: antigravity in checkout a and linked worktree of a: skill:s-off loads but policy says off; nothing reported; repo a ships its own copy; trusted; --here in a after a full sync with everything off",
-    "skill only claude: antigravity in checkout a and linked worktree of a: skill:s-only-claude loads but policy says off; nothing reported; repo a ships its own copy; trusted; --here in a after a full sync with everything off",
-    "skill only codex: antigravity in checkout a and linked worktree of a: skill:s-only-codex loads but policy says off; nothing reported; repo a ships its own copy; trusted; --here in a after a full sync with everything off",
-    "skill only pi: antigravity in checkout a and linked worktree of a: skill:s-only-pi loads but policy says off; nothing reported; repo a ships its own copy; trusted; --here in a after a full sync with everything off"
-  ],
-  "repo a ships its own copy, trusted, --here in a after a full sync with everything on": [
-    "skill antigravity denied in repo a: antigravity in checkout a and linked worktree of a: skill:s-antigravity-denied-in-a loads but policy says off; nothing reported; repo a ships its own copy; trusted; --here in a after a full sync with everything on",
-    "skill codex denied in repo a: codex in checkout a and linked worktree of a: skill:s-codex-denied-in-a loads but policy says off; nothing reported; repo a ships its own copy; trusted; --here in a after a full sync with everything on",
-    "skill everywhere except repo a: antigravity in checkout a and linked worktree of a: skill:s-not-a loads but policy says off; nothing reported; repo a ships its own copy; trusted; --here in a after a full sync with everything on",
-    "skill everywhere except repo a: codex in checkout a and linked worktree of a: skill:s-not-a loads but policy says off; nothing reported; repo a ships its own copy; trusted; --here in a after a full sync with everything on",
-    "skill everywhere except repo a: pi in checkout a and linked worktree of a: skill:s-not-a loads but policy says off; nothing reported; repo a ships its own copy; trusted; --here in a after a full sync with everything on",
-    "skill pi denied in repo a: pi in checkout a and linked worktree of a: skill:s-pi-denied-in-a loads but policy says off; nothing reported; repo a ships its own copy; trusted; --here in a after a full sync with everything on",
-    "skill user scope only: antigravity in checkout a and linked worktree of a: skill:s-user-only loads but policy says off; nothing reported; repo a ships its own copy; trusted; --here in a after a full sync with everything on",
-    "skill user scope only: codex in checkout a and linked worktree of a: skill:s-user-only loads but policy says off; nothing reported; repo a ships its own copy; trusted; --here in a after a full sync with everything on",
-    "skill user scope only: pi in checkout a and linked worktree of a: skill:s-user-only loads but policy says off; nothing reported; repo a ships its own copy; trusted; --here in a after a full sync with everything on"
+    "server user scope only: pi in undiscovered repo c: mcp:m-user-only loads but policy says off; nothing reported; no repo copy; untrusted; full sync"
   ],
   "repo a ships its own copy, trusted, full sync": [
-    "server only repo a: antigravity in checkout a and linked worktree of a: mcp:m-only-a policy says on but does not load; nothing reported; repo a ships its own copy; trusted; full sync",
     "server user scope only: codex in undiscovered repo c: mcp:m-user-only loads but policy says off; nothing reported; repo a ships its own copy; trusted; full sync",
-    "server user scope only: pi in undiscovered repo c: mcp:m-user-only loads but policy says off; nothing reported; repo a ships its own copy; trusted; full sync",
-    "skill antigravity denied in repo a: antigravity in checkout a and linked worktree of a: skill:s-antigravity-denied-in-a loads but policy says off; nothing reported; repo a ships its own copy; trusted; full sync",
-    "skill antigravity denied in repo a: antigravity in plain folder and undiscovered repo c: skill:s-antigravity-denied-in-a policy says on but does not load; nothing reported; repo a ships its own copy; trusted; full sync",
-    "skill codex denied in repo a: codex in plain folder and undiscovered repo c: skill:s-codex-denied-in-a policy says on but does not load; nothing reported; repo a ships its own copy; trusted; full sync",
-    "skill everywhere except antigravity: antigravity in checkout a and linked worktree of a: skill:s-not-antigravity loads but policy says off; nothing reported; repo a ships its own copy; trusted; full sync",
-    "skill everywhere except repo a: antigravity in checkout a and linked worktree of a: skill:s-not-a loads but policy says off; nothing reported; repo a ships its own copy; trusted; full sync",
-    "skill everywhere except repo a: antigravity in plain folder and undiscovered repo c: skill:s-not-a policy says on but does not load; nothing reported; repo a ships its own copy; trusted; full sync",
-    "skill everywhere except repo a: codex in plain folder and undiscovered repo c: skill:s-not-a policy says on but does not load; nothing reported; repo a ships its own copy; trusted; full sync",
-    "skill everywhere except repo a: pi in plain folder and undiscovered repo c: skill:s-not-a policy says on but does not load; nothing reported; repo a ships its own copy; trusted; full sync",
-    "skill off: antigravity in checkout a and linked worktree of a: skill:s-off loads but policy says off; nothing reported; repo a ships its own copy; trusted; full sync",
-    "skill only claude: antigravity in checkout a and linked worktree of a: skill:s-only-claude loads but policy says off; nothing reported; repo a ships its own copy; trusted; full sync",
-    "skill only codex: antigravity in checkout a and linked worktree of a: skill:s-only-codex loads but policy says off; nothing reported; repo a ships its own copy; trusted; full sync",
-    "skill only pi: antigravity in checkout a and linked worktree of a: skill:s-only-pi loads but policy says off; nothing reported; repo a ships its own copy; trusted; full sync",
-    "skill pi denied in repo a: pi in plain folder and undiscovered repo c: skill:s-pi-denied-in-a policy says on but does not load; nothing reported; repo a ships its own copy; trusted; full sync",
-    "skill user scope only: antigravity in checkout a and linked worktree of a: skill:s-user-only loads but policy says off; nothing reported; repo a ships its own copy; trusted; full sync",
-    "skill user scope only: antigravity in plain folder: skill:s-user-only policy says on but does not load; nothing reported; repo a ships its own copy; trusted; full sync",
-    "skill user scope only: claude in undiscovered repo c: skill:s-user-only loads but policy says off; nothing reported; repo a ships its own copy; trusted; full sync",
-    "skill user scope only: codex in plain folder: skill:s-user-only policy says on but does not load; nothing reported; repo a ships its own copy; trusted; full sync",
-    "skill user scope only: pi in plain folder: skill:s-user-only policy says on but does not load; nothing reported; repo a ships its own copy; trusted; full sync"
-  ],
-  "repo a ships its own copy, untrusted, --here in a after a full sync with everything off": [
-    "server only repo a: antigravity in checkout a and linked worktree of a: mcp:m-only-a policy says on but does not load; nothing reported; repo a ships its own copy; untrusted; --here in a after a full sync with everything off",
-    "skill everywhere except antigravity: antigravity in checkout a and linked worktree of a: skill:s-not-antigravity loads but policy says off; nothing reported; repo a ships its own copy; untrusted; --here in a after a full sync with everything off",
-    "skill off: antigravity in checkout a and linked worktree of a: skill:s-off loads but policy says off; nothing reported; repo a ships its own copy; untrusted; --here in a after a full sync with everything off",
-    "skill only claude: antigravity in checkout a and linked worktree of a: skill:s-only-claude loads but policy says off; nothing reported; repo a ships its own copy; untrusted; --here in a after a full sync with everything off",
-    "skill only codex: antigravity in checkout a and linked worktree of a: skill:s-only-codex loads but policy says off; nothing reported; repo a ships its own copy; untrusted; --here in a after a full sync with everything off",
-    "skill only pi: antigravity in checkout a and linked worktree of a: skill:s-only-pi loads but policy says off; nothing reported; repo a ships its own copy; untrusted; --here in a after a full sync with everything off"
-  ],
-  "repo a ships its own copy, untrusted, --here in a after a full sync with everything on": [
-    "skill antigravity denied in repo a: antigravity in checkout a and linked worktree of a: skill:s-antigravity-denied-in-a loads but policy says off; nothing reported; repo a ships its own copy; untrusted; --here in a after a full sync with everything on",
-    "skill codex denied in repo a: codex in checkout a and linked worktree of a: skill:s-codex-denied-in-a loads but policy says off; nothing reported; repo a ships its own copy; untrusted; --here in a after a full sync with everything on",
-    "skill everywhere except repo a: antigravity in checkout a and linked worktree of a: skill:s-not-a loads but policy says off; nothing reported; repo a ships its own copy; untrusted; --here in a after a full sync with everything on",
-    "skill everywhere except repo a: codex in checkout a and linked worktree of a: skill:s-not-a loads but policy says off; nothing reported; repo a ships its own copy; untrusted; --here in a after a full sync with everything on",
-    "skill user scope only: antigravity in checkout a and linked worktree of a: skill:s-user-only loads but policy says off; nothing reported; repo a ships its own copy; untrusted; --here in a after a full sync with everything on",
-    "skill user scope only: codex in checkout a and linked worktree of a: skill:s-user-only loads but policy says off; nothing reported; repo a ships its own copy; untrusted; --here in a after a full sync with everything on"
+    "server user scope only: pi in undiscovered repo c: mcp:m-user-only loads but policy says off; nothing reported; repo a ships its own copy; trusted; full sync"
   ],
   "repo a ships its own copy, untrusted, full sync": [
-    "server only repo a: antigravity in checkout a and linked worktree of a: mcp:m-only-a policy says on but does not load; nothing reported; repo a ships its own copy; untrusted; full sync",
     "server user scope only: codex in undiscovered repo c: mcp:m-user-only loads but policy says off; nothing reported; repo a ships its own copy; untrusted; full sync",
-    "server user scope only: pi in undiscovered repo c: mcp:m-user-only loads but policy says off; nothing reported; repo a ships its own copy; untrusted; full sync",
-    "skill antigravity denied in repo a: antigravity in checkout a and linked worktree of a: skill:s-antigravity-denied-in-a loads but policy says off; nothing reported; repo a ships its own copy; untrusted; full sync",
-    "skill antigravity denied in repo a: antigravity in plain folder and undiscovered repo c: skill:s-antigravity-denied-in-a policy says on but does not load; nothing reported; repo a ships its own copy; untrusted; full sync",
-    "skill codex denied in repo a: codex in plain folder and undiscovered repo c: skill:s-codex-denied-in-a policy says on but does not load; nothing reported; repo a ships its own copy; untrusted; full sync",
-    "skill everywhere except antigravity: antigravity in checkout a and linked worktree of a: skill:s-not-antigravity loads but policy says off; nothing reported; repo a ships its own copy; untrusted; full sync",
-    "skill everywhere except repo a: antigravity in checkout a and linked worktree of a: skill:s-not-a loads but policy says off; nothing reported; repo a ships its own copy; untrusted; full sync",
-    "skill everywhere except repo a: antigravity in plain folder and undiscovered repo c: skill:s-not-a policy says on but does not load; nothing reported; repo a ships its own copy; untrusted; full sync",
-    "skill everywhere except repo a: codex in plain folder and undiscovered repo c: skill:s-not-a policy says on but does not load; nothing reported; repo a ships its own copy; untrusted; full sync",
-    "skill everywhere except repo a: pi in plain folder and undiscovered repo c: skill:s-not-a policy says on but does not load; nothing reported; repo a ships its own copy; untrusted; full sync",
-    "skill off: antigravity in checkout a and linked worktree of a: skill:s-off loads but policy says off; nothing reported; repo a ships its own copy; untrusted; full sync",
-    "skill only claude: antigravity in checkout a and linked worktree of a: skill:s-only-claude loads but policy says off; nothing reported; repo a ships its own copy; untrusted; full sync",
-    "skill only codex: antigravity in checkout a and linked worktree of a: skill:s-only-codex loads but policy says off; nothing reported; repo a ships its own copy; untrusted; full sync",
-    "skill only pi: antigravity in checkout a and linked worktree of a: skill:s-only-pi loads but policy says off; nothing reported; repo a ships its own copy; untrusted; full sync",
-    "skill pi denied in repo a: pi in plain folder and undiscovered repo c: skill:s-pi-denied-in-a policy says on but does not load; nothing reported; repo a ships its own copy; untrusted; full sync",
-    "skill user scope only: antigravity in checkout a and linked worktree of a: skill:s-user-only loads but policy says off; nothing reported; repo a ships its own copy; untrusted; full sync",
-    "skill user scope only: antigravity in plain folder: skill:s-user-only policy says on but does not load; nothing reported; repo a ships its own copy; untrusted; full sync",
-    "skill user scope only: claude in undiscovered repo c: skill:s-user-only loads but policy says off; nothing reported; repo a ships its own copy; untrusted; full sync",
-    "skill user scope only: codex in plain folder: skill:s-user-only policy says on but does not load; nothing reported; repo a ships its own copy; untrusted; full sync",
-    "skill user scope only: pi in plain folder: skill:s-user-only policy says on but does not load; nothing reported; repo a ships its own copy; untrusted; full sync"
+    "server user scope only: pi in undiscovered repo c: mcp:m-user-only loads but policy says off; nothing reported; repo a ships its own copy; untrusted; full sync"
   ]
 }

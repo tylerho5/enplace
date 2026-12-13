@@ -8,9 +8,10 @@ import type { Policy } from "../../src/policy/types.js";
 import { applyLinks, planLinks } from "../../src/render/links.js";
 import { applyMcp, planMcp } from "../../src/render/mcp.js";
 import { applyOverrides, planOverrides, planUserOverrides } from "../../src/render/overrides.js";
-import { loadState } from "../../src/state.js";
-import { fakeClaude, loads } from "../../verify/delivery/agents.js";
-import { reportsOf } from "../../verify/delivery/reported.js";
+import { loadState, saveState } from "../../src/state.js";
+import { settleOverlays } from "../../src/overlay.js";
+import { fakeClaude, loads, type AgentId } from "../../verify/delivery/agents.js";
+import { reportsOf, type Cell } from "../../verify/delivery/reported.js";
 import { git, tempDir } from "../helpers/git.js";
 
 // The renderer's contract: whatever `explain` resolves visible for an (agent, checkout) is what the agent,
@@ -84,7 +85,7 @@ const denyIn = (agents: string[]) => `on = [{ agents = { except = ${JSON.stringi
 interface Rendered {
   policy: Policy;
   changed: { operation: string; item: string; summary: string }[];
-  needsYou: { reason_code: string; action: string }[];
+  needsYou: { reason_code: string; action: string; agent?: string; scope?: string }[];
   untouched: { items: string[]; reason_code: string }[];
   outcomes: { item: string; agent: string; scope: string; before: string; after: string; state: string; file?: string }[];
 }
@@ -119,12 +120,17 @@ async function render(text: string, scope: string = "all"): Promise<Rendered> {
   out.needsYou.push(...mcp.needsYou, ...mcpRes.needsYou);
   out.untouched.push(...mcp.unchanged, ...mcpRes.unchanged);
   out.outcomes.push(...mcpRes.outcomes);
+  // As sync does after render: a tracked file enplace no longer edits goes back to the repo's version.
+  const end = await settleOverlays(state, (wt) => checkouts.some((co) => co.worktrees.includes(wt)));
+  out.needsYou.push(...end.needsYou);
+  out.untouched.push(...end.unchanged);
+  saveState(state);
   return out;
 }
 
 // What the agent loads, read back from its own files (verify/delivery/agents.ts states the model of each agent).
-const nativeSkills = (agent: "claude" | "pi" | "codex", wt: string): Set<string> => loads(agent, home, { dir: wt, checkout: wt }).skills;
-const nativeMcp = (agent: "claude" | "pi" | "codex", co: Checkout): Set<string> => loads(agent, home, { dir: co.worktrees[0]!, checkout: co.path }).mcp;
+const nativeSkills = (agent: AgentId, wt: string, checkout: string | null = wt): Set<string> => loads(agent, home, { dir: wt, checkout }).skills;
+const nativeMcp = (agent: AgentId, co: Checkout): Set<string> => loads(agent, home, { dir: co.worktrees[0]!, checkout: co.path }).mcp;
 
 // Every (agent, checkout) pair whose native visibility differs from the resolved one.
 async function mismatches(policy: Policy, checkouts: Checkout[]) {
@@ -194,8 +200,8 @@ describe("resolved visibility matches the native files", () => {
       expect(unreported(view, await mismatches(view.policy, await discoverCheckouts(device())))).toEqual([]);
       const again = await render(text);
       expect(again.changed).toEqual([]);
-      // A missing manual marker and a repo exclusion Claude cannot enforce are standing conditions, reported every run.
-      expect(again.needsYou.filter((n) => !["manual_marker_missing", "cannot_enforce"].includes(n.reason_code))).toEqual([]);
+      // A missing manual marker, a repo exclusion an agent cannot enforce and a reach gap are standing conditions, reported every run.
+      expect(again.needsYou.filter((n) => !["manual_marker_missing", "cannot_enforce", "reach_gap"].includes(n.reason_code))).toEqual([]);
     });
   }
 
@@ -291,7 +297,7 @@ describe("resolved visibility matches the native files", () => {
     expect(unreported(view, await mismatches(view.policy, await discoverCheckouts(device())))).toEqual([]);
   });
 
-  it("reports a denied repo copy whose filter file is tracked", async () => {
+  it("hides a denied repo copy through an overlay on its tracked filter file", async () => {
     trust(a);
     trust(b);
     write(join(a, ".agents/skills/x/SKILL.md"), "---\nname: x\n---\nrepo copy\n");
@@ -299,7 +305,8 @@ describe("resolved visibility matches the native files", () => {
     git(a, "add", "-f", ".agents/skills/x/SKILL.md", ".pi/settings.json");
     git(a, "commit", "-q", "-m", "tracked settings");
     const view = await render(entries(OFF, NOT_A));
-    expect(view.needsYou.map((n) => n.reason_code)).toContain("no_local_lever");
+    expect(nativeSkills("pi", a).has("x")).toBe(false);
+    expect(git(a, "ls-files", "-v", ".pi/settings.json")).toMatch(/^S /);
     expect(unreported(view, await mismatches(view.policy, await discoverCheckouts(device())))).toEqual([]);
   });
 
@@ -328,18 +335,6 @@ describe("resolved visibility matches the native files", () => {
     expect(unreported(view, await mismatches(view.policy, await discoverCheckouts(device())))).toEqual([]);
   });
 
-  it("reports a stale hide in a tracked settings file", async () => {
-    trust(a);
-    trust(b);
-    const deny = entries(OFF, NOT_A);
-    await render(deny);
-    git(a, "add", "-f", ".claude/settings.local.json");
-    git(a, "commit", "-q", "-m", "track the override");
-    const view = await render(entries(OFF, ""));
-    expect(nativeSkills("claude", a).has("x")).toBe(false);
-    expect(unreported(view, await mismatches(view.policy, await discoverCheckouts(device())))).toEqual([]);
-  });
-
   it("replaces a checkout's own definition of a hidden server with the off stub, each time it comes back", async () => {
     trust(a);
     trust(b);
@@ -353,5 +348,131 @@ describe("resolved visibility matches the native files", () => {
       expect(nativeMcp("codex", await checkoutAt(a)).has("ctx")).toBe(false);
       expect(unreported(view, await mismatches(view.policy, await discoverCheckouts(device())))).toEqual([]);
     }
+  });
+});
+
+// Delivery gaps: an agent loads something other than effective() says, and the run must name the item for that agent
+// and the place it runs in (verify/delivery/reported.ts decides which notes count).
+describe("delivery gaps the run reports", () => {
+  const PLAIN = () => join(home, "plain");
+  const OUTSIDE = () => join(home, "elsewhere/z");
+  interface Place { dir: string; checkout: string | null; identity: string | null; label: string }
+  const place = (dir: string, identity: string | null): Place => ({ dir, checkout: identity ? dir : null, identity, label: identity ?? "plain folder" });
+  const A = () => place(a, "github.com/o/a");
+  const Z = () => place(OUTSIDE(), "github.com/o/z");
+  // A plain folder, a repo outside search_roots, and the discovered repos.
+  const places = () => {
+    mkdirSync(PLAIN(), { recursive: true });
+    return [A(), place(b, "github.com/o/b"), place(PLAIN(), null), Z()];
+  };
+  const mkOutside = () => checkout("elsewhere/z", "git@github.com:o/z.git");
+
+  // Every (agent, place) where the agent's own files disagree with effective() about one item, and no note covers that cell.
+  function gaps(view: Rendered, kind: Cell["kind"], name: string, agents: AgentId[], where: Place[]): string[] {
+    const notes = { needsYou: view.needsYou, unchanged: view.untouched };
+    const found: string[] = [];
+    for (const agent of agents) {
+      for (const p of where) {
+        const on = effective(view.policy, agent, p.identity)[kind].includes(name);
+        const got = loads(agent, home, { dir: p.dir, checkout: p.checkout })[kind].has(name);
+        if (on === got || reportsOf(notes, name, false, { agent, repo: p.identity, kind }).length) continue;
+        found.push(`${agent} in ${p.label}: ${name} ${on ? "on but not loaded" : "loaded but off"}`);
+      }
+    }
+    return found;
+  }
+  const noted = (view: Rendered, agent: string, code = "reach_gap") => view.needsYou.filter((n) => n.reason_code === code && n.agent === agent);
+
+  const NO_LEVER: AgentId[] = ["pi", "codex", "antigravity"];
+  const demoted: Record<string, string> = {
+    "everywhere except repo a": entries(OFF, NOT_A),
+    "denied in repo a": entries(OFF, denyIn(NO_LEVER)),
+    "user scope only": entries(OFF, `repos = ["user"]`),
+  };
+
+  // [A] links.ts demotes the user link of an agent with no skill lever into the discovered checkouts, so a plain
+  // folder and a repo outside search_roots lose the skill.
+  for (const [form, text] of Object.entries(demoted)) {
+    it(`[A] ${form}: reports the skill an agent without a skill lever loses outside the discovered repos`, async () => {
+      trust(a);
+      trust(b);
+      mkOutside();
+      const view = await render(text);
+      for (const agent of NO_LEVER) {
+        expect(nativeSkills(agent, PLAIN(), null).has("x")).toBe(false);
+        expect(noted(view, agent).some((n) => n.scope === undefined && /\bx\b/.test(n.action))).toBe(true);
+      }
+      expect(gaps(view, "skills", "x", NO_LEVER, places())).toEqual([]);
+    });
+  }
+
+  // [B] Claude keeps its user link and hides the skill with skillOverrides, written only in discovered checkouts.
+  it("[B] claude, user scope only: reports the skill a repo outside search_roots still loads", async () => {
+    trust(a);
+    trust(b);
+    mkOutside();
+    const view = await render(entries(OFF, `repos = ["user"]`));
+    expect(nativeSkills("claude", a).has("x")).toBe(false);
+    expect(nativeSkills("claude", OUTSIDE()).has("x")).toBe(true);
+    expect(noted(view, "claude").some((n) => n.scope === undefined && /\bx\b/.test(n.action))).toBe(true);
+    expect(gaps(view, "skills", "x", ["claude"], places())).toEqual([]);
+  });
+
+  // [C] Antigravity has no way to hide a repo's committed .agents/skills copy.
+  const antigravityOff: Record<string, string> = {
+    off: entries(OFF, OFF),
+    "only claude, codex, pi": entries(OFF, `agents = ["claude", "codex", "pi"]`),
+    "everywhere except antigravity": entries(OFF, `agents = { except = ["antigravity"] }`),
+    "except repo a": entries(OFF, NOT_A),
+    "antigravity denied in repo a": entries(OFF, denyIn(["antigravity"])),
+    "user scope only": entries(OFF, `repos = ["user"]`),
+  };
+  for (const [form, text] of Object.entries(antigravityOff)) {
+    it(`[C] ${form}: reports the repo's committed copy antigravity loads where the entry turns it off`, async () => {
+      trust(a);
+      trust(b);
+      write(join(a, ".agents/skills/x/SKILL.md"), "---\nname: x\n---\nrepo copy\n");
+      git(a, "add", ".agents/skills/x");
+      git(a, "commit", "-q", "-m", "team skill");
+      const view = await render(text);
+      expect(nativeSkills("antigravity", a).has("x")).toBe(true);
+      expect(noted(view, "antigravity", "cannot_enforce").some((n) => n.scope === "repo:github.com/o/a" && /\bx\b/.test(n.action))).toBe(true);
+      expect(gaps(view, "skills", "x", ["antigravity"], [A()])).toEqual([]);
+    });
+  }
+
+  // [D] --here moves no user-scope link, so an exclusion added after a full sync waits for the next full sync.
+  for (const [form, text] of Object.entries(demoted)) {
+    it(`[D] --here after a full sync, then "${form}": reports the skill the repo's agents keep`, async () => {
+      trust(a);
+      trust(b);
+      await render(entries(OFF, ""));
+      const view = await render(text, a);
+      for (const agent of NO_LEVER) {
+        expect(nativeSkills(agent, a).has("x")).toBe(true);
+        expect(noted(view, agent).some((n) => n.scope === "repo:github.com/o/a" && /\bx\b/.test(n.action))).toBe(true);
+      }
+      expect(gaps(view, "skills", "x", NO_LEVER, [A()])).toEqual([]);
+    });
+  }
+
+  it("[D] --here reports nothing once a full sync has demoted the link", async () => {
+    trust(a);
+    trust(b);
+    const text = entries(OFF, NOT_A);
+    await render(text);
+    const view = await render(text, a);
+    for (const agent of NO_LEVER) expect(noted(view, agent)).toEqual([]);
+  });
+
+  // [E] Antigravity has no project MCP file, so a server on only in repo a is written nowhere for it.
+  it("[E] reports a server antigravity cannot get in the one repo that turns it on", async () => {
+    trust(a);
+    trust(b);
+    git(a, "worktree", "add", "-q", "-b", "wt", join(home, "wt-a"));
+    const view = await render(entries(IN_A, OFF));
+    expect(nativeMcp("antigravity", await checkoutAt(a)).has("ctx")).toBe(false);
+    expect(noted(view, "antigravity", "cannot_enforce").some((n) => n.scope === "repo:github.com/o/a" && /mcp:ctx\b/.test(n.action))).toBe(true);
+    expect(gaps(view, "mcp", "ctx", ["antigravity"], [A(), place(join(home, "wt-a"), "github.com/o/a")])).toEqual([]);
   });
 });

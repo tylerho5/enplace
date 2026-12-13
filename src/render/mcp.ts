@@ -359,6 +359,12 @@ export async function planMcp(
     } else if (def.mcp.project) {
       const bases = fmt.project === "checkout" ? [co.path] : co.worktrees;
       for (const b of bases) spots.push({ action: { kind: fmt.kind, file: join(b, def.mcp.project), scope: scopeOf(co), desired: {}, agent }, base: b, checkout: co });
+    } else {
+      need(`no-project\0${agent}\0${co.path}`, {
+        reason_code: "cannot_enforce", agent, scope: scopeOf(co),
+        action: `${agentLabel(agent)} has no per-repo server file, so ${NAME} cannot give it ${defined.map((n) => `mcp:${n}`).join(", ")} in ${co.identity ?? co.path} alone. Turn the server on at user scope for ${agent}, or configure it there by hand.`,
+      });
+      return;
     }
     for (const s of spots) {
       const t = target(s);

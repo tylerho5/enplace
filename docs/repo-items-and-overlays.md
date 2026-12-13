@@ -43,6 +43,15 @@ A skill or server that only repos ship can still have a policy entry. It stays o
 
 For subscribe, Pi and Codex receive no user link in that repo. Because Claude loads a same-named skill from both user and project scope and `skillOverrides` keys by name, a Claude subscribe where the two copies differ is reported as `cannot_enforce`. Pi applies the same override even when a repo copy matches yours byte for byte, so only your copy loads. Tracked Pi settings files require a trusted checkout and must pass the tracked-file checks below. Plugins support subscribe and disable only.
 
+Some placements cannot follow an entry everywhere, and sync reports each one under `Needs you`:
+
+- An agent with no per-repo skill switch (Pi, Codex, Antigravity) gets a skill linked only into the discovered repos that turn it on when its entry excludes some repo. Outside git and in repos outside `search_roots` it does not load the skill (`reach_gap`).
+- Claude turns a skill off per repo, so a "user scope only" skill still loads in a repo outside `search_roots` (`reach_gap`).
+- `sync --here` moves no user-scope link, so a skill an entry now excludes stays in that repo until a full sync (`reach_gap`).
+- Antigravity cannot turn off a repo's own skill copy, and has no per-repo server file for a server an entry turns on only in some repos (`cannot_enforce`).
+
+`reach_gap` does not refuse a `give`, `deny` or `only`; `cannot_enforce` refuses a change to the cell it names.
+
 ## Tracked files `enplace` edits
 
 When a per-repo choice can only live in a file the repo tracks (such as `.pi/settings.json`, `.codex/config.toml`, or a tracked project MCP file), `enplace` writes the edit in place and sets `git update-index --skip-worktree` on that file in that worktree. `git status` stays clean and the edit cannot be committed by accident.
