@@ -687,6 +687,44 @@ describe("a file you marked skip-worktree and handed over with take-over", () =>
     expect(codes((await render()).needsYou)).toEqual(["skip_worktree_foreign"]);
   });
 
+  const parkUpstream = async () => {
+    await takeOver();
+    await render();
+    up.commit({ ".pi/settings.json": `{\n  "theme": "dark",\n  "model": "x"\n}\n` });
+    git(repo, "fetch", "-q");
+    expect(codes((await render()).unchanged)).toContain("overlay_parked");
+  };
+
+  it("keeps your edit when you hand the file back while it is parked for an upstream change", async () => {
+    await parkUpstream();
+    const state = loadState();
+    expect(await handBack(state, piFile())).toBe(true);
+    saveState(state);
+    expect(read(piFile())).toBe(MINE);
+  }, 60_000);
+
+  it("keeps your edit when you undo the park of an upstream-parked file and sync", async () => {
+    await parkUpstream();
+    const state = loadState();
+    await parkOverlays(state, () => true, true);
+    saveState(state);
+    const { unchanged } = await render();
+    expect(codes(unchanged)).not.toContain("overlay_unflagged");
+    expect(readOverlay(loadState(), piFile())?.yours?.edits).toHaveLength(1);
+  }, 60_000);
+
+  it("keeps a hand edit made while the file is manually parked when HEAD moves", async () => {
+    await takeOver();
+    await render();
+    const state = loadState();
+    expect((await parkOverlays(state, () => true, false)).parked).toEqual([piFile()]);
+    saveState(state);
+    write(piFile(), JSON.stringify({ ...JSON.parse(read(piFile())), font: "mono" }, null, 2) + "\n");
+    git(repo, "commit", "--allow-empty", "-qm", "local");
+    await render();
+    expect(JSON.parse(read(piFile()))).toMatchObject({ editor: "vim", font: "mono" });
+  }, 60_000);
+
   it("refuses a file you did not mark skip-worktree", async () => {
     const res = await takeOverOverlay(loadState(), piFile());
     expect(res.kind === "refused" && res.needsYou.reason_code).toBe("takeover_not_flagged");

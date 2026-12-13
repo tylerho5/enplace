@@ -272,7 +272,7 @@ async function oursAfter(file: string, g: { worktree: string; rel: string }, our
 // A taken-over file's record with any hand edit since enplace last wrote folded into your edits.
 async function folded(file: string, rec: Overlay): Promise<Overlay> {
   const disk = readText(file);
-  if (!rec.yours || disk === null || sha256(Buffer.from(disk, "utf8")) === rec.wrote) return rec;
+  if (!rec.yours || rec.parked?.why === "upstream" || disk === null || sha256(Buffer.from(disk, "utf8")) === rec.wrote) return rec;
   const committed = await committedText(rec.worktree, rec.rel);
   if (committed === null) return rec;
   try {
@@ -334,7 +334,7 @@ async function park(state: State, file: string, rec: Overlay, why: "upstream" | 
       await restore(kept.worktree, kept.rel);
     } else if (!(await writeYours(file, kept))) return false;
     dropEntries(state, file);
-    putOverlay(state, file, { ...kept, yours: { edits: kept.yours!.edits, ours: [] }, parked: { head, why } });
+    putOverlay(state, file, { ...kept, wrote: rawHash(file) ?? kept.wrote, yours: { edits: kept.yours!.edits, ours: [] }, parked: { head, why } });
     journal(file, "overlay", "parked");
     return true;
   }
@@ -447,7 +447,7 @@ async function preflightTakenOver(state: State, file: string, rec: Overlay, e: I
       putOverlay(state, file, { ...rec, parked: { head, why: "upstream" } });
       return;
     }
-    return reapply(state, file, rec, e, report);
+    return reapply(state, file, rec.parked.why === "manual" && e.blob === rec.base ? await folded(file, rec) : rec, e, report);
   }
   if (!e.flag) {
     if (rawHash(file) === rec.wrote) {
