@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { rename, symlink, unlink } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Device } from "../../src/device.js";
 import { parsePolicy } from "../../src/policy/parse.js";
@@ -432,11 +432,20 @@ describe("antigravity skill folder", () => {
     await render(everywhere(["pr"]));
     expect(readlinkSync(join(home, ".config/enplace/antigravity/skills/pr"))).toBe(join(lib, "pr"));
     expect(JSON.parse(readFileSync(manifest(), "utf8"))).toEqual({
-      entries: [{ path: "~/team-skills" }, { path: "~/.config/enplace/antigravity/skills" }], exclude: ["old"],
+      entries: [{ path: "~/team-skills" }, { path: join(home, ".config/enplace/antigravity/skills").split(sep).join("/") }], exclude: ["old"],
     });
     expect((await render(everywhere(["pr"]))).changed).toEqual([]);
     await render(everywhere([]));
     expect(JSON.parse(readFileSync(manifest(), "utf8"))).toEqual({ entries: [{ path: "~/team-skills" }], exclude: ["old"] });
+  });
+
+  it("rewrites in place an entry an earlier build wrote as ~/, since agy on Windows does not expand it", async () => {
+    library(["pr"]);
+    write(manifest(), JSON.stringify({ entries: [{ path: "~/.config/enplace/antigravity/skills" }, { path: "~/team-skills" }] }));
+    await render(everywhere(["pr"]));
+    expect(JSON.parse(readFileSync(manifest(), "utf8")).entries).toEqual([
+      { path: join(home, ".config/enplace/antigravity/skills").split(sep).join("/") }, { path: "~/team-skills" },
+    ]);
   });
 
   it("writes no skills.json when nothing is linked there, and removes one only enplace wrote", async () => {

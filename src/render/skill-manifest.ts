@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, sep } from "node:path";
 import type { AgentDef } from "../agents/registry.js";
 import { expandHome } from "../device.js";
 import { editFile } from "../fsedit.js";
@@ -18,6 +18,9 @@ export interface ManifestResult {
 type Obj = Record<string, unknown>;
 const isObject = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
 
+// Antigravity on Windows does not expand a leading ~/ in an entry, so the entry names the folder by its absolute path.
+const entryPath = (folder: string) => expandHome(folder).split(sep).join("/");
+
 // Adds or removes the one entry whose path is the folder; every other entry and member stays as written.
 export function editManifest(text: string | null, folder: string, want: boolean): string | null | undefined {
   const original = text === null || text.trim() === "" ? "{}\n" : text;
@@ -25,9 +28,11 @@ export function editManifest(text: string | null, folder: string, want: boolean)
   if (!isObject(doc)) throw new SyntaxError("not a JSON object");
   const entries = Array.isArray(doc.entries) ? doc.entries : [];
   const ours = (e: unknown) => isObject(e) && typeof e.path === "string" && expandHome(e.path) === expandHome(folder);
-  const has = entries.some(ours);
-  if (want === has) return undefined;
-  const next = want ? [...entries, { path: folder }] : entries.filter((e) => !ours(e));
+  const at = entries.findIndex(ours);
+  const next = entries.filter((e) => !ours(e));
+  // an earlier build wrote the entry as ~/..., so an entry naming the folder another way is rewritten in place
+  if (want) next.splice(at < 0 ? next.length : at, 0, { path: entryPath(folder) });
+  if (JSON.stringify(next) === JSON.stringify(entries)) return undefined;
   const out = setPath(original, ["entries"], next.length ? next : undefined);
   // a file left with nothing in it was enplace's alone
   return Object.keys(JSON.parse(out) as Obj).length ? out : null;
@@ -47,7 +52,7 @@ export async function renderSkillManifests(registry: Record<string, AgentDef>, a
         if (!(await editFile(file, (t) => editManifest(t, root.path, want)))) continue;
         res.changed.push({
           operation: want ? "manifest_add" : "manifest_remove", item: `agent:${def.id}`,
-          summary: want ? `Listed ${root.path} in ${file} so ${def.id} loads the skills ${NAME} links there` : `Removed ${root.path} from ${file}`,
+          summary: want ? `Listed ${expandHome(root.path)} in ${file} so ${def.id} loads the skills ${NAME} links there` : `Removed ${root.path} from ${file}`,
         });
       } catch (e) {
         if (!editErrors(e)) throw e;
