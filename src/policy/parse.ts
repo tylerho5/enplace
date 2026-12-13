@@ -558,7 +558,7 @@ function readHook(name: string, v: unknown, loc: string, err: (l: string, m: str
     if (Number.isInteger(v.timeout) && (v.timeout as number) > 0) timeout = v.timeout as number;
     else fail(loc, "timeout must be a whole number of seconds above zero");
   }
-  if (command !== undefined && inlineCredential({ args })) fail(loc, "contains a credential value; reference it through an env var name instead");
+  if (command !== undefined && inlineCredential({ command, args })) fail(loc, "contains a credential value; reference it through an env var name instead");
   if (bad) return undefined;
   return { event: event as HookEvent, ...(tools ? { tools } : {}), command: command!, args, timeout };
 }
