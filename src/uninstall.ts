@@ -14,7 +14,7 @@ import { removeSessionHooks, sessionHookFiles } from "./hooks/session.js";
 import { removeServices, SERVE_PID, serviceFootprints, WATCH_PID } from "./hooks/timer.js";
 import { DEVICE_FILE, NAME, POLICY_FILE } from "./name.js";
 import type { Change, Effect, NeedsYou, Result, Unchanged } from "./output.js";
-import { overlayFiles, parkOverlays, readOverlay, reopenFlagged, type Overlay } from "./overlay.js";
+import { overlayFiles, parkOverlays, readOverlay, handBack, conflictNeeds, reopenFlagged, type Overlay } from "./overlay.js";
 import { emptyPolicy, type Policy } from "./policy/types.js";
 import { applyLinks, inside, planLinks } from "./render/links.js";
 import { applyMcp, planMcp } from "./render/mcp.js";
@@ -242,11 +242,28 @@ const ARTIFACTS: Artifact[] = [
     // An overlay whose checkout is gone has nothing left to hide from git.
     detect: (c) => detail(openOverlays(c.state).length, "overlay"),
     remove: async (c) => {
-      const open = openOverlays(c.state);
-      const res = await parkOverlays(c.state, () => true, false);
+      // A file you handed over goes back to you: the committed file with your edit, still flagged.
+      const handed: Change[] = [];
+      const lost: NeedsYou[] = [];
+      // A taken-over file enplace could not read stays taken over; park would only misreport it.
+      const kept = new Set<string>();
+      for (const file of overlayFiles(c.state)) {
+        if (!readOverlay(c.state, file)?.yours) continue;
+        const conflicts = await handBack(c.state, file);
+        if (!conflicts) {
+          kept.add(file);
+          lost.push({ reason_code: "local_edit_unreadable", action: `${NAME} could not read ${file} as the repo commits it, so it kept the file as it is with your local edit. Fix the file, then run ${NAME} uninstall again.` });
+          continue;
+        }
+        handed.push({ operation: "release", item: file, summary: `Handed ${file} back with your local edit, still marked skip-worktree` });
+        lost.push(...conflictNeeds(file, conflicts));
+      }
+      const open = openOverlays(c.state).filter((o) => !kept.has(o.file));
+      const res = await parkOverlays(c.state, (f) => !kept.has(f), false);
       // park takes git's refusal (a held index lock) as done, so the flags are read back.
       const stuck = await reopenFlagged(c.state, open);
-      const step: Step = { ...emptyStep(), changed: parkChanges(res).filter((x) => !stuck.includes(x.item)) };
+      const step: Step = { ...emptyStep(), changed: [...handed, ...parkChanges(res).filter((x) => !stuck.includes(x.item))] };
+      step.needsYou.push(...lost);
       for (const file of stuck) {
         step.needsYou.push({ reason_code: "overlay_failed", action: `git did not clear skip-worktree on ${file}, so ${NAME}'s edit is still hidden from git. Stop any git process using that checkout and remove its .git/index.lock if one is left, then run ${NAME} uninstall again.` });
       }

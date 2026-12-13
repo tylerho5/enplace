@@ -6,7 +6,7 @@ import { checkoutAt, type Device } from "../src/device.js";
 import { editFile } from "../src/fsedit.js";
 import { gitHook } from "../src/hooks/git.js";
 import { readJournal } from "../src/journal.js";
-import { inspectOverlays, OverlayBusyError, OverlayHandEditedError, overlayGate, overlayWriter, parkOverlays, preflightOverlays, readOverlay, settleOverlays } from "../src/overlay.js";
+import { handBack, inspectOverlays, OverlayBusyError, OverlayHandEditedError, overlayGate, overlayWriter, parkOverlays, preflightOverlays, readOverlay, settleOverlays, takeOverOverlay } from "../src/overlay.js";
 import { unreadOverlay } from "../src/overlay-readers.js";
 import { parsePolicy } from "../src/policy/parse.js";
 import { activeAgents, loadRegistry } from "../src/agents/registry.js";
@@ -604,6 +604,306 @@ repos = ["github.com/o/app"]
     git(repo, "fetch", "-q");
     expect(codes((await inspectOverlays(state, () => true)).needsYou)).toEqual(["overlay_blocks_pull"]);
     expect(flagged()).toBe(true);
+  });
+});
+
+describe("a file you marked skip-worktree and handed over with take-over", () => {
+  const MINE = `{\n  "theme": "dark",\n  "editor": "vim"\n}\n`;
+  const takeOver = async () => {
+    git(repo, "update-index", "--skip-worktree", "--", ".pi/settings.json");
+    write(piFile(), MINE);
+    const state = loadState();
+    expect(await takeOverOverlay(state, piFile())).toEqual({ kind: "taken", edits: 1 });
+    saveState(state);
+  };
+
+  it("lets enplace add its entry and keeps your edit", async () => {
+    await takeOver();
+    const { needsYou } = await render();
+    expect(needsYou).toEqual([]);
+    expect(JSON.parse(read(piFile()))).toEqual({ theme: "dark", editor: "vim", skills: ["!pr"] });
+    expect(flagged()).toBe(true);
+    expect(git(repo, "status", "--porcelain")).toBe("");
+  });
+
+  it("parks for an upstream change so pull succeeds, then puts your edit and enplace's back on the new version", async () => {
+    await takeOver();
+    await render();
+    up.commit({ ".pi/settings.json": `{\n  "theme": "dark",\n  "model": "x"\n}\n` });
+    git(repo, "fetch", "-q");
+    expect(codes((await render()).unchanged)).toContain("overlay_parked");
+    expect(flagged()).toBe(false);
+    expect(tryGit(repo, "pull", "-q")).toBeNull();
+    expect((await render()).needsYou).toEqual([]);
+    expect(JSON.parse(read(piFile()))).toEqual({ theme: "dark", model: "x", editor: "vim", skills: ["!pr"] });
+    expect(flagged()).toBe(true);
+  }, 60_000);
+
+  it("keeps the file parked and says so when it is edited after the pull and before sync", async () => {
+    await takeOver();
+    await render();
+    up.commit({ ".pi/settings.json": `{\n  "theme": "dark",\n  "model": "x"\n}\n` });
+    git(repo, "fetch", "-q");
+    await render();
+    expect(tryGit(repo, "pull", "-q")).toBeNull();
+    const edited = `{\n  "theme": "dark",\n  "model": "git-visible"\n}\n`;
+    write(piFile(), edited);
+    const { needsYou } = await render();
+    expect(codes(needsYou)).toEqual(["tracked_file_dirty"]);
+    expect(read(piFile())).toBe(edited);
+    expect(flagged()).toBe(false);
+    expect(readOverlay(loadState(), piFile())?.parked).toBeDefined();
+    expect(readOverlay(loadState(), piFile())?.yours).toBeDefined();
+  }, 60_000);
+
+  it("keeps the repo's value where the repo changed what you changed, and says so", async () => {
+    await takeOver();
+    write(piFile(), `{\n  "theme": "light",\n  "editor": "vim"\n}\n`);
+    await render();
+    up.commit({ ".pi/settings.json": `{\n  "theme": "solarized"\n}\n` });
+    git(repo, "fetch", "-q");
+    await render();
+    git(repo, "pull", "-q");
+    const { needsYou } = await render();
+    expect(codes(needsYou)).toEqual(["local_edit_conflict"]);
+    expect(needsYou[0]!.action).toContain("theme");
+    expect(JSON.parse(read(piFile()))).toEqual({ theme: "solarized", editor: "vim", skills: ["!pr"] });
+  }, 60_000);
+
+  it("tells you to sync, not park, when a taken-over file changed upstream", async () => {
+    await takeOver();
+    await render();
+    up.commit({ ".pi/settings.json": `{\n  "theme": "dark",\n  "model": "x"\n}\n` });
+    git(repo, "fetch", "-q");
+    const { needsYou } = await inspectOverlays(loadState(), () => true);
+    const blocks = needsYou.find((n) => n.reason_code === "overlay_blocks_pull");
+    expect(blocks?.action).toContain("sync --here");
+    expect(blocks?.action).not.toContain("park");
+  }, 60_000);
+
+  it("keeps the repo's new value when the index moves under a flagged file", async () => {
+    await takeOver();
+    await render();
+    write(piFile(), JSON.stringify({ ...JSON.parse(read(piFile())), font: "mono" }, null, 2) + "\n");
+    const moved = join(home, "moved.json");
+    write(moved, `{\n  "theme": "light"\n}\n`);
+    const blob = git(repo, "hash-object", "-w", moved);
+    git(repo, "update-index", "--cacheinfo", `100644,${blob},.pi/settings.json`);
+    git(repo, "update-index", "--skip-worktree", "--", ".pi/settings.json");
+    expect(flagged()).toBe(true);
+    expect((await render()).needsYou).toEqual([]);
+    expect(JSON.parse(read(piFile()))).toEqual({ theme: "light", editor: "vim", font: "mono", skills: ["!pr"] });
+  }, 60_000);
+
+  it("takes a hand edit after enplace's write as yours, and keeps it through a pull", async () => {
+    await takeOver();
+    await render();
+    write(piFile(), JSON.stringify({ ...JSON.parse(read(piFile())), font: "mono" }, null, 2) + "\n");
+    expect(codes((await render()).needsYou)).toEqual([]);
+    up.commit({ ".pi/settings.json": `{\n  "theme": "dark",\n  "model": "x"\n}\n` });
+    git(repo, "fetch", "-q");
+    await render();
+    git(repo, "pull", "-q");
+    await render();
+    expect(JSON.parse(read(piFile()))).toEqual({ theme: "dark", model: "x", editor: "vim", font: "mono", skills: ["!pr"] });
+  }, 60_000);
+
+  it("keeps your own skills entry beside enplace's through a hand edit and a pull", async () => {
+    git(repo, "update-index", "--skip-worktree", "--", ".pi/settings.json");
+    write(piFile(), `{\n  "theme": "dark",\n  "skills": ["!mine"]\n}\n`);
+    const state = loadState();
+    expect((await takeOverOverlay(state, piFile())).kind).toBe("taken");
+    saveState(state);
+    await render();
+    expect(JSON.parse(read(piFile())).skills.sort()).toEqual(["!mine", "!pr"]);
+    write(piFile(), JSON.stringify({ ...JSON.parse(read(piFile())), font: "mono" }, null, 2) + "\n");
+    await render();
+    up.commit({ ".pi/settings.json": `{\n  "theme": "dark",\n  "model": "x"\n}\n` });
+    git(repo, "fetch", "-q");
+    await render();
+    git(repo, "pull", "-q");
+    await render();
+    const now = JSON.parse(read(piFile()));
+    expect(now.skills.sort()).toEqual(["!mine", "!pr"]);
+    expect(now).toMatchObject({ model: "x", font: "mono" });
+  }, 60_000);
+
+  it("keeps a list of yours in its order through a hand edit, a pull and hand-back", async () => {
+    up.commit({ ".pi/settings.json": `{\n  "theme": "dark",\n  "args": ["--port", "1", "--host", "1"]\n}\n` });
+    git(repo, "pull", "-q");
+    git(repo, "update-index", "--skip-worktree", "--", ".pi/settings.json");
+    write(piFile(), `{\n  "theme": "dark",\n  "args": ["--port", "1", "--host", "2"]\n}\n`);
+    const state = loadState();
+    expect((await takeOverOverlay(state, piFile())).kind).toBe("taken");
+    saveState(state);
+    await render();
+    write(piFile(), JSON.stringify({ ...JSON.parse(read(piFile())), font: "mono" }, null, 2) + "\n");
+    await render();
+    up.commit({ ".pi/settings.json": `{\n  "theme": "dark",\n  "model": "x",\n  "args": ["--port", "1", "--host", "1"]\n}\n` });
+    git(repo, "fetch", "-q");
+    await render();
+    git(repo, "pull", "-q");
+    await render();
+    const after = loadState();
+    expect(await handBack(after, piFile())).toEqual([]);
+    saveState(after);
+    expect(JSON.parse(read(piFile()))).toEqual({ theme: "dark", model: "x", args: ["--port", "1", "--host", "2"], font: "mono" });
+  }, 90_000);
+
+  it("keeps the file taken over and your edit when the policy stops needing enplace's entry", async () => {
+    await takeOver();
+    await render();
+    const { state } = await render("");
+    expect(read(piFile())).toBe(MINE);
+    expect(flagged()).toBe(true);
+    expect(readOverlay(state, piFile())?.yours).toBeDefined();
+  });
+
+  it("hands the file back as the repo's version with your edit, still flagged", async () => {
+    await takeOver();
+    await render();
+    const state = loadState();
+    expect(await handBack(state, piFile())).toEqual([]);
+    saveState(state);
+    expect(read(piFile())).toBe(MINE);
+    expect(flagged()).toBe(true);
+    expect(readOverlay(state, piFile())).toBeNull();
+    expect(codes((await render()).needsYou)).toEqual(["skip_worktree_foreign"]);
+  });
+
+  it("keeps a hand edit made between the preflight and enplace's write", async () => {
+    await takeOver();
+    await render();
+    const state = loadState();
+    await preflightOverlays(state, () => true);
+    write(piFile(), `{\n  "theme": "dark",\n  "editor": "vim",\n  "extra": 2\n}\n`);
+    const gate = { worktree: repo, rel: ".pi/settings.json", base: git(repo, "rev-parse", ":.pi/settings.json") };
+    await editFile(piFile(), (cur) => JSON.stringify({ ...JSON.parse(cur!), skills: ["!pr"] }, null, 2) + "\n", { overlay: overlayWriter(state, piFile(), gate) });
+    saveState(state);
+    await render();
+    const after = loadState();
+    expect(await handBack(after, piFile())).toEqual([]);
+    saveState(after);
+    expect(JSON.parse(read(piFile()))).toEqual({ theme: "dark", editor: "vim", extra: 2 });
+  }, 60_000);
+
+  it("reports the conflict when a hand-back follows a pull that changed the value you edited", async () => {
+    await takeOver();
+    await render();
+    up.commit({ ".pi/settings.json": `{\n  "theme": "dark",\n  "editor": "emacs"\n}\n` });
+    git(repo, "fetch", "-q");
+    expect(codes((await render()).unchanged)).toContain("overlay_parked");
+    expect(tryGit(repo, "pull", "-q")).toBeNull();
+    const state = loadState();
+    const conflicts = await handBack(state, piFile());
+    saveState(state);
+    expect(conflicts).toHaveLength(1);
+    expect(JSON.parse(read(piFile())).editor).toBe("emacs");
+  }, 60_000);
+
+  const parkUpstream = async () => {
+    await takeOver();
+    await render();
+    up.commit({ ".pi/settings.json": `{\n  "theme": "dark",\n  "model": "x"\n}\n` });
+    git(repo, "fetch", "-q");
+    expect(codes((await render()).unchanged)).toContain("overlay_parked");
+  };
+
+  it("keeps your edit when you hand the file back while it is parked for an upstream change", async () => {
+    await parkUpstream();
+    const state = loadState();
+    expect(await handBack(state, piFile())).toEqual([]);
+    saveState(state);
+    expect(read(piFile())).toBe(MINE);
+  }, 60_000);
+
+  it("keeps your edit when you undo the park of an upstream-parked file and sync", async () => {
+    await parkUpstream();
+    const state = loadState();
+    await parkOverlays(state, () => true, true);
+    saveState(state);
+    const { unchanged } = await render();
+    expect(codes(unchanged)).not.toContain("overlay_unflagged");
+    expect(readOverlay(loadState(), piFile())?.yours?.edits).toHaveLength(1);
+  }, 60_000);
+
+  it("keeps a hand edit made while the file is manually parked when HEAD moves", async () => {
+    await takeOver();
+    await render();
+    const state = loadState();
+    expect((await parkOverlays(state, () => true, false)).parked).toEqual([piFile()]);
+    saveState(state);
+    write(piFile(), JSON.stringify({ ...JSON.parse(read(piFile())), font: "mono" }, null, 2) + "\n");
+    git(repo, "commit", "--allow-empty", "-qm", "local");
+    await render();
+    expect(JSON.parse(read(piFile()))).toMatchObject({ editor: "vim", font: "mono" });
+  }, 60_000);
+
+  describe("MCP files", () => {
+    const MCP_POLICY = (agent: string) => `${POLICY}
+${agent === "helper" ? '[agents.helper]\nextends = "generic"\n' : ""}
+[mcp.ctx]
+command = "npx"
+agents = ["${agent}"]
+repos = ["github.com/o/app"]
+`;
+    const renderMcp = async (agent: string) => {
+      const { policy, errors } = parsePolicy(MCP_POLICY(agent), readdirSync(lib));
+      expect(errors).toEqual([]);
+      const state = loadState();
+      await preflightOverlays(state, () => true);
+      const plan = await planMcp(policy, device(), repo, state);
+      await applyMcp(plan.actions, state);
+      await settleOverlays(state, () => true);
+      saveState(state);
+      return plan;
+    };
+    const takeOverFile = async (rel: string, mine: string) => {
+      git(repo, "update-index", "--skip-worktree", "--", rel);
+      write(join(repo, rel), mine);
+      const state = loadState();
+      expect((await takeOverOverlay(state, join(repo, rel))).kind).toBe("taken");
+      saveState(state);
+    };
+    const flaggedAt = (rel: string) => git(repo, "ls-files", "-v", "--", rel).startsWith("S ");
+
+    it("keeps your server in a tracked .mcp.json beside enplace's, and hands back without enplace's", async () => {
+      up.commit({ ".mcp.json": JSON.stringify({ mcpServers: { team: { command: "team" } } }, null, 2) + "\n" });
+      git(repo, "pull", "-q");
+      await takeOverFile(".mcp.json", JSON.stringify({ mcpServers: { team: { command: "team" }, mine: { command: "mine" } } }, null, 2) + "\n");
+      await renderMcp("helper");
+      const file = join(repo, ".mcp.json");
+      expect(Object.keys(JSON.parse(read(file)).mcpServers).sort()).toEqual(["ctx", "mine", "team"]);
+      const state = loadState();
+      expect(await handBack(state, file)).toEqual([]);
+      saveState(state);
+      expect(JSON.parse(read(file)).mcpServers).toEqual({ team: { command: "team" }, mine: { command: "mine" } });
+      expect(flaggedAt(".mcp.json")).toBe(true);
+      expect(readOverlay(state, file)).toBeNull();
+    }, 60_000);
+
+    it("keeps your table and top-level key in a tracked Codex config beside enplace's region, and hands back without it", async () => {
+      up.commit({ ".codex/config.toml": `[mcp_servers.team]\ncommand = "team"\n` });
+      git(repo, "pull", "-q");
+      const mine = `model = "mine"\n\n[mcp_servers.team]\ncommand = "team"\n\n[profiles.mine]\nx = 1\n`;
+      write(join(home, ".codex/config.toml"), `[projects.${JSON.stringify(repo)}]\ntrust_level = "trusted"\n`);
+      await takeOverFile(".codex/config.toml", mine);
+      await renderMcp("codex");
+      const file = join(repo, ".codex/config.toml");
+      expect(read(file)).toContain("mcp_servers.ctx");
+      expect(read(file)).toContain('model = "mine"');
+      expect(read(file)).toContain("[profiles.mine]");
+      const state = loadState();
+      expect(await handBack(state, file)).toEqual([]);
+      saveState(state);
+      expect(read(file)).toBe(mine);
+      expect(flaggedAt(".codex/config.toml")).toBe(true);
+    }, 60_000);
+  });
+
+  it("refuses a file you did not mark skip-worktree", async () => {
+    const res = await takeOverOverlay(loadState(), piFile());
+    expect(res.kind === "refused" && res.needsYou.reason_code).toBe("takeover_not_flagged");
   });
 });
 

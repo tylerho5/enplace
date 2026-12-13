@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { parse as parseToml } from "smol-toml";
 import { builtinAgents, envDir, type Env } from "./agents/registry.js";
 import { discoverCheckouts, expandHome, type Checkout, type Device } from "./device.js";
@@ -32,10 +33,12 @@ export interface ExternalOptions {
   // repo-only skill names the policy has entries for; a scan that stops finding one keeps its record and reports it through onKept
   policySkills?: readonly string[];
   onKept?: (skill: string) => void;
+  // items enplace itself wrote into a file, by absolute path, so they never read as your local edit
+  ownedItems?: (file: string) => readonly string[];
   now?: Date;
 }
 
-// Entry ids: plugin:<name>, connector:<name>, repo-skills:<identity>, repo-mcp:<identity>.
+// Entry ids: plugin:<name>, connector:<name>, repo-skills:<identity>, repo-mcp:<identity>, local-mcp:<identity>.
 interface ControlSpec {
   text: string;
   allows: readonly Verb[];
@@ -68,6 +71,11 @@ export const CONTROLS = {
     text: "per agent and repo: on or off", allows: ["give", "deny", "only"], sourceKind: "team-committed MCP server", ownerAction: "Ask the repo owners to change the committed .mcp.json",
     state: "team-committed", next: `Change the committed .mcp.json in that repo, then run ${NAME} sync`,
   },
+  localMcp: {
+    text: "per agent and repo: on or off", allows: ["give", "deny", "only"], sourceKind: "MCP server from your local edit to a committed .mcp.json",
+    ownerAction: "Change or remove the server in your local copy of that repo's .mcp.json",
+    state: "local-edit", next: `Change your local .mcp.json in that repo, then run ${NAME} sync`,
+  },
 } as const satisfies Record<string, ControlSpec>;
 
 const BY_PREFIX: Record<string, ControlSpec> = {
@@ -75,6 +83,7 @@ const BY_PREFIX: Record<string, ControlSpec> = {
   "connector:": CONTROLS.connector,
   "repo-skills:": CONTROLS.repoSkills,
   "repo-mcp:": CONTROLS.repoMcp,
+  "local-mcp:": CONTROLS.localMcp,
 };
 const USER_PLUGIN = "user, installed plugin";
 const specFor = (key: string, e: Readonly<External>): ControlSpec | undefined =>
@@ -422,8 +431,8 @@ async function skipWorktree(dir: string, file: string): Promise<boolean | undefi
   const at = await indexView(dir);
   const key = at && indexKey(at, file, true);
   const e = at && key !== null ? at.view.entries.get(key) : undefined;
-  if (e) return e.tag === "S";
-  return (await runGit(dir, ["ls-files", "-v", "--", file]).catch(() => null))?.stdout.startsWith("S ");
+  if (e) return e.tag.toUpperCase() === "S";
+  return (await runGit(dir, ["ls-files", "-v", "--", file]).catch(() => null))?.stdout.toUpperCase().startsWith("S ");
 }
 
 async function committedText(dir: string, file: string): Promise<string | null> {
@@ -447,6 +456,7 @@ async function repos(env: Env, checkouts: Checkout[], previous: Record<string, R
   const mcpFiles = [...new Set(agents.flatMap((a) => (a.mcp.project ? [a.mcp.project] : [])))];
   const skills = new Map<string, { provides: Set<string>; agents: Set<string> }>();
   const servers = new Map<string, { provides: Set<string>; agents: Set<string> }>();
+  const local = new Map<string, { provides: Set<string>; agents: Set<string> }>();
   const slot = (m: typeof skills, id: string) => m.get(id) ?? m.set(id, { provides: new Set(), agents: new Set() }).get(id)!;
 
   for (const c of checkouts) {
@@ -469,24 +479,36 @@ async function repos(env: Env, checkouts: Checkout[], previous: Record<string, R
       const committed = (await skipWorktree(c.path, file)) ? await committedText(c.path, file) : undefined;
       const doc = committed === undefined ? readJson(join(c.path, file)) : committed === null ? null : parseOrNull(committed);
       for (const n of mcpServerNames(doc)) s.provides.add(`mcp:${n}`);
-      agents.filter((a) => a.mcp.project === file).forEach((a) => s.agents.add(a.id));
+      const readers = agents.filter((a) => a.mcp.project === file);
+      readers.forEach((a) => s.agents.add(a.id));
+      if (committed === undefined) continue;
+      // Under skip-worktree the file on disk is yours: each server it adds or changes over the committed one is your edit.
+      const owned = new Set(opts.ownedItems?.(join(c.path, file)) ?? []);
+      const disk = readJson(join(c.path, file));
+      const def = (d: unknown, n: string) => obj(obj(d).mcpServers)[n];
+      const edits = mcpServerNames(disk).filter((n) => !owned.has(`mcp:${n}`) && !isDeepStrictEqual(def(disk, n), def(doc, n)));
+      if (!edits.length) continue;
+      const l = slot(local, c.identity);
+      edits.forEach((n) => l.provides.add(`mcp:${n}`));
+      readers.forEach((a) => l.agents.add(a.id));
     }
   }
-  const add = (m: typeof skills, prefix: string, spec: ControlSpec) => {
+  const add = (m: typeof skills, prefix: string, spec: ControlSpec, owner = (id: string) => `repo team, committed to ${id}`) => {
     for (const [id, v] of m) {
       if (!v.provides.size) continue;
       out[`${prefix}:${id}`] = {
-        owner: `repo team, committed to ${id}`, agents: uniq([...v.agents]), scope: `repo:${id}`,
+        owner: owner(id), agents: uniq([...v.agents]), scope: `repo:${id}`,
         provides: uniq([...v.provides]), control: spec.text,
       };
     }
   };
   add(skills, "repo-skills", CONTROLS.repoSkills);
   add(servers, "repo-mcp", CONTROLS.repoMcp);
+  add(local, "local-mcp", CONTROLS.localMcp, (id) => `you, local edits to the committed MCP file in ${id} that git does not track (skip-worktree)`);
   // A scan scoped to one checkout keeps what earlier scans saw in the others.
   const scanned = new Set(checkouts.map((c) => c.identity));
   for (const [k, v] of Object.entries(previous)) {
-    const id = /^repo-(?:skills|mcp):(.+)$/.exec(k)?.[1];
+    const id = /^(?:repo-skills|repo-mcp|local-mcp):(.+)$/.exec(k)?.[1];
     if (id && !scanned.has(id)) out[k] = { ...v };
   }
   // The policy entry would stop parsing and wedge sync if the record went, so it stays until `revoke` removes the entry.

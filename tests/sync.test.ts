@@ -408,6 +408,7 @@ search_roots = []
   it.each([
     ["dirty", "dirty_clone"],
     ["diverged", "diverged_clone"],
+    ["flagged", "flagged_clone"],
   ])("a %s clone skips the write stages, renders, and keeps a native removal for the next capture", async (kind, code) => {
     const bare = remote(DEMO_EVERYWHERE);
     const a = device("a", bare);
@@ -416,8 +417,9 @@ search_roots = []
     const piFile = join(a.home, ".pi/agent/mcp-adapter.json");
     writeFileSync(piFile, JSON.stringify({ mcpServers: {} }));
     writeFileSync(join(a.clone, "enplace.toml"), `${DEMO_EVERYWHERE}# mine\n`);
-    if (kind === "diverged") {
-      git(a.clone, "commit", "-qam", "hand edit");
+    if (kind === "flagged") git(a.clone, "update-index", "--skip-worktree", "enplace.toml");
+    if (kind !== "dirty") {
+      if (kind === "diverged") git(a.clone, "commit", "-qam", "hand edit");
       const other = device("b", bare);
       writeFileSync(join(other.clone, "enplace.toml"), `${DEMO_EVERYWHERE}# theirs\n`);
       git(other.clone, "commit", "-qam", "other edit");
@@ -429,7 +431,8 @@ search_roots = []
     expect(r.needsYou.map((n) => n.reason_code)).toEqual([code]);
     expect(JSON.parse(readFileSync(piFile, "utf8")).mcpServers).toEqual({});
 
-    git(a.clone, "reset", "-q", "--hard", kind === "diverged" ? "origin/main" : "HEAD");
+    if (kind === "flagged") git(a.clone, "update-index", "--no-skip-worktree", "enplace.toml");
+    git(a.clone, "reset", "-q", "--hard", kind === "dirty" ? "HEAD" : "origin/main");
     await sync({ scope: "all", quiet: false }, a.deps());
     expect(readFileSync(join(a.clone, "enplace.toml"), "utf8")).not.toMatch(/deny =/);
     expect(JSON.parse(readFileSync(piFile, "utf8")).mcpServers).toEqual({});

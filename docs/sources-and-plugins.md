@@ -100,4 +100,6 @@ enplace deny plugin:superpowers --agent codex --repo payments-api
 
 Each device's sync records observed plugins, packages, provided skills and MCP servers, connectors, and team-committed skills in `devices/<device>.toml`. A policy entry can name a plugin installed only on another device; each device renders only what it has installed.
 
+When a repo's `.mcp.json` is marked `skip-worktree` and you edit it locally, the record splits it in two. `repo-mcp:<repo>` lists the servers the repo commits, and `local-mcp:<repo>` lists the servers your local edit adds or changes, with you as the owner. Servers `enplace` wrote into the file count as neither.
+
 The legacy `[external]` table in `enplace.toml` is retired. The first sync on a current build removes it (reported once as `external_moved`) without copying its entries, and each device repopulates `devices/<device>.toml` from its own observations.

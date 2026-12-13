@@ -23,14 +23,14 @@ import { DEVICE_FILE, NAME, POLICY_FILE } from "./name.js";
 import { agentLabel, exitCode, renderJson, renderText, skippedResult, type Change, type NeedsYou, type Result, type Unchanged } from "./output.js";
 import { stripExternal } from "./policy/edit.js";
 import type { Policy } from "./policy/types.js";
-import { classifyRemote, commitAndPush, commitLocal, dirtyPaths, ensureIgnore, fetchFailureAction, lockHolderPid, mergeMoves, pull, pushFailureAction, upstreamRef, withCommandLock, withLock, withMoves, type FollowMove, type PullState, type PushResult } from "./repo.js";
+import { classifyRemote, commitAndPush, commitLocal, dirtyPaths, ensureIgnore, fetchFailureAction, flaggedAction, lockHolderPid, mergeMoves, pull, pushFailureAction, upstreamRef, withCommandLock, withLock, withMoves, type FollowMove, type PullState, type PushResult } from "./repo.js";
 import { applyLinks, inside, planLinks, type Action, type ExcludeAction } from "./render/links.js";
 import { applyMcp, planMcp, type McpAction } from "./render/mcp.js";
 import { applyOverrides, planOverrides, planUserOverrides, type OverrideAction } from "./render/overrides.js";
 import { pluginStates } from "./render/plugin-state.js";
 import { planPlugins } from "./render/plugins.js";
 import { appendJournal, journalFile, utc, type JournalEvent } from "./journal.js";
-import { preflightOverlays, settleOverlays } from "./overlay.js";
+import { ownedItems, preflightOverlays, settleOverlays } from "./overlay.js";
 import { unreadOverlay } from "./overlay-readers.js";
 import { getSecret, setSecret } from "./secrets.js";
 import { loadState, saveState, seenCheckouts, type State } from "./state.js";
@@ -408,6 +408,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       }
     }
     if (pullState === "diverged") out.needsYou.push({ reason_code: "diverged_clone", action: `Reconcile the branches in ${repo}; ${NAME} rendered from the local file and did not merge or push.` });
+    if (pullState === "flagged") out.needsYou.push({ reason_code: "flagged_clone", action: `${flaggedAction(repo, pulled?.files ?? [])}. ${NAME} rendered from the local file and did not pull or push.` });
   }
   let text: string;
   try {
@@ -583,7 +584,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       const { managed, aliases } = sourcePlugins(current.policy, state, ctx.env);
       const kept: string[] = [];
       const inv = await discoverInventory(scoped, {
-        env: ctx.env, run: ctx.run, checkouts, previous, previousPlugins: inventories[device.device]?.plugins, managedSettingsFile: ctx.managedSettingsFile, managedPlugins: managed, sourceAliases: aliases, now,
+        env: ctx.env, run: ctx.run, checkouts, previous, previousPlugins: inventories[device.device]?.plugins, managedSettingsFile: ctx.managedSettingsFile, managedPlugins: managed, sourceAliases: aliases, now, ownedItems: (file) => ownedItems(state, file),
         policySkills: (current.policy.repoOnly ?? []).filter((i) => i.startsWith("skill:") && !elsewhere.has(i)).map((i) => i.slice(6)), onKept: (n) => kept.push(n),
       });
       for (const n of new Set(kept)) {
@@ -1276,7 +1277,7 @@ async function finish(ctx: Ctx, device: Device, out: SyncResult, notes: Unchange
   }
   if (out.stages.render === "not_run") {
     for (const n of out.needsYou) {
-      if (n.reason_code === "dirty_clone" || n.reason_code === "diverged_clone") n.action = n.action.replace("rendered from the local file and did not ", "did not render, ");
+      if (["dirty_clone", "diverged_clone", "flagged_clone"].includes(n.reason_code)) n.action = n.action.replace("rendered from the local file and did not ", "did not render, ");
     }
     for (const u of notes) {
       if (u.reason_code === "pull_offline") {

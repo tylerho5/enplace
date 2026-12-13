@@ -5,7 +5,8 @@ import { run } from "../src/cli.js";
 import { installDevice, type InstallDeps } from "../src/install.js";
 import type { Runner } from "../src/exec.js";
 import { sourceCacheDir } from "../src/sources/cache.js";
-import { loadState } from "../src/state.js";
+import { takeOverOverlay } from "../src/overlay.js";
+import { loadState, saveState } from "../src/state.js";
 import { git } from "./helpers/git.js";
 import { installFixture, restoreEnv, saveEnv, type InstallFixture } from "./helpers/install.js";
 import { makeUpstream } from "./helpers/upstream.js";
@@ -273,6 +274,50 @@ describe("uninstall", () => {
     expect(git(w.app, "ls-files", "-v", "--", ".pi/settings.json")).toMatch(/^H /);
     expect(readFileSync(join(w.app, ".pi/settings.json"), "utf8")).toBe(SETTINGS);
     expect(Object.keys(loadState().keys).some((k) => k.startsWith("overlay:"))).toBe(false);
+  }, 120_000);
+
+  it("hands a taken-over file back with your edit, still flagged, and drops its record", async () => {
+    const w = await installed();
+    const file = join(w.app, ".pi/settings.json");
+    const mine = `{\n  "theme": "dark",\n  "editor": "vim"\n}\n`;
+    // Swap enplace's own record for a take-over of the flagged file.
+    const state = loadState();
+    for (const k of Object.keys(state.keys)) if (k.startsWith("overlay:")) delete state.keys[k];
+    writeFileSync(file, mine);
+    expect((await takeOverOverlay(state, file)).kind).toBe("taken");
+    saveState(state);
+
+    const out = parse((await uninstall(w, "--yes")).stdout);
+    expect(out.status).toBe("applied");
+    expect(out.changed.map((c) => c.item)).toContain(file);
+    expect(readFileSync(file, "utf8")).toBe(mine);
+    expect(git(w.app, "ls-files", "-v", "--", ".pi/settings.json")).toMatch(/^S /);
+    expect(Object.keys(loadState().keys).some((k) => k.startsWith("overlay:"))).toBe(false);
+  }, 120_000);
+
+  it("says it could not read a taken-over file, instead of blaming git, and keeps it as it is", async () => {
+    const w = await installed();
+    const file = join(w.app, ".pi/settings.json");
+    const mine = `{\n  "theme": "dark",\n  "editor": "vim"\n}\n`;
+    const state = loadState();
+    for (const k of Object.keys(state.keys)) if (k.startsWith("overlay:")) delete state.keys[k];
+    writeFileSync(file, mine);
+    expect((await takeOverOverlay(state, file)).kind).toBe("taken");
+    saveState(state);
+    // The committed version stops parsing while the file stays taken over.
+    const broken = join(w.app, "broken.json");
+    writeFileSync(broken, "{ not json\n");
+    const blob = git(w.app, "hash-object", "-w", "broken.json");
+    git(w.app, "update-index", "--cacheinfo", `100644,${blob},.pi/settings.json`);
+    git(w.app, "update-index", "--skip-worktree", "--", ".pi/settings.json");
+
+    const out = parse((await uninstall(w, "--yes")).stdout);
+    const codes = out.needs_you.map((n) => n.reason_code);
+    expect(codes).toContain("local_edit_unreadable");
+    expect(codes).not.toContain("overlay_failed");
+    expect(readFileSync(file, "utf8")).toBe(mine);
+    expect(git(w.app, "ls-files", "-v", "--", ".pi/settings.json")).toMatch(/^S /);
+    expect(Object.keys(loadState().keys).some((k) => k.startsWith("overlay:"))).toBe(true);
   }, 120_000);
 
   it("a plain run keeps only the render ownership records, so a later --purge removes them", async () => {

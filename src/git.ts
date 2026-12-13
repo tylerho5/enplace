@@ -16,6 +16,8 @@ export interface GitOptions {
   configIdentity?: boolean;
   env?: Record<string, string | undefined>;
   signal?: AbortSignal;
+  // keep stdout byte for byte, as a file's content needs
+  raw?: boolean;
 }
 
 export interface GitResult {
@@ -40,12 +42,13 @@ export function gitEnv(base: NodeJS.ProcessEnv = process.env, batchSsh = true, c
   return env;
 }
 
-function run(cwd: string, args: string[], bin: string, timeout: number, env: NodeJS.ProcessEnv, maxBuffer?: number, signal?: AbortSignal): Promise<GitResult> {
+function run(cwd: string, args: string[], bin: string, timeout: number, env: NodeJS.ProcessEnv, maxBuffer?: number, signal?: AbortSignal, raw = false): Promise<GitResult> {
+  const trim = (s: string) => (raw ? s : s.trim());
   return new Promise((resolve, reject) => {
     execFile(bin, args, { cwd, encoding: "utf8", windowsHide: true, timeout, env, ...(maxBuffer ? { maxBuffer } : {}), ...(signal ? { signal } : {}) }, (err, stdout, stderr) => {
-      if (!err) return resolve({ status: 0, stdout: stdout.trim(), stderr });
+      if (!err) return resolve({ status: 0, stdout: trim(stdout), stderr });
       const e = err as NodeJS.ErrnoException & { killed?: boolean; signal?: string | null };
-      if (typeof e.code === "number") return resolve({ status: e.code, stdout: stdout.trim(), stderr });
+      if (typeof e.code === "number") return resolve({ status: e.code, stdout: trim(stdout), stderr });
       const why = signal?.aborted ? "aborted" : e.killed || e.signal ? "timed out" : (e.code ?? e.message);
       reject(new GitError(`git ${args[0] ?? ""} failed: ${why}`, err));
     });
@@ -72,7 +75,7 @@ export async function runGit(cwd: string, args: string[], opts: GitOptions = {})
   }
   const ssh = opts.env?.GIT_SSH_COMMAND;
   const extra = ssh && batchSsh ? { ...opts.env, GIT_SSH_COMMAND: `${ssh} -o BatchMode=yes` } : opts.env;
-  return run(cwd, args, bin, opts.timeoutMs ?? 10_000, gitEnv(extra ? { ...process.env, ...extra } : process.env, batchSsh, opts.configIdentity), opts.maxBuffer, NETWORK.has(args[0] ?? "") ? opts.signal : undefined);
+  return run(cwd, args, bin, opts.timeoutMs ?? 10_000, gitEnv(extra ? { ...process.env, ...extra } : process.env, batchSsh, opts.configIdentity), opts.maxBuffer, NETWORK.has(args[0] ?? "") ? opts.signal : undefined, opts.raw);
 }
 
 export const isNotRepo = (r: GitResult) => r.status === 128 && /not a git repository/i.test(r.stderr);

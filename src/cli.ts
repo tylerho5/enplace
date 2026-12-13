@@ -13,6 +13,7 @@ import { groupCommand, reachCommand, revoke } from "./commands/items.js";
 import { mcpSet } from "./commands/mcp.js";
 import { explainCommand, exportPatchCommand, formatEvents, logCommand, matrixCommand, statusCommand, syncCommand } from "./commands/query.js";
 import { loginCommand, restoreCommand } from "./commands/login.js";
+import { takeOverCommand } from "./commands/takeover.js";
 import { parkCommand } from "./commands/park.js";
 import { secretSet } from "./commands/secret.js";
 import { adoptPath, newSkill, retire } from "./commands/skills.js";
@@ -160,8 +161,13 @@ const COMMANDS: CommandSpec[] = [
   { name: "status", description: "Check rendered config against the policy", handler: (inv) => statusCommand(inv) },
   {
     name: "park", args: "[files...]", options: [["--all", "Every overlay on this device"], ["--undo", "Let parked overlays return at the next sync"]],
-    description: "Take enplace's edits out of tracked files so git sees them again",
+    description: "Take enplace's edits out of tracked files so git sees them again. A file you took over keeps your local edit and flag, so parking it does not unblock a pull; sync --here does",
     handler: (inv, files, o) => parkCommand(inv, files, { all: !!o.all, undo: !!o.undo }),
+  },
+  {
+    name: "take-over", args: "<files...>", options: [["--undo", "Hand the files back, keeping your local edit"]],
+    description: "Let enplace edit tracked files you marked skip-worktree, keeping your local edit",
+    handler: (inv, files, o) => takeOverCommand(inv, files, { undo: !!o.undo }),
   },
   {
     name: "login", args: "<server>", options: [["--agent <id>", "An agent; repeat for more", "list"], ["--no-browser", "Print the sign-in URL instead of opening a browser"]],

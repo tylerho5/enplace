@@ -205,6 +205,28 @@ describe("discoverExternal", () => {
     expect(ok["connector:Gmail"]).toBeDefined();
   });
 
+  it("reads a .mcp.json marked both skip-worktree and assume-unchanged as committed", async () => {
+    git(repoPath, "update-index", "--skip-worktree", ".mcp.json");
+    git(repoPath, "update-index", "--assume-unchanged", ".mcp.json");
+    put(join(repoPath, ".mcp.json"), JSON.stringify({ mcpServers: { db: { command: "db" }, mine: { command: "m" } } }));
+    expect((await discover())["repo-mcp:github.com/acme/app"]?.provides).toEqual(["mcp:db"]);
+  });
+
+  it("splits a skip-worktree .mcp.json into the servers the repo commits and the ones your local edit adds or changes", async () => {
+    git(repoPath, "update-index", "--skip-worktree", ".mcp.json");
+    put(join(repoPath, ".mcp.json"), JSON.stringify({ mcpServers: { db: { command: "db", args: ["--local"] }, mine: { command: "m" } } }));
+    const all = await discover();
+    expect(all["repo-mcp:github.com/acme/app"]?.provides).toEqual(["mcp:db"]);
+    expect(all["local-mcp:github.com/acme/app"]).toMatchObject({ owner: expect.stringMatching(/^you,/), agents: ["claude"], provides: ["mcp:db", "mcp:mine"] });
+  });
+
+  it("does not count a server enplace wrote into a skip-worktree .mcp.json as your edit", async () => {
+    git(repoPath, "update-index", "--skip-worktree", ".mcp.json");
+    put(join(repoPath, ".mcp.json"), JSON.stringify({ mcpServers: { db: { command: "db" }, ours: { command: "o" } } }));
+    const all = await discoverExternal(device, { ...opts, checkouts: [await checkoutAt(repoPath)], ownedItems: () => ["mcp:ours"] });
+    expect(all["local-mcp:github.com/acme/app"]).toBeUndefined();
+  });
+
   it("ignores a repo .mcp.json without mcpServers", async () => {
     put(join(repoPath, ".mcp.json"), JSON.stringify({ version: 1 }));
     expect((await discover())["repo-mcp:github.com/acme/app"]).toBeUndefined();
