@@ -573,6 +573,33 @@ describe("memorySync", { timeout: 30_000 }, () => {
     expect(read(join(claudeNative(a, "proj"), "y.md"))).toBe(fact("b"));
   });
 
+  it("a signal aborted during the fetch returns before any merge or push and says why", async () => {
+    const fwd = (p: string) => p.replace(/\\/g, "/");
+    const bare = join(root, "central.git");
+    bareRepo("central", remoteToml(fwd(bare)));
+    const a = device("a", bare);
+    const proj = a.project("proj");
+    put(join(a.claude(proj), "x.md"), fact("a"));
+    const before = g(bare, "rev-parse", "main");
+    const dir = tempDir();
+    const marker = join(dir, "started");
+    const script = join(dir, "slow-upload-pack.mjs");
+    writeFileSync(script, `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(marker)}, "1"); setTimeout(() => {}, 10000);\n`);
+    g(a.clone, "config", "remote.origin.uploadpack", `"${fwd(process.execPath)}" "${fwd(script)}"`);
+    const stop = new AbortController();
+    const running = a.sync({ signal: stop.signal });
+    for (let i = 0; i < 2500 && !existsSync(marker); i++) await new Promise((r) => setTimeout(r, 20));
+    expect(existsSync(marker)).toBe(true);
+    const abortedAt = Date.now();
+    stop.abort();
+    const r = await running;
+    expect(Date.now() - abortedAt).toBeLessThan(5000);
+    expect(r.needsYou).toEqual([]);
+    expect(r.unchanged.map((u) => u.reason_code)).toEqual(["memory_sync_stopped"]);
+    expect(g(bare, "rev-parse", "main")).toBe(before);
+    expect(g(a.clone, "log", "--merges", "--format=%H")).toBe("");
+  });
+
   it("a clone left mid-merge is aborted and re-merged without committing markers", async () => {
     const { a, b } = pair();
     const projA = a.project("proj");

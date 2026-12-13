@@ -57,6 +57,8 @@ export interface SyncDeps {
   stdin?: Buffer | string;
   // How long a command a person runs waits for the lock before it reports busy.
   lockWaitMs?: number;
+  // Set when the process is stopping: the sync starts no further stage and ends at the next stage boundary.
+  signal?: AbortSignal;
 }
 
 export interface SyncOptions {
@@ -314,7 +316,9 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   const renderNeeds: NeedsYou[] = [];
   const touched = new Set<string>();
   let captured = false;
+  const stopped = () => ctx.deps.signal?.aborted === true;
   const stage = async <T>(name: Stage, fn: () => Promise<T>): Promise<T | undefined> => {
+    if (stopped()) return undefined;
     try {
       const v = await fn();
       if (out.stages[name] === "not_run") out.stages[name] = "done";
@@ -329,6 +333,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   const repo = device.repo;
   const policyFile = join(repo, POLICY_FILE);
 
+  if (stopped()) return finish(ctx, device, out, notes, undefined, false, "watcher_stopped");
   let state: State;
   try {
     state = loadState();
@@ -345,7 +350,11 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   }
 
   const headBefore = await git(repo, ["rev-parse", "HEAD"]);
-  let pulled = await stage("pull", () => pull(repo));
+  let pulled = await stage("pull", () => pull(repo, { signal: ctx.deps.signal }));
+  if (stopped()) {
+    if (pulled?.state === "offline" || pulled?.state === "fetch_failed") out.stages.pull = "failed";
+    return finish(ctx, device, out, notes, pulled?.state, false, "watcher_stopped");
+  }
   type DirtyOutcome = "none" | "committed" | "own_failed" | "skill_failed" | "settling" | "nested" | "user";
   let dirtyOutcome: DirtyOutcome = "none";
   let settlingItems: string[] = [];
@@ -354,7 +363,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     if (own) {
       if (await commitOwnEdits(device, out, state, own, { push: false })) {
         dirtyOutcome = "committed";
-        pulled = await stage("pull", () => pull(repo));
+        pulled = await stage("pull", () => pull(repo, { signal: ctx.deps.signal }));
       } else {
         dirtyOutcome = "own_failed";
       }
@@ -364,7 +373,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       if (scan.kind === "ready") {
         if (await commitSkillEdits(device, out, ctx.now(), { settle: false, push: false })) {
           dirtyOutcome = "committed";
-          pulled = await stage("pull", () => pull(repo));
+          pulled = await stage("pull", () => pull(repo, { signal: ctx.deps.signal }));
         } else {
           dirtyOutcome = "skill_failed";
         }
@@ -379,6 +388,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     }
   }
   const pullState = pulled?.state;
+  if (stopped()) return finish(ctx, device, out, notes, pullState, false, "watcher_stopped");
   if (pullState && pullState !== "dirty") storeNote(out, clearOwnEdits(state));
   if (pullState === "ok" || pullState === "ahead") {
     const up = await upstreamRef(repo);
@@ -408,13 +418,14 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   }
   let followed: { text: string; moves: PinMove[] } = { text, moves: [] };
   try {
-    const refreshed = await refreshSources(text);
+    const refreshed = await refreshSources(text, { signal: ctx.deps.signal });
     out.needsYou.push(...refreshed.needsYou);
     notes.push(...refreshed.notes);
     followed = refreshed;
   } catch (e) {
     out.needsYou.push({ reason_code: "source_fetch_failed", action: `Could not refresh the sources (${safeMessage(e)}); fix it, then sync again.` });
   }
+  if (stopped()) return finish(ctx, device, out, notes, pullState, false, "watcher_stopped");
   const initial = parseWithFallback(repo, text);
   if (!initial.ok) {
     out.needsYou.push({ reason_code: "policy_invalid", action: `${POLICY_FILE} has errors (${initial.error}); fix it, then sync again.` });
@@ -623,14 +634,16 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
         out.needsYou.push({ reason_code: "policy_unreadable", action: `Could not read ${policyFile} (${safeMessage(e)}); fix it, then sync again.` });
         return finish(ctx, device, out, notes, pullState, false, "policy_unreadable");
       }
-      try {
-        const refreshed = await refreshSources(text, { follow: false });
-        for (const n of refreshed.needsYou) storeNote(out, n);
-        for (const u of refreshed.notes) {
-          if (!notes.some((x) => x.reason_code === u.reason_code && x.reason === u.reason)) notes.push(u);
+      if (!stopped()) {
+        try {
+          const refreshed = await refreshSources(text, { follow: false, signal: ctx.deps.signal });
+          for (const n of refreshed.needsYou) storeNote(out, n);
+          for (const u of refreshed.notes) {
+            if (!notes.some((x) => x.reason_code === u.reason_code && x.reason === u.reason)) notes.push(u);
+          }
+        } catch (e) {
+          storeNote(out, { reason_code: "source_fetch_failed", action: `Could not refresh the sources (${safeMessage(e)}); fix it, then sync again.` });
         }
-      } catch (e) {
-        storeNote(out, { reason_code: "source_fetch_failed", action: `Could not refresh the sources (${safeMessage(e)}); fix it, then sync again.` });
       }
       const reparsed = parseWithFallback(repo, text);
       if (!reparsed.ok) {
@@ -660,6 +673,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   // The render below reads the policy parsed at the start of the run, which predates the hand edit; the next sync renders from the user's file.
   if (handEdited) return finish(ctx, device, out, notes, pullState, false, "policy_changed_during_sync");
 
+  if (stopped()) return finish(ctx, device, out, notes, pullState, false, "watcher_stopped");
   if (triggersOf(device).gitHooks) {
     try {
       const rooted = scoped === device ? checkouts : await discoverCheckouts(device);

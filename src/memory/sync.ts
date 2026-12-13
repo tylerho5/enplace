@@ -63,8 +63,8 @@ async function must(clone: string, args: string[], configIdentity = false): Prom
   return r;
 }
 
-async function network(clone: string, args: string[], timeoutMs: number, env?: Env): Promise<GitResult> {
-  return runGit(clone, args, env ? { timeoutMs, env } : { timeoutMs }).catch((e: unknown) => ({ status: -1, stdout: "", stderr: message(e) }));
+async function network(clone: string, args: string[], timeoutMs: number, env?: Env, signal?: AbortSignal): Promise<GitResult> {
+  return runGit(clone, args, { timeoutMs, ...(env ? { env } : {}), ...(args[0] === "fetch" && signal ? { signal } : {}) }).catch((e: unknown) => ({ status: -1, stdout: "", stderr: message(e) }));
 }
 
 async function head(clone: string, ref = "HEAD"): Promise<string | null> {
@@ -261,7 +261,8 @@ function locator(cfg: MemoryConfig, env: Env, home: string, { found, fresh }: Re
 
 type Exchange =
   | { state: "ok"; pushed: number; resolved: string[]; fellBack: string[] }
-  | { state: "offline" | "failed"; reason: string; resolved: string[]; fellBack: string[]; firstFetch: boolean };
+  | { state: "offline" | "failed"; reason: string; resolved: string[]; fellBack: string[]; firstFetch: boolean }
+  | { state: "stopped"; resolved: string[]; fellBack: string[] };
 
 async function exchange(
   clone: string,
@@ -271,6 +272,7 @@ async function exchange(
   indexes: Record<string, string | null>,
   beforePush?: () => Promise<void>,
   env?: Env,
+  signal?: AbortSignal,
 ): Promise<Exchange> {
   const tracking = `refs/remotes/${remote}/main`;
   const resolved: string[] = [];
@@ -281,7 +283,9 @@ async function exchange(
   };
   let rejected: GitResult | null = null;
   for (let attempt = 0; attempt <= PUSH_RETRIES; attempt++) {
-    const fetched = await network(clone, ["fetch", "-q", "--prune", remote], FETCH_TIMEOUT_MS, env);
+    if (signal?.aborted) return { state: "stopped", resolved, fellBack };
+    const fetched = await network(clone, ["fetch", "-q", "--prune", remote], FETCH_TIMEOUT_MS, env, signal);
+    if (signal?.aborted) return { state: "stopped", resolved, fellBack };
     if (fetched.status !== 0) return stop(fetched, false, attempt === 0);
     if ((await head(clone, tracking)) !== null) {
       if ((await head(clone)) === null) await must(clone, ["checkout", "-q", "-B", "main", tracking]);
@@ -323,6 +327,7 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
   const storeErrors = new Map<string, string[]>();
   const unchecked = new Map<string, string>();
   const skip = (id: string, error: string) => storeErrors.set(id, [...(storeErrors.get(id) ?? []), error]);
+  const stoppedResult = () => result("no_change", { changedText: "Nothing.", unchanged: [note("memory_sync_stopped", "Memory sync stopped before its network exchange because the watcher is shutting down")] });
 
   try {
     await clearStaleIndexLock(clone);
@@ -441,7 +446,8 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
     const fallbackWith = (input: ConflictInput) => applyFallback(clone, input, self, now());
     const indexes = Object.fromEntries(cfg.stores.map((s) => [s.id, s.kind === "folders" ? s.index : null]));
     const hubEnv = hubNetworkEnv(cfg, self, process.env, cfg.mirrorFallback ? await sshCommand(clone) : null);
-    const ex = await exchange(clone, "origin", resolveWith, fallbackWith, indexes, deps.beforePush, hubEnv);
+    const ex = await exchange(clone, "origin", resolveWith, fallbackWith, indexes, deps.beforePush, hubEnv, deps.signal);
+    if (ex.state === "stopped") return stoppedResult();
     const tryMirror = cfg.mirrorFallback && cfg.mirror && cfg.central.kind === "device" && cfg.central.device !== self
       && ex.state === "offline" && ex.firstFetch && isHubUnreachable(ex.reason);
     let viaMirror: Exchange | null = null;
@@ -453,8 +459,9 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
         && (await head(clone, tracking)) !== null && (await count(clone, `${tracking}..HEAD`)) === 0;
       if (recent) onMirror = true;
       else {
-        viaMirror = await exchange(clone, MIRROR_REMOTE, resolveWith, fallbackWith, indexes, deps.beforePush)
+        viaMirror = await exchange(clone, MIRROR_REMOTE, resolveWith, fallbackWith, indexes, deps.beforePush, undefined, deps.signal)
           .catch((e: unknown): Exchange => ({ state: "failed", reason: message(e), resolved: [], fellBack: [], firstFetch: false }));
+        if (viaMirror.state === "stopped") return stoppedResult();
         onMirror = viaMirror.state === "ok";
       }
     }
@@ -490,7 +497,8 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
       let rejected = "";
       for (let attempt = 0; attempt <= PUSH_RETRIES; attempt++) {
         await pointRemote(clone, MIRROR_REMOTE, url);
-        const fetched = await network(clone, ["fetch", "-q", "--prune", MIRROR_REMOTE], MIRROR_TIMEOUT_MS);
+        const fetched = await network(clone, ["fetch", "-q", "--prune", MIRROR_REMOTE], MIRROR_TIMEOUT_MS, undefined, deps.signal);
+        if (deps.signal?.aborted) return;
         if (fetched.status !== 0) return mirrorBackoff(fetched.stderr.trim() || `git exited ${fetched.status}`);
         state.mirrorFetchedAt = utc(now());
         const theirs = await head(clone, mirrorMain);
@@ -508,9 +516,10 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
           mirrorMerged += commits;
           resolved += m.resolved.length;
           fellBack.push(...m.fellBack.filter(Boolean));
-          const again = await exchange(clone, "origin", resolveWith, fallbackWith, indexes, undefined, hubEnv);
+          const again = await exchange(clone, "origin", resolveWith, fallbackWith, indexes, undefined, hubEnv, deps.signal);
           resolved += again.resolved.length;
           fellBack.push(...again.fellBack);
+          if (again.state === "stopped") return;
           if (again.state !== "ok") return mirrorBackoff(again.reason);
           pushed += again.pushed;
         } else delete state.mirrorDiverged;
@@ -713,6 +722,7 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
 }
 
 export async function memorySync(deps: MemorySyncDeps = {}): Promise<Result> {
+  if (deps.signal?.aborted) return result("no_change", { changedText: "Nothing.", unchanged: [note("memory_sync_stopped", "Memory sync did not start because the watcher is shutting down")] });
   const ready = memoryReady();
   if (!isReady(ready)) return ready;
   const r = await withLock(() => pass(ready, deps), { name: "memory.lock" }).catch((e: unknown) =>

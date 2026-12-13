@@ -869,3 +869,47 @@ describe("sync policy hand edit", () => {
     expect(note?.action).toContain("could not be read");
   }, 180_000);
 });
+
+describe("a sync told to stop", () => {
+  const events = (a: Dev) => readFileSync(join(a.home, ".config/enplace/journal.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { event: string; reason_code: string | null });
+
+  it("stops during the pull stage, runs no later stage, releases the lock and journals why", async () => {
+    const a = device("a", remote());
+    a.use();
+    const dir = tempDir();
+    const marker = join(dir, "started");
+    const script = join(dir, "slow-ssh.mjs");
+    writeFileSync(script, `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(marker)}, "1"); setTimeout(() => {}, 3000);\n`);
+    const fwd = (p: string) => p.replace(/\\/g, "/");
+    git(a.clone, "config", "remote.origin.url", "ssh://example.invalid/skills.git");
+    git(a.clone, "config", "core.sshCommand", `"${fwd(process.execPath)}" "${fwd(script)}"`);
+    const stop = new AbortController();
+    const running = sync({ scope: "all", quiet: true }, a.deps({ signal: stop.signal }));
+    for (let i = 0; i < 500 && !existsSync(marker); i++) await new Promise((r) => setTimeout(r, 20));
+    expect(existsSync(marker)).toBe(true);
+    stop.abort();
+    const r = await running;
+    expect(r.stages).toMatchObject({ pull: "failed", intake: "not_run", capture: "not_run", external: "not_run", commit: "not_run", render: "not_run" });
+    expect(existsSync(join(a.home, ".config/enplace/sync.lock"))).toBe(false);
+    expect(events(a).filter((e) => e.event === "sync").map((e) => e.reason_code)).toEqual(["watcher_stopped"]);
+  });
+
+  it("does no work and leaves the ownership state unchanged when the signal is already aborted", async () => {
+    const a = device("a", remote());
+    a.use();
+    const stateFile = join(a.home, ".config/enplace/owned.json");
+    const proj = join(a.home, "proj");
+    mkdirSync(proj, { recursive: true });
+    git(proj, "init", "-q");
+    git(proj, "remote", "add", "origin", "https://example.com/o/proj.git");
+    await sync({ scope: "here", quiet: true }, a.deps({ cwd: proj }));
+    const before = readFileSync(stateFile, "utf8");
+    expect(before).toContain("seen:");
+    const stop = new AbortController();
+    stop.abort();
+    const r = await sync({ scope: "here", quiet: true }, a.deps({ cwd: proj, signal: stop.signal }));
+    expect(r.stages).toMatchObject({ pull: "not_run", intake: "not_run", capture: "not_run", external: "not_run", commit: "not_run", render: "not_run" });
+    expect(readFileSync(stateFile, "utf8")).toBe(before);
+    expect(events(a).filter((e) => e.event === "sync").map((e) => e.reason_code).at(-1)).toBe("watcher_stopped");
+  });
+});

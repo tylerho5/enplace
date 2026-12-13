@@ -68,13 +68,14 @@ async function followHead(alias: string, def: SourceDef): Promise<string | null>
   return (await ensurePinTree(alias, head)) ? head : null;
 }
 
-export async function refreshSources(text: string, opts: { follow?: boolean } = {}): Promise<{ needsYou: NeedsYou[]; notes: Unchanged[]; text: string; moves: PinMove[] }> {
+export async function refreshSources(text: string, opts: { follow?: boolean; signal?: AbortSignal } = {}): Promise<{ needsYou: NeedsYou[]; notes: Unchanged[]; text: string; moves: PinMove[] }> {
   const out = { needsYou: [] as NeedsYou[], notes: [] as Unchanged[], text, moves: [] as PinMove[] };
   const { policy } = parsePolicy(text, []);
   for (const [alias, def] of Object.entries(policy.sources)) {
     const item = `source:${alias}`;
     const url = redactUrl(def.repo);
-    const fetched = await fetchSource(alias, def.repo);
+    const fetched = await fetchSource(alias, def.repo, opts.signal);
+    if (opts.signal?.aborted) return out;
     if (fetched.state === "offline") {
       const reason = `Could not reach ${url}; ${item} stays at its last fetched state`;
       out.notes.push({ items: [item], reason_code: "source_offline", reason, text: `${reason}.` });
