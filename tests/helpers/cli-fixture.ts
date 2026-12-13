@@ -95,7 +95,6 @@ export function cliRepos(policy: string, files: Record<string, string> = {}) {
   const home = join(dir, "home");
   const clone = join(home, "skills");
   fromTemplate(JSON.stringify(["cli", policy, files]), dir, (d) => buildCli(d, policy, files));
-  for (const repo of [join(dir, "seed"), clone]) git(repo, "remote", "set-url", "origin", bare);
   return { dir, bare, home, clone, billing: join(home, "code", "billing-worker") };
 }
 

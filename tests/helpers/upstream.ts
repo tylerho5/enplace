@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { fromTemplate, git, tempDir } from "./git.js";
@@ -35,9 +35,11 @@ export function makeUpstream(files: Record<string, string>): Upstream {
     git(dir, "clone", "--bare", "-q", w, join(dir, "upstream.git"));
     git(w, "remote", "add", "origin", join(dir, "upstream.git"));
   });
-  git(work, "remote", "set-url", "origin", bare);
   const write = (changes: Record<string, string | null>) => writeFiles(work, changes);
-  const head = () => git(bare, "rev-parse", "refs/heads/main");
+  const head = () => {
+    const ref = join(bare, "refs/heads/main");
+    return existsSync(ref) ? readFileSync(ref, "utf8").trim() : git(bare, "rev-parse", "refs/heads/main");
+  };
   return {
     bare,
     url: pathToFileURL(bare).href,
