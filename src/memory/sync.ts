@@ -1,14 +1,15 @@
-import { execFile } from "node:child_process";
+import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
+import type { Readable, Writable } from "node:stream";
 import type { Env } from "../agents/registry.js";
 import { needs, note, quoteArg, result } from "../commands/common.js";
 import { checkoutAt, discoverCheckouts, type Checkout, type Device } from "../device.js";
 import { loadState, seenCheckouts } from "../state.js";
 import { runCommand, type Runner } from "../exec.js";
-import { failure, gitEnv, runGit, type GitResult } from "../git.js";
+import { failure, gitBin, gitEnv, runGit, type GitResult } from "../git.js";
 import { appendJournal, utc, type JournalEvent } from "../journal.js";
 import { NAME } from "../name.js";
 import { skippedResult, type Change, type NeedsYou, type Result, type Unchanged } from "../output.js";
@@ -43,6 +44,7 @@ const MIRROR_RETRY_MS = 60_000;
 const MIRROR_RETRY_MAX_MS = 30 * 60_000;
 const MIRROR_REMOTE = "mirror";
 const ADD_CHUNK = 200;
+const MAX_BLOB_BYTES = 64 * 1024 * 1024;
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 // Instruction files are agent behavior, not facts: a conflict keeps the newer side and files the other as a conflict copy.
@@ -75,10 +77,23 @@ async function head(clone: string, ref = "HEAD"): Promise<string | null> {
 const count = async (clone: string, range: string, ...flags: string[]) =>
   Number((await must(clone, ["rev-list", "--count", ...flags, range])).stdout);
 
+export interface ClonePaths {
+  indexLock: string;
+  mergeHead: string;
+  attributes: string;
+}
+
+const inClone = (clone: string, path: string) => (isAbsolute(path) ? path : join(clone, path));
+
+// rev-parse follows the gitfile, so an operation asks for every fixed path it needs in one call.
+async function clonePaths(clone: string): Promise<ClonePaths> {
+  const out = (await must(clone, ["rev-parse", "--git-path", "index.lock", "--git-path", "MERGE_HEAD", "--git-path", "info/attributes"])).stdout.split("\n");
+  return { indexLock: out[0] ?? "", mergeHead: out[1] ?? "", attributes: out[2] ?? "" };
+}
+
 // Only this pass writes the clone and it holds memory.lock, so an old index.lock is from a killed git.
-async function clearStaleIndexLock(clone: string): Promise<void> {
-  const path = (await must(clone, ["rev-parse", "--git-path", "index.lock"])).stdout;
-  const file = isAbsolute(path) ? path : join(clone, path);
+async function clearStaleIndexLock(clone: string, paths: ClonePaths): Promise<void> {
+  const file = inClone(clone, paths.indexLock);
   try {
     if (Date.now() - statSync(file).mtimeMs >= STALE_INDEX_LOCK_MS) rmSync(file, { force: true });
   } catch {
@@ -86,24 +101,22 @@ async function clearStaleIndexLock(clone: string): Promise<void> {
   }
 }
 
-async function recoverMerge(clone: string): Promise<void> {
-  const path = (await must(clone, ["rev-parse", "--git-path", "MERGE_HEAD"])).stdout;
-  if (!existsSync(isAbsolute(path) ? path : join(clone, path))) return;
+async function recoverMerge(clone: string, paths: ClonePaths): Promise<void> {
+  if (!existsSync(inClone(clone, paths.mergeHead))) return;
   if ((await runGit(clone, ["merge", "--abort"])).status !== 0) await must(clone, ["reset", "-q", "--merge"]);
 }
 
 const NO_EOL_CONVERSION = "* -text";
 
 // Memory is byte-for-byte: a clone that converted line endings would differ from the native files it mirrors.
-export async function identify(clone: string, device: string): Promise<void> {
+export async function identify(clone: string, device: string, paths?: ClonePaths): Promise<void> {
   const local = await runGit(clone, ["config", "--local", "--list"]);
   const cur = new Map(local.stdout.split("\n").map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)] as const));
   const set = async (want: Record<string, string>) => {
     for (const [key, value] of Object.entries(want)) if (cur.get(key) !== value) await must(clone, ["config", key, value]);
   };
   await set({ "user.name": device, "user.email": `${device}@${NAME}` });
-  const attrs = (await must(clone, ["rev-parse", "--git-path", "info/attributes"])).stdout;
-  const attrsFile = isAbsolute(attrs) ? attrs : join(clone, attrs);
+  const attrsFile = inClone(clone, (paths ?? (await clonePaths(clone))).attributes);
   const attrsText = existsSync(attrsFile) ? readFileSync(attrsFile, "utf8") : "";
   const hasAttr = attrsText.split(/\r?\n/).includes(NO_EOL_CONVERSION);
   const converting = cur.get("core.autocrlf") !== "false" || !hasAttr;
@@ -142,15 +155,106 @@ async function commitTimed(clone: string, editTimes: Map<string, number>, nowMs:
   }
 }
 
-function readGitBlob(clone: string, oid: string): Promise<Buffer | null> {
-  return new Promise((resolve) => {
-    execFile(
-      "git",
-      ["cat-file", "blob", oid],
-      { cwd: clone, encoding: "buffer", windowsHide: true, maxBuffer: 64 * 1024 * 1024, env: gitEnv() },
-      (err, stdout) => resolve(err ? null : stdout),
-    );
-  });
+interface BlobSource {
+  read(oid: string): Promise<Buffer | null>;
+  close(): void;
+}
+
+// One `cat-file --batch` answers every blob an operation reads: an oid line goes in, and a header
+// naming the type and size comes back followed by exactly that many bytes and a newline. A blob git
+// does not have answers "missing", and a process that has exited answers nothing, so both read as null.
+export function blobSource(clone: string): BlobSource {
+  type Batch = ChildProcessByStdio<Writable, Readable, null>;
+  let child: Batch | null = null;
+  let dead = false;
+  let buf: Buffer = Buffer.alloc(0);
+  let owed = -1; // header mode while -1, else the body bytes still to come
+  let oversize = false;
+  let waiter: ((b: Buffer | null) => void) | null = null;
+  let tail: Promise<unknown> = Promise.resolve();
+
+  const settle = (b: Buffer | null) => {
+    const w = waiter;
+    waiter = null;
+    w?.(b);
+  };
+  const stop = () => {
+    dead = true;
+    buf = Buffer.alloc(0);
+    owed = -1;
+    settle(null);
+  };
+  const drain = () => {
+    while (waiter !== null) {
+      if (owed < 0) {
+        const end = buf.indexOf(10);
+        if (end < 0) return;
+        const size = / blob (\d+)$/.exec(buf.subarray(0, end).toString("latin1"));
+        buf = buf.subarray(end + 1);
+        if (size === null) {
+          settle(null);
+          continue;
+        }
+        owed = Number(size[1]);
+        oversize = owed > MAX_BLOB_BYTES;
+        continue;
+      }
+      if (buf.length < owed + 1) return;
+      const body = oversize ? null : Buffer.from(buf.subarray(0, owed));
+      buf = buf.subarray(owed + 1);
+      owed = -1;
+      oversize = false;
+      settle(body);
+    }
+  };
+  const start = (): boolean => {
+    if (child !== null) return true;
+    try {
+      child = spawn(gitBin(), ["cat-file", "--batch"], { cwd: clone, env: gitEnv(), stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+    } catch {
+      dead = true;
+      return false;
+    }
+    child.stdout.on("data", (chunk: Buffer) => {
+      buf = buf.length === 0 ? Buffer.from(chunk) : Buffer.concat([buf, chunk]);
+      drain();
+    });
+    child.stdout.on("error", stop);
+    child.stdin.on("error", stop);
+    child.on("error", stop);
+    child.on("close", stop);
+    return true;
+  };
+  const ask = (oid: string) =>
+    new Promise<Buffer | null>((resolve) => {
+      if (dead || !start()) return resolve(null);
+      waiter = resolve;
+      owed = -1;
+      try {
+        child!.stdin.write(`${oid}\n`);
+      } catch {
+        stop();
+      }
+    });
+
+  return {
+    // One read at a time, so a reply cannot land in another read's frame.
+    read: (oid) => {
+      const next = tail.then(() => ask(oid));
+      tail = next.catch(() => undefined);
+      return next;
+    },
+    close: () => {
+      const c = child;
+      dead = true;
+      child = null;
+      settle(null);
+      buf = Buffer.alloc(0);
+      if (c === null) return;
+      c.stdin.destroy();
+      c.kill();
+    },
+  };
 }
 
 async function commitAll(clone: string, msg: string): Promise<void> {
@@ -323,11 +427,14 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
   const storeErrors = new Map<string, string[]>();
   const unchecked = new Map<string, string>();
   const skip = (id: string, error: string) => storeErrors.set(id, [...(storeErrors.get(id) ?? []), error]);
+  // The batch starts on the first blob read and is killed with the pass, so a throw cannot leak it.
+  const blobs = blobSource(clone);
 
   try {
-    await clearStaleIndexLock(clone);
-    await recoverMerge(clone);
-    await identify(clone, self);
+    const paths = await clonePaths(clone);
+    await clearStaleIndexLock(clone, paths);
+    await recoverMerge(clone, paths);
+    await identify(clone, self, paths);
     const home = env.HOME ?? env.USERPROFILE ?? homedir();
     let instructions = registeredInstructions(cfg.instructions, device.repo);
     const effectiveCfg: MemoryConfig = { ...cfg, instructions };
@@ -379,23 +486,33 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
       }
       return decision.kept;
     };
-    const lastChanged = async (path: string) => {
-      const r = await runGit(clone, ["log", "-1", "--format=%aI", "--", path]);
-      return r.status === 0 && r.stdout ? Date.parse(r.stdout) : null;
+    // One log read per clone path answers the three history questions copy in asks: when the path
+    // last changed, whether a commit held a given blob, and which bytes a given version held.
+    const histories = new Map<string, Promise<{ lastChanged: number | null; tokens: string[] }>>();
+    const historyOf = (path: string) => {
+      const hit = histories.get(path);
+      if (hit !== undefined) return hit;
+      const read = runGit(clone, ["log", "-m", "--format=%aI", "--raw", "--no-abbrev", "--no-renames", "--", path]).then((r) => {
+        if (r.status !== 0) return { lastChanged: null, tokens: [] as string[] };
+        // The newest commit's author date heads the output, and a path with no history has no output.
+        const end = r.stdout.indexOf("\n");
+        const at = Date.parse(end < 0 ? r.stdout : r.stdout.slice(0, end));
+        return { lastChanged: Number.isNaN(at) ? null : at, tokens: r.stdout.split(/\s+/) };
+      });
+      histories.set(path, read);
+      return read;
     };
+    const lastChanged = async (path: string) => (await historyOf(path)).lastChanged;
     const hadVersion = async (path: string, data: Buffer) => {
       const id = createHash("sha1").update(`blob ${data.length}\0`).update(data).digest("hex");
-      const r = await runGit(clone, ["log", "-m", "--format=", "--raw", "--no-abbrev", "--no-renames", "--", path]);
-      return r.status === 0 && r.stdout.split(/\s+/).includes(id);
+      return (await historyOf(path)).tokens.includes(id);
     };
     const readVersion = async (path: string, targetSha256: string): Promise<Buffer | null> => {
-      const r = await runGit(clone, ["log", "-m", "--format=", "--raw", "--no-abbrev", "--no-renames", "--", path]);
-      if (r.status !== 0 || !r.stdout) return null;
       const seen = new Set<string>();
-      for (const tok of r.stdout.split(/\s+/)) {
+      for (const tok of (await historyOf(path)).tokens) {
         if (!/^[0-9a-f]{40}$/.test(tok) || /^0+$/.test(tok) || seen.has(tok)) continue;
         seen.add(tok);
-        const buf = await readGitBlob(clone, tok);
+        const buf = await blobs.read(tok);
         if (buf !== null && createHash("sha256").update(buf).digest("hex") === targetSha256) return buf;
       }
       return null;
@@ -501,7 +618,7 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
           try {
             m = await mergeFetched(clone, mirrorMain, resolveWith, fallbackWith, indexes);
           } catch (e) {
-            await recoverMerge(clone).catch(() => undefined);
+            await recoverMerge(clone, paths).catch(() => undefined);
             return mirrorBackoff(message(e));
           }
           delete state.mirrorDiverged;
@@ -535,7 +652,7 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
     };
     if (ex.state === "ok" && isHub && cfg.mirror && cfg.mirrorFallback) {
       await reconcileMirror(cfg.mirror, cfg.mirrorFallback.pollSeconds).catch(async (e: unknown) => {
-        await recoverMerge(clone).catch(() => undefined);
+        await recoverMerge(clone, paths).catch(() => undefined);
         mirrorBackoff(message(e));
       });
       if (mirrorMerged) unchanged.push(note("memory_mirror_merged", `Merged ${mirrorMerged} memory commit${mirrorMerged === 1 ? "" : "s"} from the mirror ${redactUrl(cfg.mirror)}`));
@@ -680,6 +797,8 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
     }
   } catch (e) {
     failed = message(e);
+  } finally {
+    blobs.close();
   }
 
   try {
