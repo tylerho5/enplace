@@ -83,13 +83,18 @@ function template(key: string, build: (dir: string) => void): string {
   return target;
 }
 
+// Git writes a Windows path into config with its backslashes doubled, and into gitdir files with forward slashes.
+const spellings = (path: string): string[] => [...new Set([path.replaceAll("\\", "\\\\"), path, path.replaceAll("\\", "/")])];
+
 function repath(root: string, from: string, to: string): void {
+  const pairs = spellings(from).map((f, i) => [f, spellings(to)[i] ?? to] as const);
   for (const entry of readdirSync(root, { withFileTypes: true })) {
     const path = join(root, entry.name);
     if (entry.isDirectory()) repath(path, from, to);
     else if (entry.isFile() && REPATHED.has(entry.name)) {
       const text = readFileSync(path, "utf8");
-      if (text.includes(from)) writeFileSync(path, text.split(from).join(to));
+      const next = pairs.reduce((t, [f, r]) => t.split(f).join(r), text);
+      if (next !== text) writeFileSync(path, next);
     }
   }
 }
