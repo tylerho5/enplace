@@ -137,7 +137,7 @@ export async function secretSet(inv: Invocation, name: string, opts: SecretSetOp
       next: [`Run ${NAME} sync`, `Run ${NAME} secret set ${name} on each other device that needs it`],
     });
   }, inv.deps.lockWaitMs);
-  return locked === "busy" ? busy() : locked;
+  return locked === "busy" ? busy("The credential was not stored") : locked;
 }
 
 async function readValue(deps: SyncDeps, name: string): Promise<string> {

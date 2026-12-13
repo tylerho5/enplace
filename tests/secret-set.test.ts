@@ -120,5 +120,6 @@ describe("secret set", () => {
     const out = await run(["secret", "set", "WEATHER_TOKEN", "--json"], { ...fx.deps, ...s.deps, stdin: VALUE, lockWaitMs: 300 });
     expect(s.vault.has("WEATHER_TOKEN")).toBe(false);
     expect(JSON.parse(out.stdout).needs_you[0].reason_code).toBe("sync_busy");
+    expect(JSON.stringify(JSON.parse(out.stdout).unchanged)).toContain("The credential was not stored");
   });
 });
