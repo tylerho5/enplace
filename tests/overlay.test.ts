@@ -474,6 +474,23 @@ repos = ["github.com/o/app"]
       return renderMcp();
     };
 
+    it("reports a hand edit made between plan and apply as needing you, and keeps it", async () => {
+      writeDevice();
+      write(join(lib, "enplace.toml"), MCP_POLICY);
+      up.commit({ ".pi/mcp-adapter.json": TEAM });
+      git(repo, "pull", "-q");
+      const { policy } = parsePolicy(MCP_POLICY, readdirSync(lib));
+      const state = loadState();
+      await preflightOverlays(state, () => true);
+      const plan = await planMcp(policy, device(), repo, state);
+      const mine = `{\n  "mcpServers": { "ctx": { "command": "mine" } }\n}\n`;
+      write(mcpFile(), mine);
+      const res = await applyMcp(plan.actions, state);
+      expect(codes(res.needsYou)).toEqual(["overlay_hand_edited"]);
+      expect(read(mcpFile())).toBe(mine);
+      expect(git(repo, "ls-files", "-v", "--", ".pi/mcp-adapter.json").startsWith("S ")).toBe(false);
+    });
+
     it("says an upstream-parked MCP file waits for the upstream change", async () => {
       const plan = await parkUpstream();
       expect(plan.unchanged.find((u) => u.reason_code === "overlay_parked")!.reason).toContain("until you pull or merge the upstream change");
