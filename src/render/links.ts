@@ -348,11 +348,12 @@ export async function planLinks(
     plan.unchanged.push({ items: skillIds(names), reason_code: "reach_gap", reason, agent, ...(scope ? { scope } : {}) });
   for (const a of agents) {
     // --here moves no user-scope link, so one the repo's entry now excludes stays until a full sync. A lever hides it
-    // there only while the skill is still on at user scope.
+    // there only while the skill is still on at user scope, or when the link is a fallback its user settings turn off.
     if (scope !== "all") {
       const roots = registry[a]!.skillRoots.user.map((r) => realish(expandHome(r.path)));
-      const linked = new Set(Object.keys(state.links).filter((p) => roots.includes(dirname(p))).map((p) => basename(p)));
-      const hides = new Set(registry[a]!.skillHide ? userSkills[a] : []);
+      const atUser = (paths: string[]) => paths.filter((p) => roots.includes(dirname(p))).map((p) => basename(p));
+      const linked = new Set(atUser(Object.keys(state.links)));
+      const hides = new Set(registry[a]!.skillHide ? [...userSkills[a]!, ...atUser(fallbackLinks(state))] : []);
       for (const co of checkouts) {
         const kept = [...linked].filter((s) => !visibleFor(a, co.identity).includes(s) && !hides.has(s));
         if (!kept.length) continue;

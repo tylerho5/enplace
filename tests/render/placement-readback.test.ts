@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { checkoutAt, discoverCheckouts, type Checkout, type Device } from "../../src/device.js";
@@ -492,6 +492,21 @@ describe("delivery gaps the run reports", () => {
     await render(text);
     const view = await render(text, a);
     for (const agent of NO_LEVER) expect(gapped(view, agent, "skill:x")).toBe(false);
+  });
+
+  // A repo whose .claude/skills is the shared .agents/skills gets Claude's copy at user scope, which Claude's user
+  // settings turn off and the checkout turns back on; --here drops the checkout's "on", so Claude keeps nothing there.
+  it("[D] --here reports no claude skill its user settings already hide", async () => {
+    trust(a);
+    trust(b);
+    mkdirSync(join(a, ".agents/skills"), { recursive: true });
+    mkdirSync(join(a, ".claude"), { recursive: true });
+    symlinkSync("../.agents/skills", join(a, ".claude/skills"));
+    await render(entries(OFF, `agents = ["claude"], ${IN_A}`));
+    expect(nativeSkills("claude", a).has("x")).toBe(true);
+    const view = await render(entries(OFF, OFF), a);
+    expect(nativeSkills("claude", a).has("x")).toBe(false);
+    expect(gapped(view, "claude", "skill:x")).toBe(false);
   });
 
   // --here writes no user-scope server config either, so a server the entry now turns off there too stays in the repo.
