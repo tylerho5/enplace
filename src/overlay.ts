@@ -199,7 +199,7 @@ export class OverlayBusyError extends Error {
 
 export class OverlayHandEditedError extends Error {
   constructor(readonly path: string) {
-    super(`${path} changed while ${NAME} was syncing, so ${NAME} left your version in place. Sync again when you are done editing it.`);
+    super(`${path} changed while ${NAME} was syncing, so ${NAME} left your version in place. Commit or discard the change, or run ${NAME} park ${path} to keep it, then sync again.`);
     this.name = "OverlayHandEditedError";
   }
 }
