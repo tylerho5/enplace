@@ -159,6 +159,19 @@ describe("memory install", () => {
     expect(tries.every((t) => t === "busy")).toBe(true);
   });
 
+  it("leaves the watcher alone and says so when the sync lock stays held", async () => {
+    const bare = bareRepo("mem", `central = ${JSON.stringify(`remote:${join(root, "mem.git")}`)}\n\n[devices.other]\n`);
+    const state = loadState();
+    state.keys["service:darwin:watch"] = "stale";
+    saveState(state);
+    writeFileSync(join(home, ".config", NAME, "sync.lock"), JSON.stringify({ pid: 1, host: "x", at: Date.now(), owner: "other" }));
+    const r = await memoryInstall({ repoUrl: bare, dryRun: false }, { ...deps(), lockWaitMs: 300 });
+    expect(codes(r)).toContain("sync_busy");
+    expect(r.needsYou.find((n) => n.reason_code === "sync_busy")!.action).toContain("run the command again");
+    expect(calls.some((c) => c[0] === "launchctl" && c[1] === "bootstrap")).toBe(false);
+    expect(loadState().keys["service:darwin:watch"]).toBe("stale");
+  });
+
   it("refuses a target path that is not a clone of the repo", async () => {
     const bare = bareRepo("mem");
     put(join(home, "agent-memory", "stray.txt"), "x");
