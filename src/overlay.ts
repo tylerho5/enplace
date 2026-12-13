@@ -198,8 +198,10 @@ export class OverlayBusyError extends Error {
 }
 
 export class OverlayHandEditedError extends Error {
-  constructor(readonly path: string) {
-    super(`${path} changed while ${NAME} was syncing, so ${NAME} left your version in place. Commit or discard the change, or run ${NAME} park ${path} to keep it, then sync again.`);
+  constructor(readonly path: string, readonly repoMoved = false) {
+    super(repoMoved
+      ? `${path} now matches a newer version from the repo, which arrived while ${NAME} was syncing, so ${NAME} wrote nothing. Sync again.`
+      : `${path} was edited by hand while ${NAME} was syncing, so ${NAME} left your version in place. Commit or discard the change, or run ${NAME} park ${path} to keep it, then sync again.`);
     this.name = "OverlayHandEditedError";
   }
 }
@@ -211,8 +213,12 @@ export function overlayWriter(state: State, file: string, g: { worktree: string;
     const prev = state.keys[key(file)];
     const had = readOverlay(state, file);
     // editFile has just re-read the file and found `current`, so the raw bytes hash as the gate's rawHash does and git's filters see the same bytes.
-    const mine = current !== null && currentRaw !== null && (sha256(currentRaw) === had?.wrote || (await contentBlob(g.worktree, g.rel)) === g.base);
-    if (!mine) throw new OverlayHandEditedError(file);
+    const blob = current !== null && currentRaw !== null && sha256(currentRaw) !== had?.wrote ? await contentBlob(g.worktree, g.rel) : null;
+    const mine = current !== null && currentRaw !== null && (sha256(currentRaw) === had?.wrote || blob === g.base);
+    if (!mine) {
+      const moved = current !== null && blob !== null && blob === (await indexEntry(g.worktree, g.rel))?.blob;
+      throw new OverlayHandEditedError(file, moved);
+    }
     putOverlay(state, file, { worktree: g.worktree, rel: g.rel, base: g.base, wrote: sha256(Buffer.from(next, "utf8")) });
     const blocked = saveState(state);
     const r = blocked ? null : await flag(g.worktree, g.rel, true);
