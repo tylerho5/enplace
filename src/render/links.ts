@@ -130,8 +130,24 @@ export const inside = (dir: string, p: string) => {
   const rel = relative(dir, p);
   return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
 };
-export const deepestWorktree = (worktrees: string[], p: string): string | undefined =>
-  worktrees.filter((w) => inside(w, p)).sort((a, b) => b.length - a.length)[0];
+// Resolves worktrees once; a lookup walks p's parents, so placing every owned path costs no path.relative per worktree.
+export function worktreeLookup(worktrees: string[]): (p: string) => string | undefined {
+  const key = (d: string) => (sep === "\\" ? d.toLowerCase() : d);
+  const byKey = new Map<string, string>();
+  for (const w of [...worktrees].sort((a, b) => b.length - a.length)) {
+    const k = key(resolve(w));
+    if (!byKey.has(k)) byKey.set(k, w);
+  }
+  return (p) => {
+    if (!isAbsolute(p)) return undefined;
+    for (let d = resolve(p); dirname(d) !== d; ) {
+      d = dirname(d);
+      const hit = byKey.get(key(d));
+      if (hit !== undefined) return hit;
+    }
+    return undefined;
+  };
+}
 const posixRel = (dir: string, p: string) => relative(dir, p).split(sep).join("/");
 const andList = (xs: string[]) => (xs.length <= 2 ? xs.join(" and ") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
 
@@ -450,10 +466,11 @@ export async function planLinks(
 
   // A partial sync plans no user-scope placement, so a checkout link that inheritance still covers keeps its
   // place there only while every agent reading its folder may see it in that checkout.
+  const lookups = checkouts.map((co) => ({ co, worktreeOf: worktreeLookup(co.worktrees) }));
   const readersSee = (p: string, skill: string): boolean => {
     const root = realish(dirname(p));
-    for (const co of checkouts) {
-      const wt = deepestWorktree(co.worktrees, p);
+    for (const { co, worktreeOf } of lookups) {
+      const wt = worktreeOf(p);
       if (!wt) continue;
       const readers = agents.filter((a) => registry[a]!.skillRoots.project.some((r) => realish(join(wt, r.path)) === root));
       return readers.length > 0 && readers.every((a) => skillsFor(a, co.identity).includes(skill));
@@ -652,8 +669,9 @@ export async function createDirLink(target: string, link: string, opts: LinkOpti
 
 export async function writeExclude(a: ExcludeAction, state: State, extra: string[] = []) {
   const kept = Object.keys(state.keys).filter((k) => k.startsWith("exclude:")).map((k) => k.slice(8));
+  const worktreeOf = worktreeLookup(a.worktrees);
   const lines = [...Object.keys(state.links), ...kept, ...extra].flatMap((p) => {
-    const w = deepestWorktree(a.worktrees, p);
+    const w = worktreeOf(p);
     return w ? [`/${posixRel(w, p)}`] : [];
   });
   let current = "";
