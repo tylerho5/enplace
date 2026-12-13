@@ -12,7 +12,6 @@ export const linkTarget = (p: string) => (lstatSync(p).isSymbolicLink() ? realpa
 export function remote(root: string, policy = "# policy\n", files: Record<string, string> = {}, ignore = true): string {
   const bare = join(root, "remote.git");
   fromTemplate(JSON.stringify(["remote", policy, files, ignore]), root, (dir) => buildRemote(dir, policy, files, ignore));
-  git(join(root, "seed"), "remote", "set-url", "origin", bare);
   return bare;
 }
 
