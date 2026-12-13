@@ -102,6 +102,8 @@ const GAPS: [string, Record<string, unknown>, string | null][] = [
   ["a url path that starts with a token prefix", { command: "npx", args: ["mcp-remote", `https://mcp.example.com/sse/${FAKE_TOKEN}`] }, FAKE_TOKEN],
   ["a url path of 32 hex characters", { command: "npx", args: ["mcp-remote", "https://mcp.example.com/sse/0123456789abcdef0123456789abcdef"] }, "0123456789abcdef0123456789abcdef"],
   ["a url path of 20+ letters and digits", { command: "npx", args: ["mcp-remote", "https://mcp.example.com/sse/abcdefghij0123456789xyz"] }, "abcdefghij0123456789xyz"],
+  ["a url path of 32+ digits only", { command: "npx", args: ["mcp-remote", "https://mcp.example.com/sse/01234567890123456789012345678901"] }, "01234567890123456789012345678901"],
+  ["a url path with a token prefix and a letters-only body", { command: "npx", args: ["mcp-remote", "https://mcp.example.com/sse/sk-abcdefghijklmnopqrstuvwx"] }, "sk-abcdefghijklmnopqrstuvwx"],
   ["a letters-only url path", { command: "npx", args: ["mcp-remote", "https://mcp.example.com/sse/abcdefghijklmnopqrstuvwxyz"] }, null],
   ["a 16-character hex url path", { command: "npx", args: ["mcp-remote", "https://mcp.example.com/sse/0123456789abcdef"] }, null],
   ["a plain port flag", { command: "srv", args: ["--port", "8080"] }, null],
