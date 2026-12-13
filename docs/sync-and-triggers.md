@@ -28,6 +28,8 @@ A lock prevents overlapping syncs on the same device. If another sync already ho
 
 If the pull cannot proceed because the local skills clone is dirty, ahead, diverged, or offline, `enplace` preserves the last known good rendered state and `enplace status` reports the reason.
 
+A file in the skills clone marked `skip-worktree` or `assume-unchanged` hides your local edit from `git status`, but git still refuses to pull a remote change to that file. `enplace` reports this as `flagged_clone`, names the files, and gives the `git update-index` commands that clear the flags.
+
 ## Checkout discovery
 
 Sync renders every checkout found under `search_roots` plus every checkout previously recorded on this device. Running `enplace sync` or `enplace sync --here` inside a checkout outside `search_roots` records that checkout so future syncs continue to render it.

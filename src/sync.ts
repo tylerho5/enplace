@@ -23,7 +23,7 @@ import { DEVICE_FILE, NAME, POLICY_FILE } from "./name.js";
 import { agentLabel, exitCode, renderJson, renderText, skippedResult, type Change, type NeedsYou, type Result, type Unchanged } from "./output.js";
 import { stripExternal } from "./policy/edit.js";
 import type { Policy } from "./policy/types.js";
-import { classifyRemote, commitAndPush, commitLocal, dirtyPaths, ensureIgnore, fetchFailureAction, lockHolderPid, mergeMoves, pull, pushFailureAction, upstreamRef, withCommandLock, withLock, withMoves, type FollowMove, type PullState, type PushResult } from "./repo.js";
+import { classifyRemote, commitAndPush, commitLocal, dirtyPaths, ensureIgnore, fetchFailureAction, flaggedAction, lockHolderPid, mergeMoves, pull, pushFailureAction, upstreamRef, withCommandLock, withLock, withMoves, type FollowMove, type PullState, type PushResult } from "./repo.js";
 import { applyLinks, inside, planLinks, type Action, type ExcludeAction } from "./render/links.js";
 import { applyMcp, planMcp, type McpAction } from "./render/mcp.js";
 import { applyOverrides, planOverrides, planUserOverrides, type OverrideAction } from "./render/overrides.js";
@@ -408,6 +408,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       }
     }
     if (pullState === "diverged") out.needsYou.push({ reason_code: "diverged_clone", action: `Reconcile the branches in ${repo}; ${NAME} rendered from the local file and did not merge or push.` });
+    if (pullState === "flagged") out.needsYou.push({ reason_code: "flagged_clone", action: `${flaggedAction(repo, pulled?.files ?? [])}. ${NAME} rendered from the local file and did not pull or push.` });
   }
   let text: string;
   try {
@@ -1276,7 +1277,7 @@ async function finish(ctx: Ctx, device: Device, out: SyncResult, notes: Unchange
   }
   if (out.stages.render === "not_run") {
     for (const n of out.needsYou) {
-      if (n.reason_code === "dirty_clone" || n.reason_code === "diverged_clone") n.action = n.action.replace("rendered from the local file and did not ", "did not render, ");
+      if (["dirty_clone", "diverged_clone", "flagged_clone"].includes(n.reason_code)) n.action = n.action.replace("rendered from the local file and did not ", "did not render, ");
     }
     for (const u of notes) {
       if (u.reason_code === "pull_offline") {

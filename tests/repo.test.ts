@@ -55,6 +55,18 @@ describe("pull", () => {
     expect(git(b, "rev-parse", "HEAD")).toBe(head);
   });
 
+  it("names a local edit git hides with skip-worktree when the remote changes that file", async () => {
+    const { a, b } = setup();
+    write(b, "enplace.toml", "# mine\n");
+    git(b, "update-index", "--skip-worktree", "enplace.toml");
+    write(a, "enplace.toml", "# theirs\n");
+    await commitAndPush(a, "theirs");
+    const head = git(b, "rev-parse", "HEAD");
+    expect(await pull(b)).toEqual({ state: "flagged", files: ["enplace.toml"] });
+    expect(git(b, "rev-parse", "HEAD")).toBe(head);
+    expect(readFileSync(join(b, "enplace.toml"), "utf8")).toBe("# mine\n");
+  });
+
   it("dirty clone skips pull, reports", async () => {
     const { a, b } = setup();
     write(a, "x.txt", "x");

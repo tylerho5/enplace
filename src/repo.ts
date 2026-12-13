@@ -14,10 +14,12 @@ import type { McpDef, Policy, Reach, SkillSettings, SourceFields } from "./polic
 import { sourceSkillNames, type PinMove } from "./sources/catalog.js";
 import { redactUrl } from "./redact.js";
 
-export type PullState = "ok" | "dirty" | "ahead" | "diverged" | "offline" | "fetch_failed";
+export type PullState = "ok" | "dirty" | "ahead" | "diverged" | "flagged" | "offline" | "fetch_failed";
 export interface PullResult {
   state: PullState;
   detail?: string;
+  // set when state is flagged: files marked skip-worktree or assume-unchanged that the remote changed
+  files?: string[];
 }
 export interface PushResult {
   commit: string;
@@ -114,13 +116,29 @@ export async function pull(repo: string, opts: GitOptions = {}): Promise<PullRes
   const ref = await upstreamRef(repo);
   if (!ref) return { state: "ahead" };
   const { ahead, behind } = await counts(repo, ref);
-  if (ahead && behind) return (await rebaseOwnCommits(repo, ref)) ? { state: "ahead" } : { state: "diverged" };
+  if (ahead && behind) return (await rebaseOwnCommits(repo, ref)) ? { state: "ahead" } : await notMerged(repo, ref);
   if (behind) {
     const merge = await runGit(repo, ["merge", "--ff-only", ref]);
-    if (merge.status !== 0) return { state: "diverged", detail: merge.stderr.trim() };
+    if (merge.status !== 0) return notMerged(repo, ref, merge.stderr.trim());
     return { state: "ok" };
   }
   return { state: ahead ? "ahead" : "ok" };
+}
+
+export function flaggedAction(repo: string, files: string[]): string {
+  const paths = files.map((f) => `"${f}"`).join(" ");
+  const run = (flag: string) => `git -C "${repo}" update-index --no-${flag} -- ${paths}`;
+  return `git hides your local edits to ${files.join(", ")} in ${repo} (skip-worktree or assume-unchanged), and the remote changed ${files.length > 1 ? "them" : "it"}. Run ${run("skip-worktree")} and ${run("assume-unchanged")}; git status then shows the edits to commit, stash, or discard`;
+}
+
+// git status shows nothing for a file marked skip-worktree or assume-unchanged, yet git refuses to update it.
+async function notMerged(repo: string, ref: string, detail?: string): Promise<PullResult> {
+  const marked = new Set(
+    (await must(repo, ["ls-files", "-v", "-z"])).stdout.split("\0").filter((l) => /^[Shs] /.test(l)).map((l) => l.slice(2)),
+  );
+  const files = marked.size ? (await must(repo, ["diff", "--name-only", "-z", "HEAD", ref])).stdout.split("\0").filter((f) => marked.has(f)) : [];
+  if (files.length) return { state: "flagged", files };
+  return detail === undefined ? { state: "diverged" } : { state: "diverged", detail };
 }
 
 export const OWN_COMMIT_PREFIX = `${NAME}: `;
