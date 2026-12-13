@@ -64,7 +64,51 @@ describe("localEdits and replay, TOML", () => {
 
   it("keeps an edit to the top-of-file block while enplace owns an entry", () => {
     const mine = localEdits(".codex/config.toml", committed, `${committed.replace('"a"', '"b"')}\n${region}`, [{ at: ["mcp_servers"], entry: "ours" }]);
+    expect(mine.map((e) => e.path)).toEqual([["#key", "model"]]);
+  });
+
+  it("merges top-level keys one by one, so a repo-added key is not a conflict", () => {
+    const mine = localEdits(".codex/config.toml", committed, committed.replace('"a"', '"b"'));
+    const repo = `approval_policy = "never"\n${committed}`;
+    const r = replay(".codex/config.toml", repo, mine);
+    expect(r.conflicts).toEqual([]);
+    expect(r.text).toBe(repo.replace('"a"', '"b"'));
+  });
+
+  it("keeps the repo's value and reports only that key when both changed model", () => {
+    const disk = committed.replace('"a"', '"b"').replace('model', 'mine = 1\nmodel');
+    const mine = localEdits(".codex/config.toml", committed, disk);
+    const repo = `approval_policy = "never"\n${committed.replace('"a"', '"c"')}`;
+    const r = replay(".codex/config.toml", repo, mine);
+    expect(r.conflicts).toEqual([{ path: ["#key", "model"], yours: "b", repo: "c" }]);
+    expect(r.text).toBe(repo.replace('"c"\n', '"c"\nmine = 1\n'));
+  });
+
+  it("puts a new top-level key before the first table, and removes one you removed", () => {
+    const mine = localEdits(".codex/config.toml", committed, committed.replace("model", "sandbox = 1\nmodel"));
+    expect(replay(".codex/config.toml", `${committed}\n[x]\ny = 1\n`, mine).text).toBe(`model = "a"\nsandbox = 1\n\n[mcp_servers.db]\ncommand = "db"\n\n[x]\ny = 1\n`);
+    const crlf = committed.replace(/\n/g, "\r\n");
+    const added = localEdits(".codex/config.toml", crlf, crlf.replace("\r\n\r\n", "\r\nsandbox = 1\r\n\r\n"));
+    expect(replay(".codex/config.toml", crlf, added).text).toBe(crlf.replace("\r\n\r\n", "\r\nsandbox = 1\r\n\r\n"));
+    const gone = localEdits(".codex/config.toml", committed, committed.replace('model = "a"\n', ""));
+    expect(replay(".codex/config.toml", committed, gone).text).toBe(committed.replace('model = "a"\n', ""));
+  });
+
+  it("round-trips a multi-line array top-level value with the comment above it", () => {
+    const base = 'model = "a"\n\n# tools\nlist = [\n  "x",\n  "y",\n]\n\n[t]\nk = 1\n';
+    const disk = base.replace('"y"', '"z"');
+    const mine = localEdits(".codex/config.toml", base, disk);
+    expect(mine).toMatchObject([{ path: ["#key", "list"], text: '# tools\nlist = [\n  "x",\n  "z",\n]\n' }]);
+    const r = replay(".codex/config.toml", `${base}\n[u]\nv = 1\n`, mine);
+    expect(r.conflicts).toEqual([]);
+    expect(r.text).toBe(`${disk}\n[u]\nv = 1\n`);
+  });
+
+  it("keeps the top of the file as one chunk when dotted keys do not split cleanly", () => {
+    const base = 'a.b = 1\na.c = 2\nmodel = "a"\n\n[t]\nk = 1\n';
+    const mine = localEdits(".codex/config.toml", base, base.replace('"a"', '"b"'));
     expect(mine.map((e) => e.path)).toEqual([[]]);
+    expect(replay(".codex/config.toml", `${base}\n[u]\nv = 1\n`, mine).text).toBe(`${base.replace('"a"', '"b"')}\n[u]\nv = 1\n`);
   });
 
   it("replays an edit read back from state, as plain JSON, without a false conflict", () => {
