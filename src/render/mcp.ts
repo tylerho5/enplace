@@ -446,7 +446,7 @@ export async function planMcp(
       });
     }
     for (const a of agents) {
-      for (const { repo, items } of namedElsewhere(policy, checkouts.map((co) => co.identity), (r) => wanted(a, r))) {
+      for (const { repo, items } of namedElsewhere(policy, checkouts.map((co) => co.identity), (r) => wanted(a, r), userNames[a]!)) {
         const ids = items.map((n) => `mcp:${n}`);
         plan.unchanged.push({
           items: ids, reason_code: "reach_gap", agent: a, scope: `repo:${repo}`,

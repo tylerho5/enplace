@@ -612,6 +612,27 @@ describe("delivery gaps the run reports", () => {
     expect(view.untouched.filter((u) => u.reason_code === "reach_gap" && u.scope === "repo:github.com/o/z")).toEqual([]);
   });
 
+  // An entry that includes user scope loads in z through the user config, so z needs no per-repo write to follow it.
+  const userAndOutside: Record<string, { reach: string; wanted: boolean }> = {
+    "user and repo z": { reach: `repos = ["user", "github.com/o/z"]`, wanted: true },
+    "everywhere except user and repo z": { reach: `repos = { except = ["user", "github.com/o/z"] }`, wanted: false },
+  };
+  for (const [form, { reach, wanted }] of Object.entries(userAndOutside)) {
+    it(`${form}: reports a gap in the named repo outside search_roots only where an agent loads something else`, async () => {
+      trust(a);
+      trust(b);
+      trust(OUTSIDE());
+      mkOutside();
+      const view = await render(both(reach));
+      const noted = (agent: AgentId, item: string) => view.untouched.some((u) => u.reason_code === "reach_gap" && u.agent === agent && u.scope === "repo:github.com/o/z" && u.items.includes(item));
+      for (const agent of AGENT_IDS) {
+        const there = loads(agent, home, { dir: OUTSIDE(), checkout: OUTSIDE() });
+        expect(noted(agent, "mcp:ctx")).toBe(there.mcp.has("ctx") !== wanted);
+        expect(noted(agent, "skill:x")).toBe(there.skills.has("x") !== wanted);
+      }
+    });
+  }
+
   it("names no repo outside search_roots once a checkout of it is discovered", async () => {
     trust(a);
     trust(b);
