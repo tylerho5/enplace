@@ -217,14 +217,14 @@ async function placeBundledSkill(repo: string, deps: InstallDeps, step: Step): P
 // Sync places the bundled skill itself when the library lacks it, so a device first installed against an empty
 // repo gets it after `import`, and a skipped install-time placement repairs itself. Lock-free: sync holds the lock.
 export async function ensureBundledSkill(
-  repo: string, policyText: string, deps: InstallDeps = {},
+  repo: string, policyText: string, deps: InstallDeps = {}, beforeWrite?: () => boolean,
 ): Promise<{ changed: Change[]; needsYou: NeedsYou[]; text: string }> {
   const none = { changed: [], needsYou: [], text: policyText };
   if (listLibrary(repo).has(BUNDLED_SKILL)) return none;
   const bundled = stageBundled(deps, stageRoot());
   try {
     const candidate: IntakeCandidate = { kind: "adopt", name: BUNDLED_SKILL, path: bundled.dir, agents: [] };
-    const r = await adopt(candidate, repo, policyText, { settle: false, linkBack: false });
+    const r = await adopt(candidate, repo, policyText, { settle: false, linkBack: false, beforeWrite });
     return { changed: r.changed, needsYou: r.needsYou, text: r.text };
   } catch (e) {
     return { changed: [], needsYou: [{ reason_code: "bundled_skill_failed", action: `Could not add skill:${BUNDLED_SKILL} to the library (${(e as Error).message}); run ${NAME} install-device again after fixing it.` }], text: policyText };

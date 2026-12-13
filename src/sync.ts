@@ -468,6 +468,8 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       }
       return true;
     };
+    // A guard that already reported a mid-sync edit would otherwise be echoed by the refusal it caused.
+    const newNeeds = (items: NeedsYou[]) => items.filter((n) => n.reason_code !== "policy_changed_during_sync" || !out.needsYou.some((o) => o.reason_code === n.reason_code));
     const persistPolicy = (next: string): boolean => {
       const p = parsePolicyAt(repo, next);
       if (p.errors.length) {
@@ -498,8 +500,8 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     await stage("intake", async () => {
       if (policyChangedOnDisk()) return;
       if (pullState !== "fetch_failed") {
-        const bundled = await ensureBundledSkill(repo, text, ctx);
-        out.needsYou.push(...bundled.needsYou);
+        const bundled = await ensureBundledSkill(repo, text, ctx, policyChangedOnDisk);
+        out.needsYou.push(...newNeeds(bundled.needsYou));
         if (bundled.text !== text) {
           text = bundled.text;
           syncPolicy(text);
@@ -517,13 +519,13 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
           continue;
         }
         if (policyChangedOnDisk()) break;
-        const r = await adopt(c, repo, text, { now, state, link: { prefer: device.linkKind } });
+        const r = await adopt(c, repo, text, { now, state, link: { prefer: device.linkKind }, beforeWrite: policyChangedOnDisk });
         if (r.text !== text) {
           text = r.text;
           syncPolicy(text);
         }
         out.changed.push(...r.changed);
-        out.needsYou.push(...r.needsYou);
+        out.needsYou.push(...newNeeds(r.needsYou));
         if (!r.changed.some((x) => x.operation === "adopt")) continue;
         const dir = listLibrary(repo).get(c.name);
         if (dir) adopted.push(relative(repo, dir).split(sep).join("/"));

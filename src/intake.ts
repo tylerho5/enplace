@@ -41,6 +41,8 @@ export interface AdoptOptions {
   linkBack?: boolean;
   rename?: (from: string, to: string) => Promise<void>;
   remove?: (path: string) => Promise<void>;
+  // Runs right before the policy write; true means the file changed since policyText was read, so adopt backs out.
+  beforeWrite?: () => boolean;
 }
 
 export interface AdoptResult {
@@ -291,6 +293,8 @@ async function writeAtomic(file: string, text: string) {
   }
 }
 
+class PolicyChanged extends Error {}
+
 const errText = (e: unknown) => (e as NodeJS.ErrnoException).code ?? (e as Error).message;
 
 export async function adopt(
@@ -349,14 +353,17 @@ export async function adopt(
 
   const policyFile = join(repo, POLICY_FILE);
   try {
+    if (opts.beforeWrite?.()) throw new PolicyChanged();
     await writeAtomic(policyFile, text);
   } catch (e) {
+    const changedMidWay = e instanceof PolicyChanged;
     try {
       if (moved === "source_left") throw new Error("source still present");
       await moveDir(dest, path, mv);
     } catch {
-      return refuse({ reason_code: "adopt_failed", action: `Could not write ${policyFile} (${errText(e)}) and could not move ${name} back; it is now at ${dest} (original location ${path}).` });
+      return refuse({ reason_code: "adopt_failed", action: `${changedMidWay ? `${policyFile} changed` : `Could not write ${policyFile} (${errText(e)})`} and could not move ${name} back; it is now at ${dest} (original location ${path}).` });
     }
+    if (changedMidWay) return refuse({ reason_code: "policy_changed_during_sync", action: `${policyFile} changed while ${name} was being adopted; ${path} was left where it is. Sync again.` });
     return refuse({ reason_code: "adopt_failed", action: `Could not write ${policyFile} (${errText(e)}); ${path} was left where it is.` });
   }
 
