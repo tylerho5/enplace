@@ -146,7 +146,7 @@ const isComment = (l: string) => bare(l).trim().startsWith("#");
 // One chunk per top-level key: its lines and the comment lines directly above. Null when the keys do not split cleanly,
 // so the caller keeps the whole top-of-file block as one chunk.
 function rootChunks(lines: string[], end: number, whole: unknown): Block[] | null {
-  const starts: number[] = []; 
+  const starts: number[] = [];
   for (let i = 0; i < end; i++) if (KEY_LINE.test(lines[i]!)) starts.push(i);
   if (!starts.length) return null;
   const from = starts.map((s, n) => {
@@ -169,7 +169,7 @@ function rootChunks(lines: string[], end: number, whole: unknown): Block[] | nul
     const keys = isObj(one) ? Object.keys(one) : [];
     if (keys.length !== 1 || keys[0]! in merged) return null;
     merged[keys[0]!] = (one as Record<string, unknown>)[keys[0]!];
-    out.push({ path: [ROOT_KEY, keys[0]!], start: from[n]!, end: e, text: body, value: merged[keys[0]!] });
+    out.push({ path: [ROOT_KEY, keys[0]!], start: from[n]!, end: e, text: body, value: plain(merged[keys[0]!]) });
   }
   return isDeepStrictEqual(merged, whole) ? out : null;
 }

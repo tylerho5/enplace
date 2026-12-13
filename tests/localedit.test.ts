@@ -115,7 +115,13 @@ describe("localEdits and replay, TOML", () => {
     const stored = JSON.parse(JSON.stringify(localEdits(".codex/config.toml", committed, `x = 1\n${committed}`)));
     const r = replay(".codex/config.toml", committed, stored);
     expect(r.conflicts).toEqual([]);
-    expect(r.text).toBe(`x = 1\n${committed}`);
+    expect(r.text).toBe(committed.replace('model = "a"\n', 'model = "a"\nx = 1\n'));
+  });
+
+  it("replays a top-level key edit read back from state, as plain JSON, without a false conflict", () => {
+    const repo = 'model = "a"\nflags = { x = 1 }\n\n[t]\ny = 1\n';
+    const stored = JSON.parse(JSON.stringify(localEdits(".codex/config.toml", repo, repo.replace("x = 1", "x = 2"))));
+    expect(replay(".codex/config.toml", repo, stored)).toMatchObject({ conflicts: [], text: repo.replace("x = 1", "x = 2") });
   });
 
   it("refuses an array of tables, which it cannot split", () => {
