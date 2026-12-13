@@ -1,7 +1,14 @@
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterAll } from "vitest";
+import { gitBin } from "../../src/git.js";
+
+// A spawn of macOS's /usr/bin/git costs three times one of the binary it resolves to, and the suite starts
+// tens of thousands of them. Putting the real binary's folder first means every spawn in the suite, and in
+// the CLI a test starts, skips the shim.
+const real = gitBin();
+if (real !== "git") process.env.PATH = `${dirname(real)}:${process.env.PATH ?? ""}`;
 
 // Tests that forget to fake HOME, or whose body outlives its afterEach restore, land here instead of the real home.
 const home = realpathSync(mkdtempSync(join(tmpdir(), "enplace-home-")));

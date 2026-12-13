@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 
@@ -55,11 +55,33 @@ function run(cwd: string, args: string[], bin: string, timeout: number, env: Nod
 // Windows searches every PATH folder for a bare "git" on each spawn, blocking the event loop; look it up once.
 let found: { path: string | undefined; bin: string } | undefined;
 export function gitBin(platform: NodeJS.Platform = process.platform, path = process.env.PATH): string {
+  if (platform === "darwin") return toolchainGit();
   if (platform !== "win32") return "git";
   if (found && found.path === path) return found.bin;
   const dirs = (path ?? "").split(";").filter((d) => isAbsolute(d));
   const bin = dirs.flatMap((d) => [".com", ".exe"].map((x) => join(d, `git${x}`))).find((f) => existsSync(f)) ?? "git";
   found = { path, bin };
+  return bin;
+}
+
+// macOS ships /usr/bin/git as a shim that resolves the developer toolchain on every call, which costs more
+// than the git command itself. Resolve the real binary once: a git earlier on PATH wins, else ask xcrun.
+let toolchain: { bin: string } | undefined;
+function toolchainGit(): string {
+  if (toolchain) return toolchain.bin;
+  let bin = "git";
+  try {
+    const first = (process.env.PATH ?? "")
+      .split(":")
+      .filter((d) => isAbsolute(d))
+      .map((d) => join(d, "git"))
+      .find((f) => existsSync(f));
+    if (first && first !== "/usr/bin/git") bin = first;
+    else bin = execFileSync("xcrun", ["--find", "git"], { encoding: "utf8", timeout: 5_000 }).trim() || "git";
+  } catch {
+    bin = "git";
+  }
+  toolchain = { bin };
   return bin;
 }
 

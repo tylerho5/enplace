@@ -35,10 +35,26 @@ if (count) {
   const shimDir = join(scratch, "bin");
   const realGit = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
   spawnSync("mkdir", ["-p", shimDir]);
-  writeFileSync(
-    join(shimDir, "git"),
-    `#!/bin/sh\nfor a in "$@"; do case "$a" in -*) continue;; *) printf '%s\\n' "$a" >> '${gitLog}'; break;; esac; done\nexec '${realGit}' "$@"\n`,
-  );
+  // Log the subcommand and the long options before it, skipping the value that -c and -C put first.
+  const lines = [
+    "#!/bin/sh",
+    "sub=''",
+    "opts=''",
+    "prev=''",
+    'for a in "$@"; do',
+    "  if [ \"$prev\" = '-c' ] || [ \"$prev\" = '-C' ]; then prev=''; continue; fi",
+    '  case "$a" in',
+    "    -*) prev=\"$a\"",
+    '        case "$a" in --*) opts="$opts $a";; esac',
+    "        continue;;",
+    "  esac",
+    '  if [ -z "$sub" ]; then sub="$a"; fi',
+    "done",
+    "printf '%s%s\\n' \"$sub\" \"$opts\" >> '" + gitLog + "'",
+    "exec '" + realGit + "' \"$@\"",
+    "",
+  ];
+  writeFileSync(join(shimDir, "git"), lines.join("\n"));
   chmodSync(join(shimDir, "git"), 0o755);
   writeFileSync(gitLog, "");
   pathPrefix = `${shimDir}:`;
