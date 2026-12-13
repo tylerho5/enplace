@@ -133,7 +133,7 @@ describe("memory install", () => {
   });
 
   it("lists this device in an existing memory.toml and restarts an installed watcher", async () => {
-    const bare = bareRepo("mem", `central = "remote:${join(root, "mem.git")}"\n\n[devices.other]\n`);
+    const bare = bareRepo("mem", `central = ${JSON.stringify(`remote:${join(root, "mem.git")}`)}\n\n[devices.other]\n`);
     const state = loadState();
     state.keys["service:darwin:watch"] = "stale";
     saveState(state);
