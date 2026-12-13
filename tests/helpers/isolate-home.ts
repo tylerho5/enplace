@@ -1,6 +1,6 @@
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { afterAll } from "vitest";
 import { gitBin } from "../../src/git.js";
 import { fastConfigEnv, fastConfigText } from "./git.js";
@@ -9,7 +9,7 @@ import { fastConfigEnv, fastConfigText } from "./git.js";
 // tens of thousands of them. Putting the real binary's folder first means every spawn in the suite, and in
 // the CLI a test starts, skips the shim.
 const real = gitBin();
-if (real !== "git") process.env.PATH = `${dirname(real)}:${process.env.PATH ?? ""}`;
+if (real !== "git") process.env.PATH = `${dirname(real)}${delimiter}${process.env.PATH ?? ""}`;
 
 // Tests that forget to fake HOME, or whose body outlives its afterEach restore, land here instead of the real home.
 const home = realpathSync(mkdtempSync(join(tmpdir(), "enplace-home-")));
