@@ -109,6 +109,9 @@ export const readOwned = (state: State, file: string, key: string): string[] => 
 };
 // The owned map entries enplace wrote "on"; it wrote the others "off".
 export const onKey = (key: string) => `${key}:on`;
+// The entries a json file already held with the wanted value: enplace leaves them as the user's and counts them as satisfied.
+const handKey = (key: string) => `${key}:hand`;
+const recorded = (state: State, file: string, key: string) => [key, handKey(key)].some((k) => readOwned(state, file, k).length > 0);
 const writeOwned = (state: State, file: string, key: string, owned: string[], on = readOwned(state, file, onKey(key))) => {
   const put = (k: string, v: string[]) => {
     if (v.length) state.keys[ownedKey(file, k)] = JSON.stringify([...v].sort());
@@ -118,7 +121,7 @@ const writeOwned = (state: State, file: string, key: string, owned: string[], on
   put(onKey(key), on.filter((e) => owned.includes(e)));
 };
 // One checkout file can hold entries for several levers; its git exclude stays while any of them is owned.
-const ownsAny = (state: State, file: string) => Object.keys(state.keys).some((k) => k.startsWith(`override:${file}:`));
+const ownsAny = (state: State, file: string) => Object.keys(state.keys).some((k) => k.startsWith(`override:${file}:`) && !k.endsWith(":hand"));
 
 const realDir = (p: string) => {
   try {
@@ -167,7 +170,7 @@ export function planUserOverrides(policy: Policy, state: State, env: Env = proce
     const lever = registry[a]!.skillHide!;
     const file = expandHome(lever.user);
     const entries = soloAtUser(registry[a]!, state);
-    if (!entries.length && !readOwned(state, file, lever.key).length) return [];
+    if (!entries.length && !recorded(state, file, lever.key)) return [];
     return [{ kind: "json", file, key: lever.key, shape: "map", entries, tracked: "cannot_enforce", scope: "user", agent: a }];
   });
 }
@@ -347,7 +350,7 @@ export async function planOverrides(
     for (const w of wants.values()) {
       if (w.wt !== wt) continue;
       const entries = [...w.entries].sort();
-      if (entries.length === 0 && readOwned(state, w.file, w.key).length === 0) continue;
+      if (entries.length === 0 && !recorded(state, w.file, w.key)) continue;
       const def = registry[w.agent]!;
       const gate = await overlayGate(wt, w.file, state, !def.requiresProjectTrust || projectTrusted(def, wt, env));
       if (gate.kind === "refused") {
@@ -469,17 +472,36 @@ const folderOf = (entry: string) => (entry.endsWith("SKILL.md") ? basename(dirna
 
 interface JsonEdit {
   transform: (cur: string | null) => string | null | undefined;
+  // what the state recorded before: the entries enplace wrote, and the ones it left as the user's
+  was: string[];
+  wasKept: string[];
   owned: string[];
   on: string[];
   hand: string[];
   prior: Record<string, unknown>;
   flipped: string[];
+  kept: string[];
+  wrong: { entry: string; had: unknown; want: unknown }[];
+  // kept entries the policy no longer wants, which the file still holds
+  left: string[];
 }
 
-function editJson(a: JsonOverride, owned: string[], ownedOn: string[]): JsonEdit {
+// An entry enplace did not write stays the user's ("hand" or "wrong"), since a copied file and a hand edit look the same.
+type Seat = "ours" | "edited" | "hand" | "wrong" | "free";
+const seat = (owned: boolean, held: unknown, wrote: unknown, want: unknown): Seat =>
+  owned ? (held === wrote ? "ours" : "edited") : held === undefined ? "free" : held === want ? "hand" : "wrong";
+
+// The one place that decides what a sync does with a json override file. Sync writes what transform returns, and status compares it with the file.
+function editJson(a: JsonOverride, state: State): JsonEdit {
+  const owned = readOwned(state, a.file, a.key);
+  const ownedOn = readOwned(state, a.file, onKey(a.key));
+  const wasKept = readOwned(state, a.file, handKey(a.key));
+  const list = a.shape === "list";
+  const want = (e: string) => (list ? true : a.on?.includes(e) ? "on" : "off");
+  const wrote = (e: string) => (list ? true : ownedOn.includes(e) ? "on" : "off");
   // A tracked file is never deleted: the key goes, and settle puts the repo's bytes back.
   const mayDelete = !a.overlay;
-  const edit: JsonEdit = { transform: () => undefined, owned, on: ownedOn, hand: [], prior: {}, flipped: [] };
+  const edit: JsonEdit = { transform: () => undefined, was: owned, wasKept, owned, on: ownedOn, hand: [], prior: {}, flipped: [], kept: [], wrong: [], left: [] };
   edit.transform = (cur) => {
     let obj: Record<string, unknown> = {};
     if (cur !== null && cur.trim() !== "") {
@@ -488,31 +510,32 @@ function editJson(a: JsonOverride, owned: string[], ownedOn: string[]): JsonEdit
       obj = parsed as Record<string, unknown>;
     }
     const had = obj[a.key];
+    if (had !== undefined && (list ? !Array.isArray(had) : !isObj(had))) throw new Error(`${a.key} is not ${list ? "an array" : "an object"}`);
+    const arr = list ? (had as string[] | undefined) ?? [] : [];
+    const m = list ? {} : (had as Record<string, unknown> | undefined) ?? {};
+    const held = (e: string): unknown => (list ? arr.includes(e) || undefined : Object.hasOwn(m, e) ? m[e] : undefined);
+    const seats = new Map(a.entries.map((e) => [e, seat(owned.includes(e), held(e), wrote(e), want(e))]));
+    const of = (...s: Seat[]) => a.entries.filter((e) => s.includes(seats.get(e)!));
+    // An owned entry the policy dropped goes only while the file still holds what enplace wrote.
+    const drop = (e: string) => owned.includes(e) && !a.entries.includes(e) && held(e) === wrote(e);
+    edit.hand = of("edited");
+    edit.kept = of("hand");
+    edit.wrong = of("wrong").map((entry) => ({ entry, had: held(entry), want: want(entry) }));
+    edit.left = wasKept.filter((e) => !a.entries.includes(e) && held(e) !== undefined);
+    edit.owned = of("ours", "edited", "free");
     let next: unknown;
-    if (a.shape === "list") {
-      if (had !== undefined && !Array.isArray(had)) throw new Error(`${a.key} is not an array`);
-      const arr = (had as string[] | undefined) ?? [];
-      const hand = a.entries.filter((e) => owned.includes(e) && !arr.includes(e));
-      const out = arr.filter((e) => !(owned.includes(e) && !a.entries.includes(e)));
-      for (const e of a.entries) if (!out.includes(e) && !hand.includes(e)) out.push(e);
-      edit.hand = hand;
-      edit.owned = [...a.entries.filter((e) => !hand.includes(e) && (owned.includes(e) || !arr.includes(e))), ...hand];
+    if (list) {
+      const out = arr.filter((e) => !drop(e));
+      out.push(...of("free"));
       next = out.length ? out : undefined;
     } else {
-      if (had !== undefined && (typeof had !== "object" || had === null || Array.isArray(had))) throw new Error(`${a.key} is not an object`);
-      const m = (had as Record<string, unknown> | undefined) ?? {};
-      const val = (e: string) => (a.on?.includes(e) ? "on" : "off");
-      // An owned entry that still holds the value enplace wrote may switch between "off" (a repo hide) and "on" (a fallback shown).
-      const ours = (e: string) => owned.includes(e) && m[e] === (ownedOn.includes(e) ? "on" : "off");
-      const hand = a.entries.filter((e) => owned.includes(e) && !ours(e));
       const out = { ...m };
-      for (const o of owned) if (!a.entries.includes(o) && ours(o)) delete out[o];
-      for (const e of a.entries) if ((!(e in out) && !hand.includes(e)) || ours(e)) out[e] = val(e);
-      edit.hand = hand;
+      for (const o of owned) if (drop(o)) delete out[o];
+      // An owned entry still holding what enplace wrote may switch between "off" (a repo hide) and "on" (a fallback shown).
+      for (const e of of("ours", "free")) out[e] = want(e);
       edit.prior = m;
-      edit.flipped = a.entries.filter((e) => ours(e) && m[e] !== val(e));
-      edit.owned = [...a.entries.filter((e) => !hand.includes(e) && (ours(e) || !(e in m))), ...hand];
-      edit.on = edit.owned.filter((e) => (hand.includes(e) ? ownedOn.includes(e) : val(e) === "on"));
+      edit.flipped = of("ours").filter((e) => m[e] !== want(e));
+      edit.on = edit.owned.filter((e) => (edit.hand.includes(e) ? ownedOn.includes(e) : want(e) === "on"));
       next = Object.keys(out).length ? out : undefined;
     }
     if (JSON.stringify(had) === JSON.stringify(next)) return undefined;
@@ -522,6 +545,25 @@ function editJson(a: JsonOverride, owned: string[], ownedOn: string[]): JsonEdit
     return setMember(cur, a.key, next);
   };
   return edit;
+}
+
+const conflicts = (a: JsonOverride, edit: JsonEdit): NeedsYou[] =>
+  edit.wrong.map(({ entry, had, want }) => ({
+    reason_code: "hand_override_conflict",
+    action: `${a.file} has ${entry} as ${JSON.stringify(had)}, but the policy wants ${JSON.stringify(want)}, and ${NAME} does not overwrite a value it did not write. Set it to ${JSON.stringify(want)} or delete it from ${a.file}, or change the policy to match.`,
+  }));
+
+const differs = (x: string[], y: string[]) => JSON.stringify([...x].sort()) !== JSON.stringify([...y].sort());
+
+// Status asks the file what a sync would do to it: whether that writes the file or changes what enplace records about it, and what it asks the user.
+export function inspectJson(a: JsonOverride, state: State, text: string | null): { pending: boolean; needsYou: NeedsYou[] } {
+  const edit = editJson(a, state);
+  try {
+    const next = edit.transform(text);
+    return { pending: next !== undefined || differs(edit.owned, edit.was) || differs(edit.kept, edit.wasKept), needsYou: conflicts(a, edit) };
+  } catch {
+    return { pending: true, needsYou: [] };
+  }
 }
 
 export async function applyOverrides(actions: OverrideAction[], state: State): Promise<OverrideResult> {
@@ -585,18 +627,22 @@ export async function applyOverrides(actions: OverrideAction[], state: State): P
       if (a.kind === "json") {
         if (blocked.some((w) => inside(w, a.file))) continue;
         try {
-          const owned = readOwned(state, a.file, a.key);
-          const edit = editJson(a, owned, readOwned(state, a.file, onKey(a.key)));
+          const edit = editJson(a, state);
           await editFile(a.file, edit.transform, a.overlay ? { overlay: overlayWriter(state, a.file, a.overlay) } : {});
           writeOwned(state, a.file, a.key, edit.owned, edit.on);
+          writeOwned(state, a.file, handKey(a.key), edit.kept, []);
           if (!ownsAny(state, a.file)) delete state.keys[`exclude:${a.file}`];
-          const before = owned.filter((e) => !edit.flipped.includes(e));
+          const before = edit.was.filter((e) => !edit.flipped.includes(e));
           report(a.file, a.agent, before, edit.owned, a.scope, (e) => (edit.owned.includes(e) ? a.on?.includes(e) ?? false : edit.prior[e] === "on"), a.item);
           if (edit.hand.length) {
             out.needsYou.push({
               reason_code: "hand_edited",
               action: `${a.file} no longer has ${edit.hand.join(", ")} as ${NAME} wrote it; ${NAME} left it. Restore the entry or change the policy, then sync again.`,
             });
+          }
+          out.needsYou.push(...conflicts(a, edit));
+          if (edit.left.length) {
+            out.needsYou.push({ reason_code: "hand_override_left", action: `${a.file} still has ${edit.left.join(", ")} by hand, but the policy no longer asks for it; remove it by hand from ${a.file}.` });
           }
         } catch (e) {
           fail(a.file, e, a.agent, a.scope);

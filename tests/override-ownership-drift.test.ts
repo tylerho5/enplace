@@ -56,8 +56,6 @@ interface Row {
   wanted: (f: Fixture) => string;
   // every file the second sync must leave untouched
   also?: (f: Fixture) => string[];
-  // set where this row fails because status reports drift that sync never clears
-  drift?: true;
   // set where the file holds the opposite of what the policy wants: sync and status both ask the user, and neither overwrites it
   wrong?: { entry: string; had: string; want: string };
   // a policy that stops wanting the entry the file holds: sync keeps the line and asks the user to remove it
@@ -81,13 +79,13 @@ const barInventory = `[[plugins]]\nagent = "claude"\nid = "bar@m1"\nname = "bar"
 // One row per override format enplace writes.
 const ROWS: Row[] = [
   {
-    name: "claude skillOverrides off in a checkout", drift: true,
+    name: "claude skillOverrides off in a checkout",
     policy: `[skills]\npr = { repos = { except = ["${BILLING}"] } }\n`,
     file: local, wanted: () => jsonText({ skillOverrides: { pr: "off" } }),
     dropped: { policy: `[skills]\npr = {}\n`, entry: "pr" },
   },
   {
-    name: "claude skillOverrides on in a checkout", drift: true,
+    name: "claude skillOverrides on in a checkout",
     policy: FALLBACK, setup: sharedFolder,
     file: local, wanted: () => jsonText({ skillOverrides: { pr: "on" } }), also: (f) => [join(f.home, ".claude/settings.json")],
   },
@@ -97,7 +95,7 @@ const ROWS: Row[] = [
     file: (f) => join(f.home, ".claude/settings.json"), wanted: () => jsonText({ skillOverrides: { pr: "off" } }), also: (f) => [local(f)],
   },
   {
-    name: "claude disabledMcpjsonServers list", drift: true,
+    name: "claude disabledMcpjsonServers list",
     policy: `[mcp.probe]\ncommand = "node"\nagents = ["pi"]\n`,
     // tracked, so sync leaves the server to the repo instead of capturing it
     setup: (f) => {
@@ -109,7 +107,7 @@ const ROWS: Row[] = [
     dropped: { policy: `[mcp.probe]\ncommand = "node"\nagents = ["claude", "pi"]\n`, entry: "probe" },
   },
   {
-    name: "pi skills list", drift: true,
+    name: "pi skills list",
     policy: `[skills]\npr = { agents = ["pi"] }\n`, setup: repoCopy,
     file: (f) => join(f.billing, ".pi/settings.json"), wanted: () => jsonText({ skills: ["!pr"] }), also: (f) => [codexConfig(f)],
     dropped: { policy: `[skills]\nto-spec = {}\n`, entry: "!pr" },
@@ -127,12 +125,12 @@ const ROWS: Row[] = [
     also: (f) => [join(f.billing, ".pi/settings.json")],
   },
   {
-    name: "claude skillOverrides holding on where the policy wants off", drift: true,
+    name: "claude skillOverrides holding on where the policy wants off",
     policy: `[skills]\npr = { repos = { except = ["${BILLING}"] } }\n`,
     file: local, wanted: () => jsonText({ skillOverrides: { pr: "on" } }), wrong: { entry: "pr", had: "on", want: "off" },
   },
   {
-    name: "claude skillOverrides holding off where the policy wants on", drift: true,
+    name: "claude skillOverrides holding off where the policy wants on",
     policy: FALLBACK, setup: sharedFolder,
     file: local, wanted: () => jsonText({ skillOverrides: { pr: "off" } }), also: (f) => [join(f.home, ".claude/settings.json")],
     wrong: { entry: "pr", had: "off", want: "on" },
@@ -144,10 +142,8 @@ const ROWS: Row[] = [
   },
 ];
 
-const TITLED = ROWS.map((r) => ({ ...r, title: r.drift ? `[drift bug] ${r.name}` : r.name }));
-
 describe("a file that already holds the overrides the policy wants", () => {
-  it.each(TITLED)("$title: sync then status shows no drift, and a second sync writes nothing", async (row) => {
+  it.each(ROWS)("$name: sync then status shows no drift, and a second sync writes nothing", async (row) => {
     fx = setupCli(row.policy, row.files);
     row.setup?.(fx);
     const file = row.file(fx);

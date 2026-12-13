@@ -58,7 +58,7 @@ export const overlayFiles = (state: State): string[] =>
 // Every per-entry record enplace keeps for one file; the overlay lasts while any of them does.
 const MCP_KINDS = ["json", "codex"];
 const entryKeys = (state: State, file: string) => ({
-  keys: Object.keys(state.keys).filter((k) => k.startsWith(`override:${file}:`) || k === `pluginwrote:${file}` || MCP_KINDS.some((m) => k === `mcphide:${m}:${file}` || k === `mcpoff:${m}:${file}`)),
+  keys: Object.keys(state.keys).filter((k) => (k.startsWith(`override:${file}:`) && !k.endsWith(":hand")) || k === `pluginwrote:${file}` || MCP_KINDS.some((m) => k === `mcphide:${m}:${file}` || k === `mcpoff:${m}:${file}`)),
   hashes: Object.keys(state.hashes).filter((k) => k.startsWith(`codex:${file}:`) || MCP_KINDS.some((m) => k.startsWith(`mcp:${m}:${file}#`) || k === `mcpstamp:${m}:${file}`)),
 });
 
