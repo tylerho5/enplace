@@ -254,7 +254,7 @@ type ReplayOp =
   | { kind: "mcp"; name: string; was: McpDef | null; def: McpDef | null }
   | { kind: "skill"; name: string; was: SkillSettings | null; def: SkillSettings | null }
   | { kind: "export"; repo: string; was: Record<string, string | null>; skills: Record<string, string> }
-  | { kind: "source"; alias: string; def: SourceFields | null }
+  | { kind: "source"; alias: string; was: SourceFields | null; def: SourceFields | null }
   | { kind: "source_fields"; alias: string; was: Partial<SourceFields>; set: Partial<SourceFields>; def: SourceFields }
   | { kind: "follow"; move: FollowMove };
 
@@ -286,7 +286,7 @@ function opsBetween(before: Policy, after: Policy, moves: FollowMove[]): ReplayO
     const now = fields(after.sources[alias]);
     if (canon(was) === canon(now)) continue;
     if (!was || !now) {
-      ops.push({ kind: "source", alias, def: now });
+      ops.push({ kind: "source", alias, was, def: now });
       if (!now) wholeSource.add(`source:${alias}`);
       continue;
     }
@@ -371,10 +371,18 @@ function applyOp(text: string, op: ReplayOp, start: Policy, library: string[], s
       }));
       return Object.keys(todo).length ? setExport(text, op.repo, { ...current, ...todo }) : text;
     }
-    case "source": return writeSource(text, op.alias, op.def);
+    case "source": {
+      const startDef = start.sources[op.alias];
+      const current = startDef ? (({ skills: _s, ...rest }) => rest)(startDef) : null;
+      // A followed source's pin moves on its own, so it stays out of the comparison.
+      const cmp = (d: SourceFields | null) => canon(d && current?.follow ? { ...d, pin: null } : d);
+      if (cmp(current) === cmp(op.def)) return text;
+      if (cmp(current) !== cmp(op.was)) throw new Error(`cannot replay source ${op.alias}: the remote changed its definition too`);
+      return writeSource(text, op.alias, op.def);
+    }
     case "source_fields": {
       const current = sourceAt(op.alias);
-      if (!current) return writeSource(text, op.alias, op.def);
+      if (!current) throw new Error(`cannot replay source ${op.alias}: the remote removed it`);
       const todo = Object.fromEntries(Object.entries(op.set).filter(([k, v]) => {
         const key = k as keyof SourceFields;
         if (canon(current[key]) === canon(v)) return false;
