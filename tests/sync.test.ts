@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Runner } from "../src/exec.js";
 import { exitCode, renderJson, renderText } from "../src/output.js";
-import { ensureIgnore, machineId } from "../src/repo.js";
+import { machineId } from "../src/repo.js";
 import type { Workspace } from "../src/commands/common.js";
 import { trends } from "../src/dashboard/health.js";
 import { log, readJournal } from "../src/journal.js";
@@ -11,6 +11,7 @@ import { treeHash, withStamp } from "../src/render/exports.js";
 import { status } from "../src/status.js";
 import { sync, type SyncDeps } from "../src/sync.js";
 import { denyPublickey, git, tempDir } from "./helpers/git.js";
+import { device as sharedDevice, remote as sharedRemote, type Dev } from "./helpers/two-clone.js";
 
 const ENV_KEYS = ["HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL"];
 let saved: Record<string, string | undefined>;
@@ -29,58 +30,9 @@ afterEach(() => {
 });
 
 const later = () => new Date(Date.now() + 11 * 60_000);
-const okRunner: Runner = async () => ({ status: 0, stdout: "", stderr: "" });
 
-function remote(policy = "# policy\n", files: Record<string, string> = {}, ignore = true): string {
-  const bare = join(root, "remote.git");
-  git(root, "init", "-q", "--bare", "-b", "main", bare);
-  const seed = join(root, "seed");
-  git(root, "clone", "-q", bare, seed);
-  git(seed, "checkout", "-q", "-B", "main");
-  writeFileSync(join(seed, "enplace.toml"), policy);
-  for (const [rel, body] of Object.entries(files)) {
-    mkdirSync(dirname(join(seed, rel)), { recursive: true });
-    writeFileSync(join(seed, rel), body);
-  }
-  if (ignore) ensureIgnore(seed);
-  git(seed, "add", "-A");
-  git(seed, "-c", "user.name=s", "-c", "user.email=s@example.com", "commit", "-q", "-m", "seed");
-  git(seed, "push", "-q", "-u", "origin", "main");
-  return bare;
-}
-
-interface Dev {
-  name: string;
-  home: string;
-  clone: string;
-  use: () => void;
-  deps: (extra?: Partial<SyncDeps>) => SyncDeps;
-}
-
-function device(name: string, bare: string, searchRoots: string[] = []): Dev {
-  const home = join(root, `home-${name}`);
-  const clone = join(home, "skills");
-  mkdirSync(home, { recursive: true });
-  git(root, "clone", "-q", bare, clone);
-  git(clone, "config", "user.name", name);
-  git(clone, "config", "user.email", `${name}@example.com`);
-  const cfg = join(home, ".config/enplace");
-  mkdirSync(cfg, { recursive: true });
-  const roots = searchRoots.map((r) => JSON.stringify(r)).join(", ");
-  writeFileSync(join(cfg, "device.toml"), `device = "${name}"\nrepo = ${JSON.stringify(clone)}\nsearch_roots = [${roots}]\n`);
-  const use = () => {
-    delete process.env.CLAUDE_CONFIG_DIR;
-    Object.assign(process.env, {
-      HOME: home, USERPROFILE: home, CODEX_HOME: join(home, ".codex"), PI_CODING_AGENT_DIR: join(home, ".pi/agent"),
-      GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(home, "gitconfig"),
-    });
-  };
-  const deps = (extra: Partial<SyncDeps> = {}): SyncDeps => ({
-    run: okRunner, clock: later, cwd: home, env: process.env, getSecret: async () => null, setSecret: async () => undefined,
-    managedSettingsFile: join(home, "managed-settings.json"), ...extra,
-  });
-  return { name, home, clone, use, deps };
-}
+const remote = (policy?: string, files?: Record<string, string>, ignore?: boolean) => sharedRemote(root, policy, files, ignore);
+const device = (name: string, bare: string, searchRoots: string[] = []): Dev => sharedDevice(root, name, bare, searchRoots);
 
 function skillFolder(dir: string, name: string) {
   mkdirSync(join(dir, name), { recursive: true });

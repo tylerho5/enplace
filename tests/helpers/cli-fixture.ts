@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import type { Runner } from "../../src/exec.js";
 import { NAME } from "../../src/name.js";
 import type { SyncDeps } from "../../src/sync.js";
-import { git, tempDir } from "./git.js";
+import { fromTemplate, git, tempDir } from "./git.js";
 
 // A disposable clone, remote and device with a policy the caller can replace.
 export const SKILLS = ["pr", "to-spec", "grill-with-docs"];
@@ -60,31 +60,7 @@ export interface Fixture {
 
 export function setupCli(policy = BASE_POLICY, files: Record<string, string> = {}): Fixture {
   const saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
-  const dir = tempDir();
-  const bare = join(dir, "remote.git");
-  git(dir, "init", "-q", "--bare", "-b", "main", bare);
-  const seed = join(dir, "seed");
-  git(dir, "init", "-q", "-b", "main", seed);
-  git(seed, "remote", "add", "origin", bare);
-  writeFileSync(join(seed, "enplace.toml"), policy);
-  for (const [rel, body] of Object.entries(files)) {
-    mkdirSync(dirname(join(seed, rel)), { recursive: true });
-    writeFileSync(join(seed, rel), body);
-  }
-  for (const s of SKILLS) writeSkill(seed, s);
-  git(seed, "add", "-A");
-  git(seed, "commit", "-q", "-m", "seed");
-  git(seed, "push", "-q", "-u", "origin", "main");
-
-  const home = join(dir, "home");
-  const clone = join(home, "skills");
-  git(dir, "clone", "-q", bare, clone);
-  git(clone, "config", "user.name", "t");
-  git(clone, "config", "user.email", "t@example.com");
-  const billing = join(home, "code", "billing-worker");
-  mkdirSync(billing, { recursive: true });
-  git(billing, "init", "-q", "-b", "main");
-  git(billing, "remote", "add", "origin", "git@github.com:acme/billing-worker.git");
+  const { bare, home, clone, billing } = cliRepos(policy, files);
   const cfg = join(home, ".config", NAME);
   mkdirSync(cfg, { recursive: true });
   writeFileSync(join(cfg, "device.toml"), `device = "macbook"\nrepo = ${JSON.stringify(clone)}\nsearch_roots = [${JSON.stringify(join(home, "code"))}]\n`);
@@ -110,6 +86,40 @@ export function setupCli(policy = BASE_POLICY, files: Record<string, string> = {
       }
     },
   };
+}
+
+// A bare remote, a pushed seed, the library clone under home/skills and a billing-worker checkout.
+export function cliRepos(policy: string, files: Record<string, string> = {}) {
+  const dir = tempDir();
+  const bare = join(dir, "remote.git");
+  const home = join(dir, "home");
+  const clone = join(home, "skills");
+  fromTemplate(JSON.stringify(["cli", policy, files]), dir, (d) => buildCli(d, policy, files));
+  for (const repo of [join(dir, "seed"), clone]) git(repo, "remote", "set-url", "origin", bare);
+  return { dir, bare, home, clone, billing: join(home, "code", "billing-worker") };
+}
+
+function buildCli(dir: string, policy: string, files: Record<string, string>): void {
+  const bare = join(dir, "remote.git");
+  git(dir, "init", "-q", "--bare", "-b", "main", bare);
+  const seed = join(dir, "seed");
+  git(dir, "init", "-q", "-b", "main", seed);
+  git(seed, "remote", "add", "origin", bare);
+  writeFileSync(join(seed, "enplace.toml"), policy);
+  for (const [rel, body] of Object.entries(files)) {
+    mkdirSync(dirname(join(seed, rel)), { recursive: true });
+    writeFileSync(join(seed, rel), body);
+  }
+  for (const s of SKILLS) writeSkill(seed, s);
+  git(seed, "add", "-A");
+  git(seed, "commit", "-q", "-m", "seed");
+  git(seed, "push", "-q", "-u", "origin", "main");
+  const clone = join(dir, "home", "skills");
+  git(dir, "clone", "-q", "-c", "user.name=t", "-c", "user.email=t@example.com", bare, clone);
+  const billing = join(dir, "home", "code", "billing-worker");
+  mkdirSync(billing, { recursive: true });
+  git(billing, "init", "-q", "-b", "main");
+  git(billing, "remote", "add", "origin", "git@github.com:acme/billing-worker.git");
 }
 
 export function writeRemote(fx: Fixture, rel: string, body: string) {

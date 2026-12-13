@@ -16,7 +16,7 @@ import type { FolderStoreSpec } from "../../src/memory/spec.js";
 import { loadMemoryState, type MemoryState } from "../../src/memory/state.js";
 import { resetProjectCache } from "../../src/memory/strategies.js";
 import { memorySync, type MemorySyncDeps } from "../../src/memory/sync.js";
-import { git, tempDir } from "../helpers/git.js";
+import { fromTemplate, git, tempDir } from "../helpers/git.js";
 
 const mirrorFault = vi.hoisted(() => ({ on: false }));
 vi.mock("../../src/memory/merge.js", async (importOriginal) => {
@@ -74,20 +74,20 @@ describe("mergeFetched: a modify/delete conflict keeps the edit", () => {
   };
 
   beforeEach(() => {
-    const bare = join(root, "bare.git");
-    g(root, "init", "-q", "--bare", "-b", "main", bare);
-    const seed = join(root, "seed");
-    g(root, "init", "-q", "-b", "main", seed);
-    g(seed, "remote", "add", "origin", bare);
-    g(seed, "config", "user.name", "seed");
-    g(seed, "config", "user.email", "s@e.com");
-    put(join(seed, dir, "fact.md"), "base\n");
-    commit(seed, "seed", true);
-    for (const [name, path] of [["a", (a = join(root, "a"))], ["b", (b = join(root, "b"))]] as const) {
-      g(root, "clone", "-q", bare, path);
-      g(path, "config", "user.name", name);
-      g(path, "config", "user.email", `${name}@e.com`);
-    }
+    fromTemplate(JSON.stringify(["memory-invariants", dir]), root, (d) => {
+      const bare = join(d, "bare.git");
+      g(d, "init", "-q", "--bare", "-b", "main", bare);
+      const seed = join(d, "seed");
+      g(d, "init", "-q", "-b", "main", seed);
+      g(seed, "remote", "add", "origin", bare);
+      g(seed, "config", "user.name", "seed");
+      g(seed, "config", "user.email", "s@e.com");
+      put(join(seed, dir, "fact.md"), "base\n");
+      commit(seed, "seed", true);
+      for (const name of ["a", "b"]) g(d, "clone", "-q", "-c", `user.name=${name}`, "-c", `user.email=${name}@e.com`, bare, join(d, name));
+    });
+    [a, b] = [join(root, "a"), join(root, "b")];
+    for (const repo of [join(root, "seed"), a, b]) g(repo, "remote", "set-url", "origin", join(root, "bare.git"));
   });
 
   it.each([

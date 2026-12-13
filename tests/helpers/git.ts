@@ -1,10 +1,22 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 export function tempDir(): string {
   return realpathSync.native(mkdtempSync(join(tmpdir(), "enplace-git-")));
+}
+
+// Each fixture shape is built once per worker and copied after that, so a test skips the git commands that built it.
+const templates = new Map<string, string>();
+export function fromTemplate(key: string, dest: string, build: (dir: string) => void): void {
+  let src = templates.get(key);
+  if (!src) {
+    src = tempDir();
+    build(src);
+    templates.set(key, src);
+  }
+  cpSync(src, dest, { recursive: true });
 }
 
 export function git(cwd: string, ...args: string[]): string {
