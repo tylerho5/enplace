@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
 export class GitError extends Error {
   constructor(message: string, readonly cause_?: unknown) {
@@ -82,6 +82,114 @@ export function memoGit<T>(key: string, compute: () => Promise<T>): Promise<T> {
   return hit;
 }
 
+// A stat is enough to tell whether a file changed: git writes a new file and renames it over, so the inode moves too.
+function stamp(path: string): string {
+  try {
+    const s = statSync(path, { bigint: true });
+    return `${s.ino}:${s.mtimeNs}:${s.size}`;
+  } catch {
+    return "-";
+  }
+}
+
+// Folders git adds an entry to or drops one from, where the entries themselves carry no content.
+function listing(dir: string): string {
+  try {
+    return `${readdirSync(dir).sort().join(",")}@${stamp(dir)}`;
+  } catch {
+    return "-";
+  }
+}
+
+const MAX_REFS = 500;
+
+// A ref keeps its name while its content moves, so a walk of the remote refs stamps each file; over the cap, no key.
+function refTree(dir: string, depth = 0): string | null {
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return "-";
+  }
+  const out: string[] = [];
+  for (const e of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
+    const path = join(dir, e.name);
+    if (e.isDirectory()) {
+      const nested = depth < 4 ? refTree(path, depth + 1) : null;
+      if (nested === null) return null;
+      out.push(nested);
+    } else if (e.isFile()) out.push(`${e.name}:${stamp(path)}`);
+    if (out.length > MAX_REFS) return null;
+  }
+  return out.join(",");
+}
+
+// The git dir a repo path names: a .git directory, or the gitdir a .git file points at, which a linked worktree has.
+function gitDirs(repo: string): { work: string; common: string } | null {
+  const dot = join(repo, ".git");
+  let st;
+  try {
+    st = statSync(dot);
+  } catch {
+    return null;
+  }
+  if (st.isDirectory()) return { work: dot, common: dot };
+  if (!st.isFile()) return null;
+  let text: string;
+  try {
+    text = readFileSync(dot, "utf8");
+  } catch {
+    return null;
+  }
+  const m = /^gitdir:\s*(.+)$/m.exec(text);
+  if (!m) return null;
+  const work = resolve(repo, m[1]!.trim());
+  const parent = dirname(work);
+  return { work, common: basename(parent) === "worktrees" ? dirname(parent) : work };
+}
+
+// What a read of refs and config depends on: HEAD and the ref it names, packed-refs, config, the worktree list, and
+// the remote refs a fetch moves. Null where there is no git dir to watch, so callers ask git every time.
+export function gitStateKey(repo: string, extra: string[] = []): string | null {
+  const dirs = gitDirs(repo);
+  if (!dirs) return null;
+  let head = "";
+  try {
+    head = readFileSync(join(dirs.work, "HEAD"), "utf8");
+  } catch {
+    head = "";
+  }
+  const ref = /^ref:\s*(\S+)/.exec(head)?.[1];
+  const remotes = refTree(join(dirs.common, "refs", "remotes"));
+  if (remotes === null) return null;
+  return [
+    stamp(join(dirs.work, "HEAD")),
+    ref ? stamp(join(dirs.common, ref)) : "-",
+    stamp(join(dirs.common, "packed-refs")),
+    stamp(join(dirs.common, "config")),
+    listing(join(dirs.common, "worktrees")),
+    remotes,
+    ...extra,
+  ].join("|");
+}
+
+// Answers keyed on gitStateKey rather than on a run scope, so a repeat read outside a sync costs a stat, and a write by
+// any process, through runGit or a plain git, changes the key. Only reads that ignore the worktree's files may use it.
+const stated = new Map<string, { state: string; value: Promise<unknown> }>();
+
+export function memoGitState<T>(repo: string, label: string, compute: () => Promise<T>, extra: string[] = []): Promise<T> {
+  const state = gitStateKey(repo, extra);
+  if (state === null) return compute();
+  const key = `${label}\0${repo}`;
+  const hit = stated.get(key);
+  if (hit?.state === state) return hit.value as Promise<T>;
+  if (stated.size > 4000) stated.clear();
+  const value = compute();
+  stated.set(key, { state, value });
+  value.catch(() => stated.get(key)?.value === value && stated.delete(key));
+  return value;
+}
+
 // Commands that change what a memo read: remotes, worktrees, config, and clones of new repos.
 function invalidates(args: string[]): boolean {
   const i = args.findIndex((a, n) => !a.startsWith("-") && args[n - 1] !== "-c" && args[n - 1] !== "-C");
@@ -93,9 +201,18 @@ function invalidates(args: string[]): boolean {
   return false;
 }
 
-async function userSshCommand(cwd: string, bin: string): Promise<boolean> {
-  const cfg = await run(cwd, ["config", "--get", "core.sshCommand"], bin, 5_000, gitEnv(process.env, false)).catch(() => null);
-  return cfg?.status === 0 && !!cfg.stdout;
+// core.sshCommand reads the global config and the GIT_CONFIG_* env too, so the key carries what they point at.
+const sshKeyExtra = () => [
+  process.env.HOME ?? "-",
+  stamp(process.env.GIT_CONFIG_GLOBAL ?? ""),
+  process.env.GIT_CONFIG_COUNT ?? "-",
+];
+
+function userSshCommand(cwd: string, bin: string): Promise<boolean> {
+  return memoGitState(cwd, `ssh\0${bin}`, async () => {
+    const cfg = await run(cwd, ["config", "--get", "core.sshCommand"], bin, 5_000, gitEnv(process.env, false)).catch(() => null);
+    return cfg?.status === 0 && !!cfg.stdout;
+  }, sshKeyExtra());
 }
 
 export async function runGit(cwd: string, args: string[], opts: GitOptions = {}): Promise<GitResult> {

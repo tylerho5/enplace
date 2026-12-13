@@ -1,3 +1,4 @@
+import { memoGitState } from "./git.js";
 import { failure, isNotRepo, runGit, type GitOptions } from "./git.js";
 
 export function normalizeRemote(value: string): string {
@@ -28,22 +29,29 @@ export function normalizeRemote(value: string): string {
   return `${host.toLowerCase()}/${repoPath}`;
 }
 
-export async function repoIdentity(dir: string, opts?: GitOptions): Promise<string | null> {
+export function repoIdentity(dir: string, opts?: GitOptions): Promise<string | null> {
   const args = ["config", "--get", "remote.origin.url"];
-  const r = await runGit(dir, args, opts);
-  if (r.status === 0) return r.stdout ? normalizeRemote(r.stdout) : null;
-  if (r.status === 1 || isNotRepo(r)) return null;
-  throw failure(args, r);
+  const read = async () => {
+    const r = await runGit(dir, args, opts);
+    if (r.status === 0) return r.stdout ? normalizeRemote(r.stdout) : null;
+    if (r.status === 1 || isNotRepo(r)) return null;
+    throw failure(args, r);
+  };
+  // An env or bin the caller chose can make git read another config, so that read goes to git every time.
+  return opts?.env || opts?.bin ? read() : memoGitState(dir, "identity", read);
 }
 
-export async function remoteIdentity(dir: string, opts?: GitOptions): Promise<string | null> {
-  const origin = await repoIdentity(dir, opts);
-  if (origin) return origin;
-  const list = await runGit(dir, ["remote"], opts);
-  const first = list.status === 0 ? list.stdout.split(/\r?\n/).find(Boolean) : undefined;
-  if (!first) return null;
-  const url = await runGit(dir, ["config", "--get", `remote.${first}.url`], opts);
-  return url.status === 0 && url.stdout ? normalizeRemote(url.stdout) : null;
+export function remoteIdentity(dir: string, opts?: GitOptions): Promise<string | null> {
+  const read = async () => {
+    const origin = await repoIdentity(dir, opts);
+    if (origin) return origin;
+    const list = await runGit(dir, ["remote"], opts);
+    const first = list.status === 0 ? list.stdout.split(/\r?\n/).find(Boolean) : undefined;
+    if (!first) return null;
+    const url = await runGit(dir, ["config", "--get", `remote.${first}.url`], opts);
+    return url.status === 0 && url.stdout ? normalizeRemote(url.stdout) : null;
+  };
+  return opts?.env || opts?.bin ? read() : memoGitState(dir, "remote-identity", read);
 }
 
 export function repoMatches(pattern: string, identity: string | null): boolean {

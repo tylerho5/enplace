@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, s
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { configDir } from "./device.js";
-import { failure, GitError, runGit, type GitOptions, type GitResult } from "./git.js";
+import { failure, GitError, memoGitState, runGit, type GitOptions, type GitResult } from "./git.js";
 import { mergeExclude } from "./gitexclude.js";
 import { NAME, POLICY_FILE } from "./name.js";
 import { defineItem, setExport, setGroup, setReach, setRepoCopy, writeSource } from "./policy/edit.js";
@@ -36,12 +36,14 @@ async function must(repo: string, args: string[], opts?: GitOptions): Promise<Gi
   return r;
 }
 
-export async function upstreamRef(repo: string): Promise<string | null> {
-  const up = await runGit(repo, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
-  if (up.status === 0) return up.stdout;
-  const branch = (await must(repo, ["rev-parse", "--abbrev-ref", "HEAD"])).stdout;
-  const guess = `origin/${branch}`;
-  return (await runGit(repo, ["rev-parse", "--verify", "-q", guess])).status === 0 ? guess : null;
+export function upstreamRef(repo: string): Promise<string | null> {
+  return memoGitState(repo, "upstream", async () => {
+    const up = await runGit(repo, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
+    if (up.status === 0) return up.stdout;
+    const branch = (await must(repo, ["rev-parse", "--abbrev-ref", "HEAD"])).stdout;
+    const guess = `origin/${branch}`;
+    return (await runGit(repo, ["rev-parse", "--verify", "-q", guess])).status === 0 ? guess : null;
+  });
 }
 
 async function counts(repo: string, ref: string): Promise<{ ahead: number; behind: number }> {
@@ -60,17 +62,20 @@ export interface BranchState {
 }
 
 // HEAD, its upstream and the ahead/behind counts from one status read; upstreamRef's origin/<branch> guess covers a branch with none.
-export async function branchState(repo: string): Promise<BranchState> {
-  const lines = (await must(repo, ["--no-optional-locks", "status", "--porcelain=v2", "--branch", "-uno"])).stdout.split(/\r?\n/);
-  const field = (name: string) => lines.find((l) => l.startsWith(`# branch.${name} `))?.slice(`# branch.${name} `.length);
-  const oid = field("oid");
-  const head = oid && oid !== "(initial)" ? oid : "";
-  const configured = field("upstream");
-  const ab = field("ab")?.match(/^\+(\d+) -(\d+)$/);
-  if (configured && ab) return { head, upstream: configured, ahead: Number(ab[1]), behind: Number(ab[2]), hasUpstream: true };
-  const upstream = await upstreamRef(repo);
-  const { ahead, behind } = upstream ? await counts(repo, upstream) : { ahead: 0, behind: 0 };
-  return { head, upstream, ahead, behind, hasUpstream: false };
+// Only the branch fields are kept, so the answer depends on refs and config, never on the worktree's files.
+export function branchState(repo: string): Promise<BranchState> {
+  return memoGitState(repo, "branch-state", async () => {
+    const lines = (await must(repo, ["--no-optional-locks", "status", "--porcelain=v2", "--branch", "-uno"])).stdout.split(/\r?\n/);
+    const field = (name: string) => lines.find((l) => l.startsWith(`# branch.${name} `))?.slice(`# branch.${name} `.length);
+    const oid = field("oid");
+    const head = oid && oid !== "(initial)" ? oid : "";
+    const configured = field("upstream");
+    const ab = field("ab")?.match(/^\+(\d+) -(\d+)$/);
+    if (configured && ab) return { head, upstream: configured, ahead: Number(ab[1]), behind: Number(ab[2]), hasUpstream: true };
+    const upstream = await upstreamRef(repo);
+    const { ahead, behind } = upstream ? await counts(repo, upstream) : { ahead: 0, behind: 0 };
+    return { head, upstream, ahead, behind, hasUpstream: false };
+  });
 }
 
 // True when the remote branch is at a commit the clone has not fetched; null when the remote cannot be read.
@@ -539,8 +544,8 @@ export function fetchFailureAction(reason: string | undefined, repo: string, ret
   return { reason_code: "fetch_failed", action: `Could not fetch origin for ${repo} (${why}); check the origin URL and access, then ${retry}.` };
 }
 
-async function head(repo: string): Promise<string> {
-  return (await must(repo, ["rev-parse", "HEAD"])).stdout;
+function head(repo: string): Promise<string> {
+  return memoGitState(repo, "head", async () => (await must(repo, ["rev-parse", "HEAD"])).stdout);
 }
 
 async function push(repo: string, hasUpstream: boolean): Promise<GitResult> {
