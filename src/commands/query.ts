@@ -1,10 +1,13 @@
+import { existsSync } from "node:fs";
 import { checkoutAt, type Checkout } from "../device.js";
+import { normalizeRemote } from "../identity.js";
 import { externalFiles, externalUnion } from "../inventory.js";
 import { formatLogLine, log, logResult, type LogLine } from "../journal.js";
 import { NAME, POLICY_FILE } from "../name.js";
 import { agentLabel, type Effect, type Result } from "../output.js";
 import { explain, matrix, repoChoice, sourceMode, sourcesOf, type Explanation, type RepoChoice } from "../policy/resolve.js";
 import { parseItemId, USER_SCOPE } from "../policy/types.js";
+import { redactUrl } from "../redact.js";
 import { checkExport, exportPatch, resolveExport } from "../render/exports.js";
 import { shipsFor } from "../ships.js";
 import { planSync, status } from "../status.js";
@@ -23,6 +26,15 @@ function externalNote(ws: Workspace, item: string): string {
   return `. ${listText(files)} ${files.length === 1 ? "records" : "record"} ${hit[0]}, owned by ${hit[1].owner ?? "its source"}`;
 }
 
+function sourceOrigin(ws: Workspace, alias: string): string {
+  const repo = ws.policy.sources[alias]!.repo;
+  const id = normalizeRemote(repo).toLowerCase();
+  const seen = seenRepos().find(([seenId, path]) => seenId.toLowerCase() === id && existsSync(path))?.[1];
+  const checkout = ws.checkouts.find((c) => c.identity?.toLowerCase() === id)?.path ?? seen;
+  const url = redactUrl(repo);
+  return checkout ? `${url}, local checkout ${checkout}` : url;
+}
+
 function reason(ws: Workspace, item: string, agent: string, scope: Scope, e: Explanation): string {
   if (e.retired) return `${POLICY_FILE} [skills] retires ${item}. A retired skill is off everywhere`;
   const where = `${agentLabel(agent)} in ${scopeLabel(ws, scope.id)}`;
@@ -35,9 +47,10 @@ function reason(ws: Workspace, item: string, agent: string, scope: Scope, e: Exp
   if (item.startsWith("skill:")) {
     for (const alias of sourcesOf(ws.policy, item.slice("skill:".length))) {
       const src = ws.policy.sources[alias]!;
+      const origin = sourceOrigin(ws, alias);
       text += sourceMode(ws.policy, alias, agent) === "native"
-        ? `. ${agentLabel(agent)} loads it through the native install of source:${alias}`
-        : `. It comes from source:${alias} at ${src.pin.slice(0, 7)}${src.follow ? `, which follows ${src.ref}` : ""}`;
+        ? `. ${agentLabel(agent)} loads it through the native install of source:${alias} (${origin})`
+        : `. It comes from source:${alias} (${origin}) at ${src.pin.slice(0, 7)}${src.follow ? `, which follows ${src.ref}` : ""}`;
     }
   }
   return text + externalNote(ws, item);

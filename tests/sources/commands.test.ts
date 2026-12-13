@@ -279,6 +279,18 @@ describe("a source with a narrow reach and its skills", { timeout: 120_000 }, ()
     expect((await json("source", "off", "matt")).out.next.join(" ")).not.toContain(deny);
   });
 
+  it("explain prints the source repo URL and any matching local checkout", async () => {
+    const up = await added();
+    const withoutClone = (await sh("explain", "skill:grilling", "--agent", "claude")).stdout;
+    expect(withoutClone).toContain(`source:matt (${up.url}) at ${up.head().slice(0, 7)}`);
+    expect(withoutClone).not.toContain("local checkout");
+
+    const localClone = join(fx.home, "code", "matt");
+    git(fx.home, "clone", "-q", up.url, localClone);
+    const withClone = (await sh("explain", "skill:grilling", "--agent", "claude")).stdout;
+    expect(withClone).toContain(`source:matt (${up.url}, local checkout ${realpathSync(localClone)}) at ${up.head().slice(0, 7)}`);
+  });
+
   it("refuses a deny narrower than everywhere", async () => {
     await withSource("");
     const r = await json("deny", "skill:grilling", "--agent", "claude", "--yes");

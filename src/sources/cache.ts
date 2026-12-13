@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, readdirSync, statSync, unlinkSync } from "node:fs";
-import { homedir } from "node:os";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, statSync, unlinkSync } from "node:fs";
+import { homedir, userInfo } from "node:os";
 import { basename, join } from "node:path";
+import { runCommand } from "../exec.js";
 import { GitError, runGit, type GitResult } from "../git.js";
 import { NAME } from "../name.js";
 import { classifyRemote, remoteReasonLine } from "../repo.js";
@@ -93,15 +94,76 @@ function outcome(reason: string): FetchOutcome {
   return { state: kind === "offline" ? "offline" : "failed", detail };
 }
 
+const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// Pin trees are immutable snapshots; OS write locks stop agents and shell tools from editing them in place.
+async function lockPinTree(tree: string, existing = false): Promise<void> {
+  try {
+    if (process.platform === "win32") {
+      const user = userInfo().username;
+      if (existing) {
+        const check = await runCommand("icacls", [tree]);
+        const locked = new RegExp(`${escapeRegExp(user)}:\\(OI\\)\\(CI\\)\\(RX\\)`, "i").test(check.stdout)
+          && !new RegExp(`${escapeRegExp(user)}:\\([^\\n]*\\b[FMW]\\b`, "i").test(check.stdout);
+        if (check.status === 0 && locked) return;
+      }
+      const r = await runCommand("icacls", [tree, "/inheritance:r", "/grant:r", `${user}:(OI)(CI)(RX)`, "/grant:r", "SYSTEM:(OI)(CI)(F)", "/Q"]);
+      if (r.status !== 0) return;
+      return;
+    }
+    if (existing && (lstatSync(tree).mode & 0o222) === 0) return;
+    const walk = (dir: string) => {
+      for (const e of readdirSync(dir, { withFileTypes: true })) {
+        const p = join(dir, e.name);
+        const st = lstatSync(p);
+        if (st.isSymbolicLink()) continue;
+        if (st.isDirectory()) walk(p);
+        else chmodSync(p, st.mode & ~0o222);
+      }
+      chmodSync(dir, lstatSync(dir).mode & ~0o222);
+    };
+    walk(tree);
+  } catch {
+    // Non-fatal on filesystems or environments that reject ACL or mode changes.
+  }
+}
+
+async function unlockPinTree(tree: string): Promise<void> {
+  try {
+    if (process.platform === "win32") {
+      await runCommand("icacls", [tree, "/reset", "/Q"]);
+      return;
+    }
+    const walk = (dir: string) => {
+      chmodSync(dir, lstatSync(dir).mode | 0o700);
+      for (const e of readdirSync(dir, { withFileTypes: true })) {
+        const p = join(dir, e.name);
+        const st = lstatSync(p);
+        if (st.isSymbolicLink()) continue;
+        if (st.isDirectory()) walk(p);
+        else chmodSync(p, st.mode | 0o200);
+      }
+    };
+    walk(tree);
+  } catch {
+    // Best effort before git worktree remove.
+  }
+}
+
 export async function ensurePinTree(alias: string, pin: string): Promise<string | null> {
   const tree = pinTree(alias, pin);
-  if (existsSync(tree)) return tree;
+  if (existsSync(tree)) {
+    await lockPinTree(tree, true);
+    return tree;
+  }
   if (!SHA.test(pin) || !existsSync(bareDir(alias))) return null;
   const has = await git(alias, ["cat-file", "-e", `${pin}^{commit}`]);
   if (has?.status !== 0) return null;
   mkdirSync(join(sourceRoot(alias), "pins"), { recursive: true });
   const added = await git(alias, ["worktree", "add", "--detach", "--quiet", tree, pin], FETCH_TIMEOUT_MS);
-  return added?.status === 0 && existsSync(tree) ? tree : null;
+  if (added?.status !== 0 || !existsSync(tree)) return null;
+  await lockPinTree(tree);
+  return tree;
 }
 
 export async function refHead(alias: string, ref: string): Promise<string | null> {
@@ -205,6 +267,7 @@ export async function pruneTrees(alias: string, keep: (tree: string) => boolean)
   for (const name of subdirs(pins)) {
     const tree = join(pins, name);
     if (keep(tree)) continue;
+    await unlockPinTree(tree);
     await git(alias, ["worktree", "remove", "--force", tree]);
     if (!existsSync(tree)) removed.push(tree);
   }
