@@ -488,6 +488,7 @@ repos = ["github.com/o/app"]
       write(mcpFile(), mine);
       const res = await applyMcp(plan.actions, state);
       expect(codes(res.needsYou)).toEqual(["overlay_hand_edited"]);
+      expect(res.outcomes).toContainEqual(expect.objectContaining({ reason_code: "overlay_hand_edited", agent: "pi", scope: "repo:github.com/o/app" }));
       expect(read(mcpFile())).toBe(mine);
       expect(git(repo, "ls-files", "-v", "--", ".pi/mcp-adapter.json").startsWith("S ")).toBe(false);
     });

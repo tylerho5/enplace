@@ -858,7 +858,7 @@ export async function applyMcp(actions: McpAction[], state: State, opts: McpAppl
           out.changed.push(...r.changed);
           out.needsYou.push(...r.needsYou);
         } catch (e) {
-          fail(a.file, e);
+          fail(a.file, e, "claude", "user");
         }
         continue;
       }
@@ -977,7 +977,7 @@ export async function applyMcp(actions: McpAction[], state: State, opts: McpAppl
           out.outcomes.push({ item: `mcp:${n}`, agent: agentOf(a), scope: a.scope, layer: "config", before: "disabled", after: "enabled", state: "applied", file: a.file });
         }
       } catch (e) {
-        fail(a.file, e);
+        fail(a.file, e, agentOf(a), a.scope);
       }
     }
   } finally {
