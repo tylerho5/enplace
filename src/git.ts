@@ -55,7 +55,7 @@ function run(cwd: string, args: string[], bin: string, timeout: number, env: Nod
 // Windows searches every PATH folder for a bare "git" on each spawn, blocking the event loop; look it up once.
 let found: { path: string | undefined; bin: string } | undefined;
 export function gitBin(platform: NodeJS.Platform = process.platform, path = process.env.PATH): string {
-  if (platform === "darwin") return toolchainGit();
+  if (platform === "darwin") return toolchainGit(path);
   if (platform !== "win32") return "git";
   if (found && found.path === path) return found.bin;
   const dirs = (path ?? "").split(";").filter((d) => isAbsolute(d));
@@ -66,12 +66,12 @@ export function gitBin(platform: NodeJS.Platform = process.platform, path = proc
 
 // macOS ships /usr/bin/git as a shim that resolves the developer toolchain on every call, which costs more
 // than the git command itself. Resolve the real binary once: a git earlier on PATH wins, else ask xcrun.
-let toolchain: { bin: string } | undefined;
-function toolchainGit(): string {
-  if (toolchain) return toolchain.bin;
+let toolchain: { path: string | undefined; bin: string } | undefined;
+function toolchainGit(path: string | undefined): string {
+  if (toolchain && toolchain.path === path) return toolchain.bin;
   let bin = "git";
   try {
-    const first = (process.env.PATH ?? "")
+    const first = (path ?? "")
       .split(":")
       .filter((d) => isAbsolute(d))
       .map((d) => join(d, "git"))
@@ -81,7 +81,7 @@ function toolchainGit(): string {
   } catch {
     bin = "git";
   }
-  toolchain = { bin };
+  toolchain = { path, bin };
   return bin;
 }
 

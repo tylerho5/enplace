@@ -20,7 +20,16 @@ describe("git binary", () => {
     expect(gitBin("win32", `relative;${empty};${first};${second}`)).toBe(join(first!, "git.exe"));
     expect(gitBin("win32", `${empty};${second}`)).toBe(join(second!, "git.exe"));
     expect(gitBin("win32", empty)).toBe("git");
-    expect(gitBin("darwin", `${first}`)).toBe("git");
+  });
+
+  it("on macOS, skips /usr/bin/git for a git earlier on PATH and looks again when PATH changes", () => {
+    const [first, second] = ["first", "second"].map((d) => join(tempDir(), d));
+    for (const d of [first!, second!]) {
+      mkdirSync(d, { recursive: true });
+      writeFileSync(join(d, "git"), "");
+    }
+    expect(gitBin("darwin", first!)).toBe(join(first!, "git"));
+    expect(gitBin("darwin", second!)).toBe(join(second!, "git"));
   });
 });
 
