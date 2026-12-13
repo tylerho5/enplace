@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -621,6 +622,16 @@ describe("editFile with an overlay", () => {
     expect(read(piFile())).toBe(BASE);
     expect(readOverlay(state, piFile())).toBeNull();
     expect(readdirSync(join(repo, ".pi"))).toEqual(["settings.json"]);
+  });
+
+  it("does not refuse a file enplace wrote whose bytes are not valid UTF-8", async () => {
+    const state = loadState();
+    const raw = Buffer.from([0x7b, 0x22, 0x61, 0x22, 0x3a, 0x22, 0xff, 0x22, 0x7d, 0x0a]);
+    writeFileSync(piFile(), raw);
+    state.keys[`overlay:${piFile()}`] = JSON.stringify({ worktree: repo, rel: ".pi/settings.json", base: "x", wrote: createHash("sha256").update(raw).digest("hex") });
+    const write = overlayWriter(state, piFile(), { worktree: repo, rel: ".pi/settings.json", base: "x" });
+    await expect(editFile(piFile(), () => "{}\n", { overlay: write })).resolves.toBe(true);
+    expect(read(piFile())).toBe("{}\n");
   });
 
   it("refuses a hand edit made after the gate checked the file", async () => {
