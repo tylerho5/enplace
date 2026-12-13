@@ -119,7 +119,8 @@ describe("replay of a conflicting local definition edit", () => {
     expect(r.policy.sources.lib).toBeUndefined();
   });
 
-  const LIB = { "zeta/SKILL.md": "---\nname: zeta\ndescription: z\n---\n" };
+  const skillMd = (n: string) => `---\nname: ${n}\ndescription: ${n}\n---\n`;
+  const LIB = { "zeta/SKILL.md": skillMd("zeta"), "eta/SKILL.md": skillMd("eta") };
   const SKILL_POLICY = `${POLICY}\n[skills]\nzeta = { invocation = "auto" }\n`;
   const EXPORT_POLICY = `${POLICY}\n[exports]\nacme = { alpha = "mirror", beta = "mirror" }\n`;
 
@@ -184,27 +185,26 @@ describe("replay of a conflicting local definition edit", () => {
     expect(r.policy.skills.zeta).toEqual({ invocation: "manual" });
   });
 
-  // A retired entry reads as reaching everywhere, so deleting it leaves the reach unchanged and no reach op removes it.
   slow("replays a local removal of skill settings", async () => {
-    const retired = `${POLICY}\n[skills]\nzeta = { lifecycle = "retired", since = "1.0" }\n`;
     const r = await race(
-      (t) => t.replace(/\[skills\]\nzeta = .*\n/, ""),
-      (t) => `${t}\n[mcp.dtx]\ncommand = "dtx"\n`,
-      retired,
+      (t) => t.replace(/\[skills\]\r?\nzeta = .*\r?\n/, ""),
+      (t) => defineItem(t, "skill:eta", { invocation: "auto" }),
+      SKILL_POLICY,
+      LIB,
     );
+    expect(r.text).not.toContain("zeta");
     expect(r.state).not.toBe("diverged");
-    expect(r.policy.mcp.dtx).toBeDefined();
-    expect(r.policy.skills.zeta).toBeUndefined();
+    expect(r.policy.skills.eta).toEqual({ invocation: "auto" });
   });
 
   slow("refuses a local removal of skill settings when the remote changed them", async () => {
-    const retired = `${POLICY}\n[skills]\nzeta = { lifecycle = "retired", since = "1.0" }\n`;
     const r = await race(
-      (t) => t.replace(/\[skills\]\nzeta = .*\n/, ""),
-      (t) => defineItem(t, "skill:zeta", { lifecycle: "retired", since: "2.0" }),
-      retired,
+      (t) => t.replace(/\[skills\]\r?\nzeta = .*\r?\n/, ""),
+      (t) => defineItem(t, "skill:zeta", { invocation: "explicit" }),
+      SKILL_POLICY,
+      LIB,
     );
     expect(r.state).toBe("diverged");
-    expect(r.policy.skills.zeta).toBeUndefined();
+    expect(r.text).not.toContain("zeta");
   });
 });
