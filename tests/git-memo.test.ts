@@ -1,9 +1,11 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { checkoutAt } from "../src/device.js";
 import { runGit, withGitMemo } from "../src/git.js";
-import { initRepo, tempDir } from "./helpers/git.js";
+import { repoIdentity } from "../src/identity.js";
+import { branchState, dirtyPaths, upstreamRef } from "../src/repo.js";
+import { git, initRepo, tempDir } from "./helpers/git.js";
 
 afterEach(() => {
   delete process.env.GIT_TRACE2_EVENT;
@@ -46,5 +48,40 @@ describe("git memo", () => {
       await checkoutAt(repo);
     });
     expect(started.filter((c) => c === "worktree")).toHaveLength(2);
+  });
+
+  // The cache outside a run keys on the git files, so a write through the git binary, not runGit, still lands.
+  it("sees a write a plain git process makes on the next read", async () => {
+    const repo = initRepo({ origin: "git@github.com:o/app.git" });
+    expect(await repoIdentity(repo)).toBe("github.com/o/app");
+    expect(await branchState(repo)).toMatchObject({ upstream: null, ahead: 0 });
+    expect(await upstreamRef(repo)).toBeNull();
+
+    git(repo, "remote", "set-url", "origin", "https://github.com/o/other.git");
+    expect(await repoIdentity(repo)).toBe("github.com/o/other");
+
+    git(repo, "commit", "-q", "--allow-empty", "-m", "second");
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD");
+    expect((await branchState(repo)).head).toBe(git(repo, "rev-parse", "HEAD"));
+    expect(await upstreamRef(repo)).toBe("origin/main");
+    expect((await branchState(repo)).ahead).toBe(0);
+
+    // HEAD stays put, so only the remote ref's content moves.
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD~1");
+    expect((await branchState(repo)).ahead).toBe(1);
+  });
+
+  it("sees a repo gain its first remote", async () => {
+    const repo = initRepo();
+    expect(await repoIdentity(repo)).toBeNull();
+    git(repo, "remote", "add", "origin", "git@github.com:o/x.git");
+    expect(await repoIdentity(repo)).toBe("github.com/o/x");
+  });
+
+  it("holds nothing that depends on the worktree's files", async () => {
+    const repo = initRepo();
+    await branchState(repo);
+    writeFileSync(join(repo, "new.txt"), "x");
+    expect(await dirtyPaths(repo)).toEqual(["new.txt"]);
   });
 });

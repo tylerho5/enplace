@@ -2,12 +2,14 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { checkoutAt, type Device } from "../src/device.js";
+import { repoIdentity } from "../src/identity.js";
 import { parsePolicy } from "../src/policy/parse.js";
 import { planLinks } from "../src/render/links.js";
 import { planMcp } from "../src/render/mcp.js";
 import { planOverrides } from "../src/render/overrides.js";
+import { branchState, upstreamRef } from "../src/repo.js";
 import { loadState } from "../src/state.js";
-import { git, tempDir } from "./helpers/git.js";
+import { git, initRepo, tempDir } from "./helpers/git.js";
 import { makeUpstream } from "./helpers/upstream.js";
 
 const ENV_KEYS = ["HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "GIT_TRACE2_EVENT"];
@@ -79,5 +81,22 @@ describe("git processes per sync", () => {
     console.log(`git processes: ${JSON.stringify(Object.fromEntries(counts))}`);
     expect(counts.get("ls-files") ?? 0).toBeLessThanOrEqual(co.worktrees.length);
     expect(counts.get("show") ?? 0).toBe(0);
+  });
+
+  // The stat-keyed cache holds no run scope, so this counts what a repeated read of one unchanged repo costs.
+  it("starts no process for a repeated read of an unchanged repo", async () => {
+    const repo = initRepo({ origin: "git@github.com:o/app.git" });
+    await branchState(repo);
+    await upstreamRef(repo);
+    await repoIdentity(repo);
+
+    const trace = join(tempDir(), "trace.json");
+    process.env.GIT_TRACE2_EVENT = trace;
+    await branchState(repo);
+    await upstreamRef(repo);
+    await repoIdentity(repo);
+    delete process.env.GIT_TRACE2_EVENT;
+
+    expect([...started(trace).keys()]).toEqual([]);
   });
 });
