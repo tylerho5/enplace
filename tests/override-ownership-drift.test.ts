@@ -58,6 +58,10 @@ interface Row {
   also?: (f: Fixture) => string[];
   // set where this row fails because status reports drift that sync never clears
   drift?: true;
+  // set where the file holds the opposite of what the policy wants: sync and status both ask the user, and neither overwrites it
+  wrong?: { entry: string; had: string; want: string };
+  // a policy that stops wanting the entry the file holds: sync keeps the line and asks the user to remove it
+  dropped?: { policy: string; entry: string };
 }
 
 const local = (f: Fixture) => join(f.billing, ".claude/settings.local.json");
@@ -80,6 +84,7 @@ const ROWS: Row[] = [
     name: "claude skillOverrides off in a checkout", drift: true,
     policy: `[skills]\npr = { repos = { except = ["${BILLING}"] } }\n`,
     file: local, wanted: () => jsonText({ skillOverrides: { pr: "off" } }),
+    dropped: { policy: `[skills]\npr = {}\n`, entry: "pr" },
   },
   {
     name: "claude skillOverrides on in a checkout", drift: true,
@@ -101,11 +106,13 @@ const ROWS: Row[] = [
       git(f.billing, "commit", "-q", "-m", "mcp");
     },
     file: local, wanted: () => jsonText({ disabledMcpjsonServers: ["probe"] }),
+    dropped: { policy: `[mcp.probe]\ncommand = "node"\nagents = ["claude", "pi"]\n`, entry: "probe" },
   },
   {
     name: "pi skills list", drift: true,
     policy: `[skills]\npr = { agents = ["pi"] }\n`, setup: repoCopy,
     file: (f) => join(f.billing, ".pi/settings.json"), wanted: () => jsonText({ skills: ["!pr"] }), also: (f) => [codexConfig(f)],
+    dropped: { policy: `[skills]\nto-spec = {}\n`, entry: "!pr" },
   },
   {
     name: "codex skills-config entry written by hand outside the managed region",
@@ -118,6 +125,17 @@ const ROWS: Row[] = [
     policy: `[skills]\npr = { agents = ["codex"] }\n`, setup: repoCopy,
     file: codexConfig, wanted: (f) => replaceCodexPart("", SKILLS_PART, skillsConfigBody([repoCopyPath(f)])),
     also: (f) => [join(f.billing, ".pi/settings.json")],
+  },
+  {
+    name: "claude skillOverrides holding on where the policy wants off", drift: true,
+    policy: `[skills]\npr = { repos = { except = ["${BILLING}"] } }\n`,
+    file: local, wanted: () => jsonText({ skillOverrides: { pr: "on" } }), wrong: { entry: "pr", had: "on", want: "off" },
+  },
+  {
+    name: "claude skillOverrides holding off where the policy wants on", drift: true,
+    policy: FALLBACK, setup: sharedFolder,
+    file: local, wanted: () => jsonText({ skillOverrides: { pr: "off" } }), also: (f) => [join(f.home, ".claude/settings.json")],
+    wrong: { entry: "pr", had: "off", want: "on" },
   },
   {
     name: "claude enabledPlugins entry for a plugin turned off in a checkout",
@@ -144,5 +162,50 @@ describe("a file that already holds the overrides the policy wants", () => {
     const second = await cmd("sync");
     expect(second.changed).toEqual([]);
     expect(bytes()).toEqual(settled);
+  }, 240_000);
+});
+
+describe("a file that holds the opposite of what the policy wants", () => {
+  it.each(ROWS.filter((r) => r.wrong))("$name: sync and status both ask the user, and nothing is overwritten", async (row) => {
+    fx = setupCli(row.policy, row.files);
+    row.setup?.(fx);
+    const file = row.file(fx);
+    const held = row.wanted(fx);
+    write(file, held);
+
+    const synced = await cmd("sync");
+    const status = await cmd("status");
+
+    const { entry, had, want } = row.wrong!;
+    for (const [where, out] of [["sync", synced], ["status", status]] as const) {
+      const need = out.needs_you.find((n) => n.reason_code === "hand_override_conflict");
+      expect(need, `${where} needs_you`).toBeDefined();
+      for (const part of [file, entry, `"${had}"`, `"${want}"`]) expect(need!.action).toContain(part);
+    }
+    expect(drift(status)).toEqual([]);
+    expect(read(file)).toBe(held);
+  }, 240_000);
+});
+
+describe("a policy that stops wanting an entry the file held by hand", () => {
+  it.each(ROWS.filter((r) => r.dropped))("$name: sync keeps the line and asks the user to remove it", async (row) => {
+    fx = setupCli(row.policy, row.files);
+    row.setup?.(fx);
+    const file = row.file(fx);
+    const held = row.wanted(fx);
+    write(file, held);
+    await cmd("sync");
+
+    write(join(fx.clone, "enplace.toml"), row.dropped!.policy);
+    git(fx.clone, "commit", "-qam", "drop the entry");
+    git(fx.clone, "push", "-q");
+    const out = await cmd("sync");
+
+    const left = out.needs_you.find((n) => n.reason_code === "hand_override_left");
+    expect(left, "sync needs_you").toBeDefined();
+    expect(left!.action).toContain(file);
+    expect(left!.action).toContain(row.dropped!.entry);
+    expect(read(file)).toBe(held);
+    expect(drift(await cmd("status"))).toEqual([]);
   }, 240_000);
 });
