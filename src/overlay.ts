@@ -1,9 +1,12 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { FormatError } from "./agents/mcpserver.js";
+import { editFile } from "./fsedit.js";
 import { runGit, type GitResult } from "./git.js";
 import { indexKey, indexView } from "./gitindex.js";
 import { appendJournal, utc } from "./journal.js";
+import { changedPaths, localEdits, overlaps, replay, supported, type Conflict, type LocalEdit } from "./localedit.js";
 import { NAME } from "./name.js";
 import type { NeedsYou, Unchanged } from "./output.js";
 import { saveState, type State } from "./state.js";
@@ -16,6 +19,9 @@ export interface Overlay {
   base: string;
   wrote: string;
   parked?: { head: string; why: "upstream" | "manual" };
+  // Set on a file whose skip-worktree flag you set and handed over with `take-over`: your edits to the committed
+  // file, and the paths enplace's own writes changed, which never count as yours.
+  yours?: { edits: LocalEdit[]; ours: string[][] };
 }
 
 export type Gate =
@@ -135,6 +141,19 @@ const contentBlob = (wt: string, rel: string) => out(wt, ["hash-object", "--", r
 const blobAt = (wt: string, rev: string, rel: string) => out(wt, ["rev-parse", "--verify", "-q", `${rev}:${rel}`]);
 const flag = (wt: string, rel: string, on: boolean) => git(wt, ["update-index", on ? "--skip-worktree" : "--no-skip-worktree", "--", rel]);
 const restore = (wt: string, rel: string) => git(wt, ["checkout-index", "-f", "--", rel]);
+// The committed file as a checkout writes it, line endings included.
+const committedText = async (wt: string, rel: string): Promise<string | null> => {
+  const r = await runGit(wt, ["cat-file", "--filters", `:${rel}`], { raw: true }).catch(() => null);
+  return r?.status === 0 ? r.stdout : null;
+};
+const readText = (file: string): string | null => {
+  try {
+    return readFileSync(file, "utf8");
+  } catch {
+    return null;
+  }
+};
+const pathKey = (p: string[]) => JSON.stringify(p);
 
 function journal(file: string, before: string, after: string) {
   try {
@@ -172,10 +191,10 @@ export async function overlayGate(wt: string, file: string, state: State, truste
     if (!rec) {
       return refused(
         "skip_worktree_foreign",
-        `${file} is marked skip-worktree and ${NAME} did not set that flag, so it left the file alone. To clear it, run git -C "${wt}" update-index --no-skip-worktree -- ${rel}; git status then shows what the flag hid, and git -C "${wt}" checkout -- ${rel} drops it.`,
+        `${file} is marked skip-worktree and ${NAME} did not set that flag, so it left the file alone. To let ${NAME} edit it and keep your local edit, run ${NAME} take-over ${file}. To clear the flag instead, run git -C "${wt}" update-index --no-skip-worktree -- ${rel}; git status then shows what the flag hid, and git -C "${wt}" checkout -- ${rel} drops it.`,
       );
     }
-    if (rawHash(file) === rec.wrote || (await contentBlob(wt, rel)) === e.blob) return take;
+    if (rec.yours || rawHash(file) === rec.wrote || (await contentBlob(wt, rel)) === e.blob) return take;
     return refused("overlay_hand_edited", handEditedText(file));
   }
   if ((await out(wt, ["config", "--bool", "core.sparseCheckout"])) === "true") {
@@ -215,13 +234,15 @@ export function overlayWriter(state: State, file: string, g: { worktree: string;
     const prev = state.keys[key(file)];
     const had = readOverlay(state, file);
     // editFile has just re-read the file and found `current`, so the raw bytes hash as the gate's rawHash does and git's filters see the same bytes.
-    const blob = current !== null && currentRaw !== null && sha256(currentRaw) !== had?.wrote ? await contentBlob(g.worktree, g.rel) : null;
-    const mine = current !== null && currentRaw !== null && (sha256(currentRaw) === had?.wrote || blob === g.base);
+    // A taken-over file holds your edit by design, so it is enplace's to write whatever it holds.
+    const blob = !had?.yours && current !== null && currentRaw !== null && sha256(currentRaw) !== had?.wrote ? await contentBlob(g.worktree, g.rel) : null;
+    const mine = !!had?.yours || (current !== null && currentRaw !== null && (sha256(currentRaw) === had?.wrote || blob === g.base));
     if (!mine) {
       const moved = current !== null && blob !== null && blob === (await indexEntry(g.worktree, g.rel))?.blob;
       throw new OverlayHandEditedError(file, moved, !!had);
     }
-    putOverlay(state, file, { worktree: g.worktree, rel: g.rel, base: g.base, wrote: sha256(Buffer.from(next, "utf8")) });
+    const yours = had?.yours && { edits: had.yours.edits, ours: await oursAfter(file, g, had.yours.ours, next) };
+    putOverlay(state, file, { worktree: g.worktree, rel: g.rel, base: g.base, wrote: sha256(Buffer.from(next, "utf8")), ...(yours ? { yours } : {}) });
     const blocked = saveState(state);
     const r = blocked ? null : await flag(g.worktree, g.rel, true);
     if (r?.status !== 0) {
@@ -233,6 +254,57 @@ export function overlayWriter(state: State, file: string, g: { worktree: string;
     if (!had) journal(file, "tracked", "overlay");
   };
 }
+
+// The paths enplace has changed in a taken-over file once `next` is written: this write's, plus earlier ones that still differ from the committed file.
+async function oursAfter(file: string, g: { worktree: string; rel: string }, ours: string[][], next: string): Promise<string[][]> {
+  const before = readText(file);
+  const committed = await committedText(g.worktree, g.rel);
+  if (before === null || committed === null) return ours;
+  try {
+    const live = changedPaths(file, committed, next);
+    const all = new Map([...ours, ...changedPaths(file, before, next)].map((p) => [pathKey(p), p]));
+    return [...all.values()].filter((p) => live.some((q) => overlaps(p, q)));
+  } catch {
+    return ours;
+  }
+}
+
+// A taken-over file's record with any hand edit since enplace last wrote folded into your edits.
+async function folded(file: string, rec: Overlay): Promise<Overlay> {
+  const disk = readText(file);
+  if (!rec.yours || disk === null || sha256(Buffer.from(disk, "utf8")) === rec.wrote) return rec;
+  const committed = await committedText(rec.worktree, rec.rel);
+  if (committed === null) return rec;
+  try {
+    return { ...rec, wrote: sha256(Buffer.from(disk, "utf8")), yours: { edits: localEdits(file, committed, disk, rec.yours.ours), ours: rec.yours.ours } };
+  } catch (e) {
+    if (e instanceof FormatError) return rec;
+    throw e;
+  }
+}
+
+// Writes the committed file with your edits on it, and keeps the flag, which is yours.
+async function writeYours(file: string, rec: Overlay): Promise<{ text: string; edits: LocalEdit[]; conflicts: Conflict[] } | null> {
+  const committed = await committedText(rec.worktree, rec.rel);
+  if (committed === null || !rec.yours) return null;
+  let r: ReturnType<typeof replay>;
+  try {
+    r = replay(file, committed, rec.yours.edits);
+  } catch (e) {
+    if (e instanceof FormatError) return null;
+    throw e;
+  }
+  await editFile(file, () => r.text, { overlay: async () => void (await flag(rec.worktree, rec.rel, true)) });
+  // editFile skips a write that changes nothing, and with it the hook that sets the flag.
+  await flag(rec.worktree, rec.rel, true);
+  return r;
+}
+
+const conflictNeeds = (file: string, conflicts: Conflict[]): NeedsYou[] =>
+  conflicts.map((c) => ({
+    reason_code: "local_edit_conflict",
+    action: `The repo changed ${c.path.join(".") || "the top level"} in ${file}, and so did your local edit. ${NAME} kept the repo's value and dropped yours; edit the file again if you still want it.`,
+  }));
 
 // Takes enplace's edit out of a file: the repo's version comes back when the content is what enplace wrote
 // or already the repo's; otherwise the content stays and git sees it. Returns false when it kept the content.
@@ -254,6 +326,18 @@ async function upstreamChanged(wt: string, rel: string, base: string): Promise<b
 
 async function park(state: State, file: string, rec: Overlay, why: "upstream" | "manual"): Promise<boolean> {
   const head = (await out(rec.worktree, ["rev-parse", "HEAD"])) ?? "";
+  if (rec.yours) {
+    // A pull needs the repo's version on disk; a manual park keeps your edits and only takes enplace's out.
+    const kept = await folded(file, rec);
+    if (why === "upstream") {
+      await flag(kept.worktree, kept.rel, false);
+      await restore(kept.worktree, kept.rel);
+    } else if (!(await writeYours(file, kept))) return false;
+    dropEntries(state, file);
+    putOverlay(state, file, { ...kept, yours: { edits: kept.yours!.edits, ours: [] }, parked: { head, why } });
+    journal(file, "overlay", "parked");
+    return true;
+  }
   const mine = await takeOut(state, file, rec);
   dropEntries(state, file);
   putOverlay(state, file, mine ? { ...rec, parked: { head, why } } : null);
@@ -292,6 +376,10 @@ export async function preflightOverlays(state: State, inScope: (wt: string) => b
     if (e === null) {
       dropEntries(state, file);
       putOverlay(state, file, null);
+      continue;
+    }
+    if (rec.yours) {
+      await preflightTakenOver(state, file, rec, e, report);
       continue;
     }
     if (rec.parked) {
@@ -347,6 +435,56 @@ export async function preflightOverlays(state: State, inScope: (wt: string) => b
   return report;
 }
 
+// The same pass for a file you handed over: your edits go back on after a pull, and stay yours through a hand edit.
+async function preflightTakenOver(state: State, file: string, rec: Overlay, e: IndexEntry, report: OverlayReport) {
+  const { worktree: wt, rel } = rec;
+  if (rec.parked) {
+    const head = await out(wt, ["rev-parse", "HEAD"]);
+    if (!head || (await operationInProgress(wt))) return;
+    const moved = head !== rec.parked.head || e.blob !== rec.base;
+    if (!moved) return;
+    if (rec.parked.why === "upstream" && e.blob === rec.base && (await upstreamChanged(wt, rel, e.blob))) {
+      putOverlay(state, file, { ...rec, parked: { head, why: "upstream" } });
+      return;
+    }
+    return reapply(state, file, rec, e, report);
+  }
+  if (!e.flag) {
+    if (rawHash(file) === rec.wrote) {
+      await flag(wt, rel, true);
+      return;
+    }
+    dropEntries(state, file);
+    putOverlay(state, file, null);
+    journal(file, "taken_over", "released");
+    report.unchanged.push({ items: [], reason_code: "overlay_unflagged", reason: `${file} lost its skip-worktree flag and was changed by hand, so ${NAME} let go of it and git sees it again` });
+    return;
+  }
+  if (e.blob !== rec.base) return reapply(state, file, await folded(file, rec), e, report);
+  const now = await folded(file, rec);
+  if (now !== rec) putOverlay(state, file, now);
+  if (await upstreamChanged(wt, rel, rec.base)) {
+    await park(state, file, now, "upstream");
+    report.unchanged.push({
+      items: [], reason_code: "overlay_parked",
+      reason: `${file} changed upstream, so ${NAME} put the repo's version back until you pull or merge; your local edit to it is kept and returns after the pull`,
+    });
+  }
+}
+
+// Puts your edits on the file's new committed version, then lets render add enplace's.
+async function reapply(state: State, file: string, rec: Overlay, e: IndexEntry, report: OverlayReport) {
+  const r = await writeYours(file, rec);
+  if (!r) {
+    report.needsYou.push({ reason_code: "local_edit_unreadable", action: `${NAME} could not read ${file} as the repo commits it, so it did not put your local edit back. It keeps your edit; fix the file, then sync again.` });
+    return;
+  }
+  dropEntries(state, file);
+  putOverlay(state, file, { worktree: rec.worktree, rel: rec.rel, base: e.blob, wrote: sha256(Buffer.from(r.text, "utf8")), yours: { edits: r.edits, ours: [] } });
+  journal(file, "parked", "taken_over");
+  report.needsYou.push(...conflictNeeds(file, r.conflicts));
+}
+
 const parkedNote = (file: string): Unchanged => ({
   items: [], reason_code: "overlay_parked",
   reason: `${file} changed upstream, so ${NAME} took its edits out until you pull or merge the upstream change, and git pull can update the file`,
@@ -384,6 +522,15 @@ export async function settleOverlays(state: State, inScope: (wt: string) => bool
     }
     const unread = opts.unread?.(rec) ?? null;
     if (!unread && ownedIn(state, file)) continue;
+    if (rec.yours) {
+      // A taken-over file stays taken over: enplace takes only its own edits out.
+      if (!rec.yours.ours.length && !unread) continue;
+      const kept = await folded(file, rec);
+      if (unread) dropEntries(state, file);
+      const r = await writeYours(file, kept);
+      if (r) putOverlay(state, file, { ...kept, wrote: sha256(Buffer.from(r.text, "utf8")), yours: { edits: r.edits, ours: [] } });
+      continue;
+    }
     const items = ownedItems(state, file);
     if (unread) dropEntries(state, file);
     if (!existsSync(rec.worktree) || !(await indexEntry(rec.worktree, rec.rel))) {
@@ -414,13 +561,14 @@ export async function inspectOverlays(state: State, inScope: (wt: string) => boo
       continue;
     }
     const items = ownedItems(state, file);
+    const yours = rec.yours ? `, and keeps ${rec.yours.edits.length === 1 ? "your local edit" : `your ${rec.yours.edits.length} local edits`} to it` : "";
     report.unchanged.push({
       items, reason_code: "tracked_overlay",
-      reason: `${NAME} edits the tracked ${file}${items.length ? ` for ${items.join(", ")}` : ""}, and git ignores the change (skip-worktree)`,
+      reason: `${NAME} edits the tracked ${file}${items.length ? ` for ${items.join(", ")}` : ""}${yours}, and git ignores the change (skip-worktree)`,
     });
     if (await upstreamChanged(rec.worktree, rec.rel, rec.base)) {
       const e = await indexEntry(rec.worktree, rec.rel);
-      const handEdited = !!e && rawHash(file) !== rec.wrote && (await contentBlob(rec.worktree, rec.rel)) !== e.blob;
+      const handEdited = !rec.yours && !!e && rawHash(file) !== rec.wrote && (await contentBlob(rec.worktree, rec.rel)) !== e.blob;
       const run = handEdited ? `Run ${NAME} park ${file}` : `Run ${NAME} sync --here or ${NAME} park ${file}`;
       report.needsYou.push({
         reason_code: "overlay_blocks_pull",
@@ -470,4 +618,50 @@ export async function parkOverlays(state: State, pick: (file: string, rec: Overl
     else res.released.push({ file, items });
   }
   return res;
+}
+
+export type TakeOverResult = { kind: "taken" | "already"; edits: number } | { kind: "refused"; needsYou: NeedsYou };
+
+// Takes over a tracked file whose skip-worktree flag you set: enplace may edit it, and your edit stays yours.
+export async function takeOverOverlay(state: State, given: string, dryRun = false): Promise<TakeOverResult> {
+  const no = (reason_code: string, action: string): TakeOverResult => ({ kind: "refused", needsYou: { reason_code, action } });
+  if (!supported(given)) return no("takeover_unsupported", `${NAME} can take over JSON and TOML files only; ${given} is neither.`);
+  const top = await out(dirname(given), ["rev-parse", "--show-toplevel"]);
+  if (!top) return no("takeover_not_tracked", `${given} is not inside a git worktree.`);
+  const wt = realpathSync(top);
+  const rel = relOf(wt, realpathSync(given));
+  const file = join(wt, rel);
+  const e = await indexEntry(wt, rel);
+  if (e === undefined) return no("tracked_check_failed", `git ls-files failed in ${wt}; fix the checkout, then try again.`);
+  if (e === null) return no("takeover_not_tracked", `git does not track ${file}, so ${NAME} can edit it without taking anything over.`);
+  const rec = readOverlay(state, file);
+  if (rec?.yours) return { kind: "already", edits: rec.yours.edits.length };
+  if (rec) return no("takeover_own_flag", `${NAME} set the skip-worktree flag on ${file} itself, so there is nothing to take over.`);
+  if (!e.flag) return no("takeover_not_flagged", `${file} is not marked skip-worktree. ${NAME} edits a clean tracked file on its own; mark it with git update-index --skip-worktree first if your local edit should stay out of git.`);
+  if (e.stage !== 0) return no("tracked_file_dirty", `${file} has a merge in progress; finish it, then try again.`);
+  const committed = await committedText(wt, rel);
+  const disk = readText(file);
+  if (committed === null || disk === null) return no("takeover_unreadable", `${NAME} could not read ${file} or its committed version.`);
+  let edits: LocalEdit[];
+  try {
+    edits = localEdits(file, committed, disk);
+  } catch (err) {
+    if (err instanceof FormatError) return no("takeover_unreadable", `${file}: ${err.message}, so ${NAME} cannot tell your edit apart from the repo's.`);
+    throw err;
+  }
+  putOverlay(state, file, { worktree: wt, rel, base: e.blob, wrote: sha256(Buffer.from(disk, "utf8")), yours: { edits, ours: [] } });
+  if (!dryRun) journal(file, "flagged", "taken_over");
+  return { kind: "taken", edits: edits.length };
+}
+
+// Hands a taken-over file back: the committed file with your edits on it, still flagged, and no record.
+export async function handBack(state: State, file: string): Promise<boolean> {
+  const rec = readOverlay(state, file);
+  if (!rec?.yours) return false;
+  const kept = await folded(file, rec);
+  if (existsSync(kept.worktree) && (await indexEntry(kept.worktree, kept.rel)) && !(await writeYours(file, kept))) return false;
+  dropEntries(state, file);
+  putOverlay(state, file, null);
+  journal(file, "taken_over", "released");
+  return true;
 }
