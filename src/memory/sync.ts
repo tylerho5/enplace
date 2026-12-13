@@ -163,7 +163,7 @@ interface BlobSource {
 // One `cat-file --batch` answers every blob an operation reads: an oid line goes in, and a header
 // naming the type and size comes back followed by exactly that many bytes and a newline. A blob git
 // does not have answers "missing", and a process that has exited answers nothing, so both read as null.
-function blobSource(clone: string): BlobSource {
+export function blobSource(clone: string): BlobSource {
   type Batch = ChildProcessByStdio<Writable, Readable, null>;
   let child: Batch | null = null;
   let dead = false;
