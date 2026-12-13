@@ -809,6 +809,50 @@ describe("a file you marked skip-worktree and handed over with take-over", () =>
     expect(JSON.parse(read(piFile()))).toMatchObject({ editor: "vim", font: "mono" });
   }, 60_000);
 
+  describe("MCP files", () => {
+    const MCP_POLICY = (agent: string) => `${POLICY}
+${agent === "helper" ? '[agents.helper]\nextends = "generic"\n' : ""}
+[mcp.ctx]
+command = "npx"
+agents = ["${agent}"]
+repos = ["github.com/o/app"]
+`;
+    const renderMcp = async (agent: string) => {
+      const { policy, errors } = parsePolicy(MCP_POLICY(agent), readdirSync(lib));
+      expect(errors).toEqual([]);
+      const state = loadState();
+      await preflightOverlays(state, () => true);
+      const plan = await planMcp(policy, device(), repo, state);
+      await applyMcp(plan.actions, state);
+      await settleOverlays(state, () => true);
+      saveState(state);
+      return plan;
+    };
+    const takeOverFile = async (rel: string, mine: string) => {
+      git(repo, "update-index", "--skip-worktree", "--", rel);
+      write(join(repo, rel), mine);
+      const state = loadState();
+      expect((await takeOverOverlay(state, join(repo, rel))).kind).toBe("taken");
+      saveState(state);
+    };
+    const flaggedAt = (rel: string) => git(repo, "ls-files", "-v", "--", rel).startsWith("S ");
+
+    it("keeps your server in a tracked .mcp.json beside enplace's, and hands back without enplace's", async () => {
+      up.commit({ ".mcp.json": JSON.stringify({ mcpServers: { team: { command: "team" } } }, null, 2) + "\n" });
+      git(repo, "pull", "-q");
+      await takeOverFile(".mcp.json", JSON.stringify({ mcpServers: { team: { command: "team" }, mine: { command: "mine" } } }, null, 2) + "\n");
+      await renderMcp("helper");
+      const file = join(repo, ".mcp.json");
+      expect(Object.keys(JSON.parse(read(file)).mcpServers).sort()).toEqual(["ctx", "mine", "team"]);
+      const state = loadState();
+      expect(await handBack(state, file)).toBe(true);
+      saveState(state);
+      expect(JSON.parse(read(file)).mcpServers).toEqual({ team: { command: "team" }, mine: { command: "mine" } });
+      expect(flaggedAt(".mcp.json")).toBe(true);
+      expect(readOverlay(state, file)).toBeNull();
+    }, 60_000);
+  });
+
   it("refuses a file you did not mark skip-worktree", async () => {
     const res = await takeOverOverlay(loadState(), piFile());
     expect(res.kind === "refused" && res.needsYou.reason_code).toBe("takeover_not_flagged");
