@@ -555,7 +555,7 @@ export async function applyOverrides(actions: OverrideAction[], state: State): P
             });
           }
         } catch (e) {
-          fail(a.file, e);
+          fail(a.file, e, a.agent, a.scope);
         }
         continue;
       }

@@ -656,6 +656,7 @@ describe("editFile with an overlay", () => {
     write(piFile(), mine);
     const res = await applyOverrides(plan.actions, state);
     expect(codes(res.needsYou)).toEqual(["overlay_hand_edited"]);
+    expect(res.outcomes).toContainEqual(expect.objectContaining({ reason_code: "overlay_hand_edited", agent: "pi", scope: "repo:github.com/o/app" }));
     expect(read(piFile())).toBe(mine);
     expect(flagged()).toBe(false);
     expect(readOverlay(state, piFile())).toBeNull();
