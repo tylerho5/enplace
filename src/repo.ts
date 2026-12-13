@@ -253,7 +253,7 @@ type ReplayOp =
   | { kind: "group"; name: string; was: string[] | null; repos: string[] | null }
   | { kind: "mcp"; name: string; was: McpDef | null; def: McpDef | null }
   | { kind: "skill"; name: string; was: SkillSettings | null; def: SkillSettings | null }
-  | { kind: "export"; repo: string; was: Record<string, string | null>; skills: Record<string, string> }
+  | { kind: "export"; repo: string; was: Record<string, string | null>; skills: Record<string, string | null> }
   | { kind: "source"; alias: string; was: SourceFields | null; def: SourceFields | null }
   | { kind: "source_fields"; alias: string; was: Partial<SourceFields>; set: Partial<SourceFields>; def: SourceFields }
   | { kind: "follow"; move: FollowMove };
@@ -313,9 +313,11 @@ function opsBetween(before: Policy, after: Policy, moves: FollowMove[]): ReplayO
     const reach = after.repoCopy?.[item] ?? null;
     if (!sameReach(was ?? undefined, reach ?? undefined)) ops.push({ kind: "repo_copy", item, was, reach });
   }
-  for (const [repo, skills] of Object.entries(after.exports)) {
+  // A removed key replays as null, guarded by its previous value like an edit.
+  for (const repo of new Set([...Object.keys(before.exports), ...Object.keys(after.exports)])) {
     const was = before.exports[repo] ?? {};
-    const changed = Object.fromEntries(Object.entries(skills).filter(([k, v]) => was[k] !== v));
+    const skills = after.exports[repo] ?? {};
+    const changed = Object.fromEntries([...new Set([...Object.keys(was), ...Object.keys(skills)])].filter((k) => was[k] !== skills[k]).map((k) => [k, skills[k] ?? null]));
     if (Object.keys(changed).length) ops.push({ kind: "export", repo, was: Object.fromEntries(Object.keys(changed).map((k) => [k, was[k] ?? null])), skills: changed });
   }
   return ops;
@@ -365,11 +367,13 @@ function applyOp(text: string, op: ReplayOp, start: Policy, library: string[], s
     case "export": {
       const current = start.exports[op.repo] ?? {};
       const todo = Object.fromEntries(Object.entries(op.skills).filter(([k, v]) => {
-        if (current[k] === v) return false;
+        if ((current[k] ?? null) === v) return false;
         if ((current[k] ?? null) !== op.was[k]) throw new Error(`cannot replay the export of ${k} to ${op.repo}: the remote changed it too`);
         return true;
       }));
-      return Object.keys(todo).length ? setExport(text, op.repo, { ...current, ...todo }) : text;
+      if (!Object.keys(todo).length) return text;
+      const merged = Object.entries({ ...current, ...todo }).filter((e): e is [string, string] => e[1] !== null);
+      return setExport(text, op.repo, Object.fromEntries(merged));
     }
     case "source": {
       const startDef = start.sources[op.alias];
