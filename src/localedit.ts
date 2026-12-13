@@ -18,8 +18,15 @@ export interface Conflict {
   repo: unknown;
 }
 
+// An entry enplace itself writes in a file: member `entry` of the object at `at`, or the element of the array at `at`
+// whose identity is `entry`. The renderers record these in state; none of them ever counts as your edit.
+export interface Owned {
+  at: string[];
+  entry: string;
+}
+
 interface Format {
-  diff(committed: string, disk: string): LocalEdit[];
+  diff(committed: string, disk: string, owned: readonly Owned[]): LocalEdit[];
   valueAt(text: string, path: string[]): unknown;
   put(text: string, e: LocalEdit): string;
 }
@@ -32,24 +39,40 @@ function jsonRoot(text: string): Record<string, unknown> {
   return v;
 }
 
-const MEMBER = "[]";
-const isPrim = (v: unknown) => v === null || ["string", "number", "boolean"].includes(typeof v);
-const primArray = (v: unknown): v is unknown[] => Array.isArray(v) && v.every(isPrim);
+export const overlaps = (a: readonly string[], b: readonly string[]) => {
+  const n = Math.min(a.length, b.length);
+  return a.slice(0, n).every((k, i) => k === b[i]);
+};
+const same = (a: readonly string[], b: readonly string[]) => a.length === b.length && overlaps(a, b);
 
-// Recurses where both sides hold an object, so each edit is the smallest value that differs.
-// Arrays of plain values diff as sets: one edit per added or removed element, at [...arrayPath, "[]", JSON of the element].
-function jsonDiff(a: unknown, b: unknown, path: string[], out: LocalEdit[]) {
+// An element of a list enplace writes into, addressed as [...listPath, "[]", identity].
+const ELEMENT = "[]";
+// A list element is known by its value when plain, or by its `source` (as Pi's packages are).
+const elementId = (v: unknown): string => (typeof v === "string" ? v : isObj(v) && typeof v.source === "string" ? v.source : JSON.stringify(v));
+const asList = (v: unknown): unknown[] | null => (v === undefined ? [] : Array.isArray(v) ? v : null);
+
+// Each edit is the smallest value that differs. It goes inside an object both sides hold, or one side lacks where
+// enplace has entries; it goes element by element only into a list enplace writes into. Any other array is one value.
+function jsonDiff(a: unknown, b: unknown, path: string[], owned: readonly Owned[], out: LocalEdit[]) {
   if (isDeepStrictEqual(a, b)) return;
-  if (isObj(a) && isObj(b)) {
-    for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) jsonDiff(a[k], b[k], [...path, k], out);
+  const x = asList(a);
+  const y = asList(b);
+  if (x && y && owned.some((o) => same(o.at, path))) {
+    const mine = new Set(owned.filter((o) => same(o.at, path)).map((o) => o.entry));
+    const find = (l: unknown[], id: string) => l.find((v) => elementId(v) === id);
+    for (const id of new Set([...x, ...y].map(elementId))) {
+      const was = find(x, id);
+      const now = find(y, id);
+      if (!mine.has(id) && !isDeepStrictEqual(was, now)) out.push({ path: [...path, ELEMENT, id], was, now });
+    }
     return;
   }
-  if ((primArray(a) || a === undefined) && (primArray(b) || b === undefined) && (a?.length || b?.length)) {
-    const x = a ?? [];
-    const y = b ?? [];
-    const has = (arr: unknown[], v: unknown) => arr.some((u) => isDeepStrictEqual(u, v));
-    for (const v of x) if (!has(y, v)) out.push({ path: [...path, MEMBER, JSON.stringify(v)], was: v, now: undefined });
-    for (const v of y) if (!has(x, v)) out.push({ path: [...path, MEMBER, JSON.stringify(v)], was: undefined, now: v });
+  const holds = (v: unknown) => isObj(v) || v === undefined;
+  const split = holds(a) && holds(b) && (isObj(a) && isObj(b) || owned.some((o) => overlaps(path, o.at) && path.length <= o.at.length));
+  if (split) {
+    const ao = isObj(a) ? a : {};
+    const bo = isObj(b) ? b : {};
+    for (const k of new Set([...Object.keys(ao), ...Object.keys(bo)])) jsonDiff(ao[k], bo[k], [...path, k], owned, out);
     return;
   }
   out.push({ path, was: a, now: b });
@@ -58,32 +81,31 @@ function jsonDiff(a: unknown, b: unknown, path: string[], out: LocalEdit[]) {
 function jsonValueAt(text: string, path: string[]): unknown {
   let v: unknown = jsonRoot(text);
   for (let i = 0; i < path.length; i++) {
-    if (path[i] === MEMBER && Array.isArray(v)) {
-      const el = JSON.parse(path[i + 1]!) as unknown;
-      return v.some((u) => isDeepStrictEqual(u, el)) ? el : undefined;
-    }
+    if (path[i] === ELEMENT) return Array.isArray(v) ? v.find((u) => elementId(u) === path[i + 1]) : undefined;
     v = isObj(v) ? v[path[i]!] : undefined;
   }
   return v;
 }
 
 const json: Format = {
-  diff(committed, disk) {
+  diff(committed, disk, owned) {
     const out: LocalEdit[] = [];
-    jsonDiff(jsonRoot(committed), jsonRoot(disk), [], out);
-    return out;
+    jsonDiff(jsonRoot(committed), jsonRoot(disk), [], owned, out);
+    return out.filter((e) => !owned.some((o) => overlaps([...o.at, o.entry], e.path) && e.path.length > o.at.length));
   },
   valueAt: jsonValueAt,
   put(text, e) {
     const at = e.path.length - 2;
-    if (at < 0 || e.path[at] !== MEMBER) return setPath(text, e.path, e.now);
-    const arrPath = e.path.slice(0, at);
-    const cur = jsonValueAt(text, arrPath);
-    const arr = Array.isArray(cur) ? cur : [];
-    const el = JSON.parse(e.path[at + 1]!) as unknown;
-    const without = arr.filter((u) => !isDeepStrictEqual(u, el));
-    const next = e.now === undefined ? without : without.length < arr.length ? arr : [...arr, el];
-    return setPath(text, arrPath, next);
+    if (at < 0 || e.path[at] !== ELEMENT) return setPath(text, e.path, e.now);
+    const listPath = e.path.slice(0, at);
+    const cur = jsonValueAt(text, listPath);
+    const list = Array.isArray(cur) ? [...cur] : [];
+    const i = list.findIndex((v) => elementId(v) === e.path[at + 1]);
+    if (e.now === undefined) {
+      if (i >= 0) list.splice(i, 1);
+    } else if (i >= 0) list[i] = e.now;
+    else list.push(e.now);
+    return setPath(text, listPath, list);
   },
 };
 
@@ -146,7 +168,7 @@ function tomlBlocks(text: string): { lines: string[]; blocks: Map<string, Block>
 }
 
 const toml: Format = {
-  diff(committed, disk) {
+  diff(committed, disk, owned) {
     const a = tomlBlocks(committed).blocks;
     const b = tomlBlocks(disk).blocks;
     const out: LocalEdit[] = [];
@@ -156,7 +178,10 @@ const toml: Format = {
       const empty = (x: Block | undefined) => x === undefined || (x.path.length === 0 && isDeepStrictEqual(x.value, {}));
       if (empty(was) && empty(now)) continue;
       if (was && now && isDeepStrictEqual(was.value, now.value)) continue;
-      out.push({ path: (was ?? now)!.path, was: was?.value, now: now?.value, ...(now ? { text: now.text } : {}) });
+      const path = (was ?? now)!.path;
+      // A table holds or sits in one of enplace's entries: the whole table is enplace's.
+      if (owned.some((o) => overlaps([...o.at, o.entry], path))) continue;
+      out.push({ path, was: was?.value, now: now?.value, ...(now ? { text: now.text } : {}) });
     }
     return out;
   },
@@ -179,37 +204,9 @@ const formatOf = (file: string): Format => (/\.toml$/i.test(file) ? toml : json)
 
 export const supported = (file: string) => /\.(json|toml)$/i.test(file);
 
-// Your edits: where the file on disk differs from the committed one, less the paths enplace's own writes changed.
-// A new object of yours that holds enplace's paths splits into one edit per entry, less enplace's.
-export function localEdits(file: string, committed: string, disk: string, ours: readonly string[][] = []): LocalEdit[] {
-  const out: LocalEdit[] = [];
-  for (const e of formatOf(file).diff(committed, disk)) {
-    if (ours.some((p) => overlaps(p, e.path) && p.length <= e.path.length)) continue;
-    expand(e.path, e.was, e.now, ours.filter((p) => p.length > e.path.length && overlaps(p, e.path)), out, e);
-  }
-  return out;
-}
-
-function expand(path: string[], was: unknown, now: unknown, inside: string[][], out: LocalEdit[], e: LocalEdit) {
-  if (!inside.length) {
-    out.push(path === e.path ? e : { path, was, now });
-    return;
-  }
-  if (!isObj(now) || !(was === undefined || isObj(was))) return;
-  for (const k of Object.keys(now)) {
-    const sub = inside.filter((p) => p[path.length] === k);
-    if (sub.some((p) => p.length === path.length + 1)) continue;
-    expand([...path, k], (was as Record<string, unknown> | undefined)?.[k], now[k], sub, out, e);
-  }
-}
-
-export const changedPaths = (file: string, before: string, after: string): string[][] =>
-  formatOf(file).diff(before, after).map((e) => e.path);
-
-export const overlaps = (a: readonly string[], b: readonly string[]) => {
-  const n = Math.min(a.length, b.length);
-  return a.slice(0, n).every((k, i) => k === b[i]);
-};
+// Your edits: where the file on disk differs from the committed one, less the entries enplace writes there.
+export const localEdits = (file: string, committed: string, disk: string, owned: readonly Owned[] = []): LocalEdit[] =>
+  formatOf(file).diff(committed, disk, owned);
 
 // Puts your edits on a newer committed file. Where the repo changed the same value, the repo's value stays.
 export function replay(file: string, text: string, edits: readonly LocalEdit[]): { text: string; edits: LocalEdit[]; conflicts: Conflict[] } {

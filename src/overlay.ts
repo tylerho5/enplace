@@ -6,7 +6,7 @@ import { editFile } from "./fsedit.js";
 import { runGit, type GitResult } from "./git.js";
 import { indexKey, indexView } from "./gitindex.js";
 import { appendJournal, utc } from "./journal.js";
-import { changedPaths, localEdits, overlaps, replay, supported, type Conflict, type LocalEdit } from "./localedit.js";
+import { localEdits, replay, supported, type Conflict, type LocalEdit, type Owned } from "./localedit.js";
 import { NAME } from "./name.js";
 import type { NeedsYou, Unchanged } from "./output.js";
 import { saveState, type State } from "./state.js";
@@ -19,9 +19,8 @@ export interface Overlay {
   base: string;
   wrote: string;
   parked?: { head: string; why: "upstream" | "manual" };
-  // Set on a file whose skip-worktree flag you set and handed over with `take-over`: your edits to the committed
-  // file, and the paths enplace's own writes changed, which never count as yours.
-  yours?: { edits: LocalEdit[]; ours: string[][] };
+  // Set on a file whose skip-worktree flag you set and handed over with `take-over`: your edits to the committed file.
+  yours?: { edits: LocalEdit[] };
 }
 
 export type Gate =
@@ -153,7 +152,34 @@ const readText = (file: string): string | null => {
     return null;
   }
 };
-const pathKey = (p: string[]) => JSON.stringify(p);
+
+// The entries enplace writes in a file, from what the renderers record in state, as localedit addresses them.
+function ownedEntries(state: State, file: string): Owned[] {
+  const servers = /\.toml$/i.test(file) ? "mcp_servers" : "mcpServers";
+  const names = (k: string): string[] => {
+    try {
+      const v = JSON.parse(state.keys[k] ?? "[]") as unknown;
+      return Array.isArray(v) ? v.map(String) : [];
+    } catch {
+      return [];
+    }
+  };
+  const out: Owned[] = [];
+  const prefix = `override:${file}:`;
+  for (const k of Object.keys(state.keys)) {
+    if (k.startsWith(prefix) && !k.endsWith(":on")) for (const e of names(k)) out.push({ at: [k.slice(prefix.length)], entry: e });
+    // A repo server turned off in place: JSON gets its `disabled` member, a Codex table its `enabled` line.
+    for (const m of MCP_KINDS) {
+      if (k === `mcpoff:${m}:${file}`) for (const n of names(k)) out.push(servers === "mcpServers" ? { at: [servers, n], entry: "disabled" } : { at: [servers], entry: n });
+      if (k === `mcphide:${m}:${file}`) for (const n of names(k)) out.push({ at: [servers], entry: n });
+    }
+  }
+  for (const k of Object.keys(state.hashes)) {
+    const m = /^mcp:[^:]+:(.*)#(.+)$/.exec(k);
+    if (m && m[1] === file) out.push({ at: [servers], entry: m[2]! });
+  }
+  return out;
+}
 
 function journal(file: string, before: string, after: string) {
   try {
@@ -241,8 +267,7 @@ export function overlayWriter(state: State, file: string, g: { worktree: string;
       const moved = current !== null && blob !== null && blob === (await indexEntry(g.worktree, g.rel))?.blob;
       throw new OverlayHandEditedError(file, moved, !!had);
     }
-    const yours = had?.yours && { edits: had.yours.edits, ours: await oursAfter(file, g, had.yours.ours, next) };
-    putOverlay(state, file, { worktree: g.worktree, rel: g.rel, base: g.base, wrote: sha256(Buffer.from(next, "utf8")), ...(yours ? { yours } : {}) });
+    putOverlay(state, file, { worktree: g.worktree, rel: g.rel, base: g.base, wrote: sha256(Buffer.from(next, "utf8")), ...(had?.yours ? { yours: had.yours } : {}) });
     const blocked = saveState(state);
     const r = blocked ? null : await flag(g.worktree, g.rel, true);
     if (r?.status !== 0) {
@@ -255,28 +280,14 @@ export function overlayWriter(state: State, file: string, g: { worktree: string;
   };
 }
 
-// The paths enplace has changed in a taken-over file once `next` is written: this write's, plus earlier ones that still differ from the committed file.
-async function oursAfter(file: string, g: { worktree: string; rel: string }, ours: string[][], next: string): Promise<string[][]> {
-  const before = readText(file);
-  const committed = await committedText(g.worktree, g.rel);
-  if (before === null || committed === null) return ours;
-  try {
-    const live = changedPaths(file, committed, next);
-    const all = new Map([...ours, ...changedPaths(file, before, next)].map((p) => [pathKey(p), p]));
-    return [...all.values()].filter((p) => live.some((q) => overlaps(p, q)));
-  } catch {
-    return ours;
-  }
-}
-
 // A taken-over file's record with any hand edit since enplace last wrote folded into your edits.
-async function folded(file: string, rec: Overlay): Promise<Overlay> {
+async function folded(state: State, file: string, rec: Overlay): Promise<Overlay> {
   const disk = readText(file);
   if (!rec.yours || rec.parked?.why === "upstream" || disk === null || sha256(Buffer.from(disk, "utf8")) === rec.wrote) return rec;
   const committed = await committedText(rec.worktree, rec.rel);
   if (committed === null) return rec;
   try {
-    return { ...rec, wrote: sha256(Buffer.from(disk, "utf8")), yours: { edits: localEdits(file, committed, disk, rec.yours.ours), ours: rec.yours.ours } };
+    return { ...rec, wrote: sha256(Buffer.from(disk, "utf8")), yours: { edits: localEdits(file, committed, disk, ownedEntries(state, file)) } };
   } catch (e) {
     if (e instanceof FormatError) return rec;
     throw e;
@@ -328,13 +339,13 @@ async function park(state: State, file: string, rec: Overlay, why: "upstream" | 
   const head = (await out(rec.worktree, ["rev-parse", "HEAD"])) ?? "";
   if (rec.yours) {
     // A pull needs the repo's version on disk; a manual park keeps your edits and only takes enplace's out.
-    const kept = await folded(file, rec);
+    const kept = await folded(state, file, rec);
     if (why === "upstream") {
       await flag(kept.worktree, kept.rel, false);
       await restore(kept.worktree, kept.rel);
     } else if (!(await writeYours(file, kept))) return false;
     dropEntries(state, file);
-    putOverlay(state, file, { ...kept, wrote: rawHash(file) ?? kept.wrote, yours: { edits: kept.yours!.edits, ours: [] }, parked: { head, why } });
+    putOverlay(state, file, { ...kept, wrote: rawHash(file) ?? kept.wrote, parked: { head, why } });
     journal(file, "overlay", "parked");
     return true;
   }
@@ -447,7 +458,7 @@ async function preflightTakenOver(state: State, file: string, rec: Overlay, e: I
       putOverlay(state, file, { ...rec, parked: { head, why: "upstream" } });
       return;
     }
-    return reapply(state, file, rec.parked.why === "manual" && e.blob === rec.base ? await folded(file, rec) : rec, e, report);
+    return reapply(state, file, rec.parked.why === "manual" && e.blob === rec.base ? await folded(state, file, rec) : rec, e, report);
   }
   if (!e.flag) {
     if (rawHash(file) === rec.wrote) {
@@ -460,8 +471,8 @@ async function preflightTakenOver(state: State, file: string, rec: Overlay, e: I
     report.unchanged.push({ items: [], reason_code: "overlay_unflagged", reason: `${file} lost its skip-worktree flag and was changed by hand, so ${NAME} let go of it and git sees it again` });
     return;
   }
-  if (e.blob !== rec.base) return reapply(state, file, await folded(file, rec), e, report);
-  const now = await folded(file, rec);
+  if (e.blob !== rec.base) return reapply(state, file, await folded(state, file, rec), e, report);
+  const now = await folded(state, file, rec);
   if (now !== rec) putOverlay(state, file, now);
   if (await upstreamChanged(wt, rel, rec.base)) {
     await park(state, file, now, "upstream");
@@ -480,7 +491,7 @@ async function reapply(state: State, file: string, rec: Overlay, e: IndexEntry, 
     return;
   }
   dropEntries(state, file);
-  putOverlay(state, file, { worktree: rec.worktree, rel: rec.rel, base: e.blob, wrote: sha256(Buffer.from(r.text, "utf8")), yours: { edits: r.edits, ours: [] } });
+  putOverlay(state, file, { worktree: rec.worktree, rel: rec.rel, base: e.blob, wrote: sha256(Buffer.from(r.text, "utf8")), yours: { edits: r.edits } });
   journal(file, "parked", "taken_over");
   report.needsYou.push(...conflictNeeds(file, r.conflicts));
 }
@@ -524,11 +535,10 @@ export async function settleOverlays(state: State, inScope: (wt: string) => bool
     if (!unread && ownedIn(state, file)) continue;
     if (rec.yours) {
       // A taken-over file stays taken over: enplace takes only its own edits out.
-      if (!rec.yours.ours.length && !unread) continue;
-      const kept = await folded(file, rec);
+      const kept = await folded(state, file, rec);
       if (unread) dropEntries(state, file);
       const r = await writeYours(file, kept);
-      if (r) putOverlay(state, file, { ...kept, wrote: sha256(Buffer.from(r.text, "utf8")), yours: { edits: r.edits, ours: [] } });
+      if (r) putOverlay(state, file, { ...kept, wrote: sha256(Buffer.from(r.text, "utf8")), yours: { edits: r.edits } });
       continue;
     }
     const items = ownedItems(state, file);
@@ -649,7 +659,7 @@ export async function takeOverOverlay(state: State, given: string, dryRun = fals
     if (err instanceof FormatError) return no("takeover_unreadable", `${file}: ${err.message}, so ${NAME} cannot tell your edit apart from the repo's.`);
     throw err;
   }
-  putOverlay(state, file, { worktree: wt, rel, base: e.blob, wrote: sha256(Buffer.from(disk, "utf8")), yours: { edits, ours: [] } });
+  putOverlay(state, file, { worktree: wt, rel, base: e.blob, wrote: sha256(Buffer.from(disk, "utf8")), yours: { edits } });
   if (!dryRun) journal(file, "flagged", "taken_over");
   return { kind: "taken", edits: edits.length };
 }
@@ -658,7 +668,7 @@ export async function takeOverOverlay(state: State, given: string, dryRun = fals
 export async function handBack(state: State, file: string): Promise<boolean> {
   const rec = readOverlay(state, file);
   if (!rec?.yours) return false;
-  const kept = await folded(file, rec);
+  const kept = await folded(state, file, rec);
   if (existsSync(kept.worktree) && (await indexEntry(kept.worktree, kept.rel)) && !(await writeYours(file, kept))) return false;
   dropEntries(state, file);
   putOverlay(state, file, null);

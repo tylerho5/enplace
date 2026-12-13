@@ -686,6 +686,28 @@ describe("a file you marked skip-worktree and handed over with take-over", () =>
     expect(now).toMatchObject({ model: "x", font: "mono" });
   }, 60_000);
 
+  it("keeps a list of yours in its order through a hand edit, a pull and hand-back", async () => {
+    up.commit({ ".pi/settings.json": `{\n  "theme": "dark",\n  "args": ["--port", "1", "--host", "1"]\n}\n` });
+    git(repo, "pull", "-q");
+    git(repo, "update-index", "--skip-worktree", "--", ".pi/settings.json");
+    write(piFile(), `{\n  "theme": "dark",\n  "args": ["--port", "1", "--host", "2"]\n}\n`);
+    const state = loadState();
+    expect((await takeOverOverlay(state, piFile())).kind).toBe("taken");
+    saveState(state);
+    await render();
+    write(piFile(), JSON.stringify({ ...JSON.parse(read(piFile())), font: "mono" }, null, 2) + "\n");
+    await render();
+    up.commit({ ".pi/settings.json": `{\n  "theme": "dark",\n  "model": "x",\n  "args": ["--port", "1", "--host", "1"]\n}\n` });
+    git(repo, "fetch", "-q");
+    await render();
+    git(repo, "pull", "-q");
+    await render();
+    const after = loadState();
+    expect(await handBack(after, piFile())).toBe(true);
+    saveState(after);
+    expect(JSON.parse(read(piFile()))).toEqual({ theme: "dark", model: "x", args: ["--port", "1", "--host", "2"], font: "mono" });
+  }, 90_000);
+
   it("keeps the file taken over and your edit when the policy stops needing enplace's entry", async () => {
     await takeOver();
     await render();
