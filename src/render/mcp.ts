@@ -30,7 +30,7 @@ import { gitPath, trackedPaths } from "../worktrees.js";
 import { deviceExternal } from "../inventory.js";
 import { shippedServers } from "../ships.js";
 import { applyConnectors, planConnectors, type ConnectorsAction } from "./connectors.js";
-import { deepestWorktree, inside, writeExclude, type ExcludeAction, type LinkScope } from "./links.js";
+import { inside, worktreeLookup, writeExclude, type ExcludeAction, type LinkScope } from "./links.js";
 import type { RenderOutcome } from "./outcome.js";
 import type { Overlaid } from "./overrides.js";
 
@@ -517,7 +517,7 @@ export async function planMcp(
     }
     // A checkout that still exists but was not discovered this run (moved remote, outside the search roots) keeps its entries.
     if (!co && (scope !== "all" || !userLoc)) continue;
-    const base = co ? (kind === "claude" ? co.path : deepestWorktree(co.worktrees, path) ?? co.path) : null;
+    const base = co ? (kind === "claude" ? co.path : worktreeLookup(co.worktrees)(path) ?? co.path) : null;
     if (kind === "claude") {
       const cwd = path === "user" ? null : path.slice("local:".length);
       target({ action: claudeAction("claude", cwd, cwd ? `repo:${co?.identity ?? cwd}` : "user"), base, checkout: co ?? null });
