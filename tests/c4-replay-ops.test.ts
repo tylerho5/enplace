@@ -119,6 +119,16 @@ describe("replay of a conflicting local definition edit", () => {
     expect(r.policy.sources.lib).toBeUndefined();
   });
 
+  slow("refuses a local source removal when the remote only moved the pin of a source that is not followed", async () => {
+    const r = await race(
+      (t) => writeSource(t, "lib", null),
+      (t) => writeSource(t, "lib", src("https://example.com/o/lib", { pin: PIN_B })),
+      SOURCE_POLICY,
+    );
+    expect(r.state).toBe("diverged");
+    expect(r.policy.sources.lib).toBeUndefined();
+  });
+
   const skillMd = (n: string) => `---\nname: ${n}\ndescription: ${n}\n---\n`;
   const LIB = { "zeta/SKILL.md": skillMd("zeta"), "eta/SKILL.md": skillMd("eta") };
   const SKILL_POLICY = `${POLICY}\n[skills]\nzeta = { invocation = "auto" }\n`;
