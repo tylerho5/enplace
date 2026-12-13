@@ -389,6 +389,7 @@ describe("delivery gaps the run reports", () => {
   };
 
   const NO_LEVER: AgentId[] = ["pi", "codex", "antigravity"];
+  const AGENT_IDS: AgentId[] = ["claude", ...NO_LEVER];
   const demoted: Record<string, string> = {
     "everywhere except repo a": entries(OFF, NOT_A),
     "denied in repo a": entries(OFF, denyIn(NO_LEVER)),
@@ -458,6 +459,22 @@ describe("delivery gaps the run reports", () => {
         expect(gapped(view, agent, "skill:x", "github.com/o/a")).toBe(true);
       }
       expect(gaps(view, "skills", "x", NO_LEVER, [A()])).toEqual([]);
+    });
+  }
+
+  // The excluded skill may be off at user scope too, so no agent, Claude included, has a hide for it there.
+  const offAtUser: Record<string, string> = { off: entries(OFF, OFF), "only repo b": entries(OFF, `repos = ["github.com/o/b"]`) };
+  for (const [form, text] of Object.entries(offAtUser)) {
+    it(`[D] --here after a full sync, then "${form}": reports the user link every agent keeps in the repo`, async () => {
+      trust(a);
+      trust(b);
+      await render(entries(OFF, ""));
+      const view = await render(text, a);
+      for (const agent of AGENT_IDS) {
+        expect(nativeSkills(agent, a).has("x")).toBe(true);
+        expect(gapped(view, agent, "skill:x", "github.com/o/a")).toBe(true);
+      }
+      expect(gaps(view, "skills", "x", AGENT_IDS, [A()])).toEqual([]);
     });
   }
 

@@ -347,6 +347,18 @@ export async function planLinks(
   const gap = (names: Iterable<string>, reason: string) =>
     plan.unchanged.push({ items: skillIds(names), reason_code: "reach_gap", reason });
   for (const a of agents) {
+    // --here moves no user-scope link, so one the repo's entry now excludes stays until a full sync. A lever hides it
+    // there only while the skill is still on at user scope.
+    if (scope !== "all") {
+      const roots = registry[a]!.skillRoots.user.map((r) => realish(expandHome(r.path)));
+      const linked = new Set(Object.keys(state.links).filter((p) => roots.includes(dirname(p))).map((p) => basename(p)));
+      const hides = new Set(registry[a]!.skillHide ? userSkills[a] : []);
+      for (const co of checkouts) {
+        const kept = [...linked].filter((s) => !visibleFor(a, co.identity).includes(s) && !hides.has(s));
+        if (!kept.length) continue;
+        gap(kept, `${agentLabel(a)} keeps ${skillIds(kept).join(", ")} in ${co.identity ?? co.path}, which their entries exclude, until a full ${NAME} sync: a --here sync does not move user-scope links`);
+      }
+    }
     if (registry[a]!.skillHide) {
       // The lever is written only in discovered checkouts, so a repo this device never scanned keeps the user link.
       const off = scope === "all" ? userSkills[a]!.filter((s) => !skillsFor(a, UNDISCOVERED).includes(s)) : [];
@@ -363,15 +375,6 @@ export async function planLinks(
       for (const co of checkouts) {
         const here = new Set(skillsFor(a, co.identity));
         for (const s of user) if (!here.has(s)) hidden.add(s);
-      }
-    } else {
-      const roots = registry[a]!.skillRoots.user.map((r) => realish(expandHome(r.path)));
-      const linked = new Set(Object.keys(state.links).filter((p) => roots.includes(dirname(p))).map((p) => basename(p)));
-      for (const co of checkouts) {
-        const here = new Set(skillsFor(a, co.identity));
-        const kept = [...user].filter((s) => !here.has(s) && linked.has(s));
-        if (!kept.length) continue;
-        gap(kept, `${agentLabel(a)} keeps ${skillIds(kept).join(", ")} in ${co.identity ?? co.path}, which their entries exclude, until a full ${NAME} sync: a --here sync does not move user-scope links`);
       }
     }
     if (hidden.size && !registry[a]!.skillRoots.project.length) {
