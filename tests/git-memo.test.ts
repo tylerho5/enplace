@@ -71,6 +71,21 @@ describe("git memo", () => {
     expect((await branchState(repo)).ahead).toBe(1);
   });
 
+  // Reftable keeps refs in .git/reftable and leaves HEAD a stub, so no file the key stamps changes on a commit.
+  it("sees a commit in a reftable repo", async (ctx) => {
+    const repo = tempDir();
+    try {
+      git(repo, "init", "-q", "-b", "main", "--ref-format=reftable");
+    } catch {
+      ctx.skip();
+    }
+    git(repo, "commit", "-q", "--allow-empty", "-m", "init");
+    expect((await branchState(repo)).head).toBe(git(repo, "rev-parse", "HEAD"));
+
+    git(repo, "commit", "-q", "--allow-empty", "-m", "second");
+    expect((await branchState(repo)).head).toBe(git(repo, "rev-parse", "HEAD"));
+  });
+
   it("sees a repo gain its first remote", async () => {
     const repo = initRepo();
     expect(await repoIdentity(repo)).toBeNull();

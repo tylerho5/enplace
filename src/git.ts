@@ -288,6 +288,8 @@ function gitDirs(repo: string): { work: string; common: string } | null {
 export function gitStateKey(repo: string, extra: string[] = []): string | null {
   const dirs = gitDirs(repo);
   if (!dirs) return null;
+  // Reftable refs live in files this key does not stamp, and its HEAD file is a fixed stub.
+  if (existsSync(join(dirs.common, "reftable"))) return null;
   let head = "";
   try {
     head = readFileSync(join(dirs.work, "HEAD"), "utf8");
