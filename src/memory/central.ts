@@ -17,7 +17,8 @@ export function centralUrl(cfg: MemoryConfig, self: string, env: Env = process.e
 
 export function mirrorDivergedAction(mirror: string, bare: string, reason: string): string {
   const m = redactUrl(mirror);
-  return `The mirror ${m} has history the hub cannot merge (${reason}); save any notes you want from it, then replace it with the hub's copy: git -C ${bare} push --force ${m} refs/heads/main:refs/heads/main, and run ${NAME} memory sync`;
+  const target = m === mirror ? m : "<the mirror URL from memory.toml>";
+  return `The mirror ${m} has history the hub cannot merge (${reason}); save any notes you want from it, then replace it with the hub's copy: git -C ${bare} push --force ${target} refs/heads/main:refs/heads/main, and run ${NAME} memory sync`;
 }
 
 const OWN_KILL = /\bgit \S+ failed: timed out\b/;

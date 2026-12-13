@@ -56,6 +56,19 @@ describe("source commands", { timeout: 30_000 }, () => {
     expect(fx.policy()).toBe(BASE_POLICY);
   });
 
+  it.each([
+    ["a bare query", "https://h.example/x.git?glpat-abcdefghij1234567890", "glpat-abcdefghij1234567890"],
+    ["a query parameter", "https://h.example/x.git?code=abc123", "abc123"],
+    ["a fragment", "https://h.example/x.git#abc123", "abc123"],
+  ])("add refusal does not print the credential in %s", async (_label, url, secret) => {
+    fx = setupCli(BASE_POLICY);
+    const r = await sh("source", "add", "matt", url, "--json", "--yes");
+    expect(r.code).toBe(2);
+    expect(r.stdout).toContain("url_has_credentials");
+    expect(r.stdout + r.stderr).not.toContain(secret);
+    expect(fx.policy()).toBe(BASE_POLICY);
+  });
+
   it("off and on", async () => {
     await added();
     expect((await sh("source", "off", "matt", "--yes")).code).toBe(0);

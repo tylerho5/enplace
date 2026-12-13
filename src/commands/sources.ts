@@ -5,7 +5,7 @@ import { setReach, writeSource } from "../policy/edit.js";
 import { everywhere, holdsTarget, nowhere, sameReach } from "../policy/reach.js";
 import { sourceUrlCredential } from "../policy/parse.js";
 import { NATIVE_AGENTS, type SourceDef, type SourceFields, type SourceMode } from "../policy/types.js";
-import { redactUrl } from "../redact.js";
+import { redactRepoArg, redactUrl } from "../redact.js";
 import { bareDir, commitsBehind, ensurePinTree, fetchSource, refHead, scanSkills, skillDirs, type FetchOutcome } from "../sources/cache.js";
 import { pluginName } from "../sources/native.js";
 import { noChange, propose } from "./change.js";
@@ -111,7 +111,7 @@ export function sourceAdd(inv: Invocation, alias: string, repo: string, f: Sourc
     if (sourceUrlCredential(repo)) {
       return refused("url_has_credentials", {
         effectNote: "None. The URL was refused.",
-        unchanged: `Source add. The URL ${redactUrl(repo)} carries a username or token`,
+        unchanged: `Source add. The URL ${redactRepoArg(repo)} carries a username or token`,
         needs: "Use an SSH URL or an https URL with a git credential helper; a token in the URL is not kept, so later syncs would fail to authenticate",
         next: "Retry with a URL that has no credentials",
       });
