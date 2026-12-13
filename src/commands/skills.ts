@@ -44,7 +44,9 @@ export function newSkill(inv: Invocation, name: string, f: TargetFlags): Promise
         created = true;
         writeFileSync(join(dir, "SKILL.md"), `---\nname: ${name}\ndescription: Describe what this skill does and when an agent should use it.\n---\n`);
       },
-      undo: () => created && rmSync(dir, { recursive: true, force: true }),
+      undo: () => {
+        if (created) rmSync(dir, { recursive: true, force: true });
+      },
       decorate: (r) => ({
         ...r,
         changed: [
