@@ -88,12 +88,14 @@ export interface Scope {
   repo: string | null;
   // a --here sync in repo a renders these scopes; the rest must keep what they loaded before it
   here: boolean;
+  // a full sync renders this place: a checkout under search_roots or a linked worktree of one
+  discovered: boolean;
 }
 
 export const SCOPES: Scope[] = [
-  { name: "checkout a", repo: REPO_A, here: true },
-  { name: "linked worktree of a", repo: REPO_A, here: true },
-  { name: "checkout b", repo: REPO_B, here: false },
-  { name: "plain folder", repo: null, here: false },
-  { name: "undiscovered repo c", repo: REPO_C, here: false },
+  { name: "checkout a", repo: REPO_A, here: true, discovered: true },
+  { name: "linked worktree of a", repo: REPO_A, here: true, discovered: true },
+  { name: "checkout b", repo: REPO_B, here: false, discovered: true },
+  { name: "plain folder", repo: null, here: false, discovered: false },
+  { name: "undiscovered repo c", repo: REPO_C, here: false, discovered: false },
 ];

@@ -15,7 +15,7 @@ import { runCommand, type Runner } from "../exec.js";
 import { EditConflictError, editFile, TrackedCheckError, TrackedPathError } from "../fsedit.js";
 import { setPath } from "../jsonedit.js";
 import { NAME } from "../name.js";
-import { agentLabel, type Change, type NeedsYou, type Unchanged } from "../output.js";
+import { agentLabel, UNDISCOVERED_SCOPE, type Change, type NeedsYou, type Unchanged } from "../output.js";
 import { blobText } from "../gitindex.js";
 import { OverlayBusyError, OverlayHandEditedError, overlayGate, overlayWriter, parkedReason } from "../overlay.js";
 import { effective, explain, repoChoice, UNDISCOVERED } from "../policy/resolve.js";
@@ -441,7 +441,7 @@ export async function planMcp(
       const off = userNames[a]!.filter((n) => !wanted(a, UNDISCOVERED).includes(n)).map((n) => `mcp:${n}`);
       if (!off.length) continue;
       plan.unchanged.push({
-        items: off, reason_code: "reach_gap", agent: a,
+        items: off, reason_code: "reach_gap", agent: a, scope: UNDISCOVERED_SCOPE,
         reason: `${agentLabel(a)} still loads ${off.join(", ")} in a repo outside search_roots that their entries exclude, because ${NAME} turns them off only in the repos it discovers`,
       });
     }

@@ -29,6 +29,10 @@ export interface Unchanged {
   scope?: string;
 }
 
+// Scopes of a note about places sync does not render: a repo outside search_roots, or that and a folder outside git.
+export const UNDISCOVERED_SCOPE = "undiscovered";
+export const OUTSIDE_SCOPE = "outside";
+
 export interface ConflictFields {
   item: string;
   agent: string;

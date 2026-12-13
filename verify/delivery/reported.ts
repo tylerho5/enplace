@@ -1,4 +1,4 @@
-import type { NeedsYou, Unchanged } from "../../src/output.js";
+import { OUTSIDE_SCOPE, UNDISCOVERED_SCOPE, type NeedsYou, type Unchanged } from "../../src/output.js";
 
 // The notes that tell the user an item may not reach an agent the way its entry says: a Needs-you naming a missing
 // lever, or an Unchanged note about a path enplace is not allowed to touch.
@@ -22,20 +22,30 @@ export interface Notes {
   unchanged: Pick<Unchanged, "reason_code" | "items" | "agent" | "scope">[];
 }
 
-// The cell a note may also cover without naming the item: the agent, the repo it runs in (null outside a repo) and
-// the item's kind.
+// The cell a note may also cover without naming the item: the agent, the repo it runs in (null outside a repo),
+// whether sync renders that place (a checkout it discovers) and the item's kind.
 export interface Cell {
   agent: string;
   repo: string | null;
+  discovered: boolean;
   kind: "skills" | "mcp";
+}
+
+// Whether a note's scope takes in the cell: a repo scope only that repo, the scopes of places sync does not render
+// only such places, and user scope or none every place.
+function inScope(scope: string | undefined, cell: Cell): boolean {
+  if (scope?.startsWith("repo:")) return scope === `repo:${cell.repo}`;
+  if (scope === OUTSIDE_SCOPE) return !cell.discovered;
+  if (scope === UNDISCOVERED_SCOPE) return !cell.discovered && cell.repo !== null;
+  return true;
 }
 
 // The reason codes of the notes about the item; `all` keeps codes outside REPORTED too.
 export function reportsOf(run: Notes, name: string, all = false, cell?: Cell): string[] {
   const keep = (code: string) => all || REPORTED.has(code);
-  // A note that names an agent or a repo scope speaks only to that agent and repo; one that names neither speaks to all.
+  // A note that names an agent or a scope speaks only to that agent and scope; one that names neither speaks to all.
   const reaches = (n: { agent?: string; scope?: string }) =>
-    !cell || ((!n.agent || n.agent === cell.agent) && (!n.scope?.startsWith("repo:") || n.scope === `repo:${cell.repo}`));
+    !cell || ((!n.agent || n.agent === cell.agent) && inScope(n.scope, cell));
   const about = (n: Notes["needsYou"][number]) =>
     reaches(n) && (names(n.action, name) || (!!cell && !!FOLDER_WIDE[n.reason_code]?.includes(cell.kind) && n.agent === cell.agent && cell.repo !== null && n.scope === `repo:${cell.repo}`));
   const codes = [

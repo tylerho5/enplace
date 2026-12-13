@@ -363,14 +363,15 @@ describe("resolved visibility matches the native files", () => {
 describe("delivery gaps the run reports", () => {
   const PLAIN = () => join(home, "plain");
   const OUTSIDE = () => join(home, "elsewhere/z");
-  interface Place { dir: string; checkout: string | null; identity: string | null; label: string }
-  const place = (dir: string, identity: string | null): Place => ({ dir, checkout: identity ? dir : null, identity, label: identity ?? "plain folder" });
+  interface Place { dir: string; checkout: string | null; identity: string | null; discovered: boolean; label: string }
+  const place = (dir: string, identity: string | null, discovered = true): Place =>
+    ({ dir, checkout: identity ? dir : null, identity, discovered, label: identity ?? "plain folder" });
   const A = () => place(a, "github.com/o/a");
-  const Z = () => place(OUTSIDE(), "github.com/o/z");
+  const Z = () => place(OUTSIDE(), "github.com/o/z", false);
   // A plain folder, a repo outside search_roots, and the discovered repos.
   const places = () => {
     mkdirSync(PLAIN(), { recursive: true });
-    return [A(), place(b, "github.com/o/b"), place(PLAIN(), null), Z()];
+    return [A(), place(b, "github.com/o/b"), place(PLAIN(), null, false), Z()];
   };
   const mkOutside = () => checkout("elsewhere/z", "git@github.com:o/z.git");
 
@@ -382,7 +383,7 @@ describe("delivery gaps the run reports", () => {
       for (const p of where) {
         const on = effective(view.policy, agent, p.identity)[kind].includes(name);
         const got = loads(agent, home, { dir: p.dir, checkout: p.checkout })[kind].has(name);
-        if (on === got || reportsOf(notes, name, false, { agent, repo: p.identity, kind }).length) continue;
+        if (on === got || reportsOf(notes, name, false, { agent, repo: p.identity, discovered: p.discovered, kind }).length) continue;
         found.push(`${agent} in ${p.label}: ${name} ${on ? "on but not loaded" : "loaded but off"}`);
       }
     }

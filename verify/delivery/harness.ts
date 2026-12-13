@@ -214,7 +214,7 @@ export async function check(env: Env): Promise<Outcome> {
             const has = after[s.name]![agent].includes(item.name);
             const kept = !!before && !s.here;
             const want = kept ? before![s.name]![agent].includes(item.name) : onAt(policy, agent, s.repo, item);
-            const cell = { agent, repo: s.repo, kind: item.kind };
+            const cell = { agent, repo: s.repo, discovered: s.discovered, kind: item.kind };
             if (has === want || reportsOf(run, item.name, false, cell).length) continue;
             const excuse = EXCUSES.find((e) => e.covers({ env, scope: s, agent, item, has, policy, start }));
             if (excuse) {
