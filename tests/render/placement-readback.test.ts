@@ -5,7 +5,9 @@ import { checkoutAt, discoverCheckouts, type Checkout, type Device } from "../..
 import { parsePolicy } from "../../src/policy/parse.js";
 import { effective } from "../../src/policy/resolve.js";
 import type { Policy } from "../../src/policy/types.js";
+import { activeAgents, loadRegistry } from "../../src/agents/registry.js";
 import { applyLinks, planLinks } from "../../src/render/links.js";
+import { renderSkillManifests } from "../../src/render/skill-manifest.js";
 import { applyMcp, planMcp } from "../../src/render/mcp.js";
 import { applyOverrides, planOverrides, planUserOverrides } from "../../src/render/overrides.js";
 import { loadState, saveState } from "../../src/state.js";
@@ -101,6 +103,11 @@ async function render(text: string, scope: string = "all"): Promise<Rendered> {
   out.needsYou.push(...links.needsYou, ...linkRes.needsYou);
   out.untouched.push(...links.unchanged, ...linkRes.unchanged);
   out.outcomes.push(...linkRes.outcomes);
+  if (scope === "all") {
+    const manifests = await renderSkillManifests(loadRegistry(policy), activeAgents(policy), state);
+    out.changed.push(...manifests.changed);
+    out.needsYou.push(...manifests.needsYou);
+  }
   const userRes = await applyOverrides(planUserOverrides(policy, state), state);
   out.changed.push(...userRes.changed);
   out.needsYou.push(...userRes.needsYou);

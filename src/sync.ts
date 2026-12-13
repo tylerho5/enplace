@@ -25,6 +25,7 @@ import { stripExternal } from "./policy/edit.js";
 import type { Policy } from "./policy/types.js";
 import { classifyRemote, commitAndPush, commitLocal, dirtyPaths, ensureIgnore, fetchFailureAction, flaggedAction, lockHolderPid, mergeMoves, pull, pushFailureAction, upstreamRef, withCommandLock, withLock, withMoves, type FollowMove, type PullState, type PushResult } from "./repo.js";
 import { applyLinks, inside, planLinks, type Action, type ExcludeAction } from "./render/links.js";
+import { renderSkillManifests } from "./render/skill-manifest.js";
 import { applyMcp, planMcp, type McpAction } from "./render/mcp.js";
 import { applyOverrides, planOverrides, planUserOverrides, type OverrideAction } from "./render/overrides.js";
 import { pluginStates } from "./render/plugin-state.js";
@@ -749,6 +750,15 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     }
     out.changed.push(...res.changed);
   });
+
+  // a manifest names a user-scope folder, so like user-scope placement it changes only in a full sync
+  if (ctx.opts.scope === "all") {
+    await unit("all", async () => {
+      const res = await renderSkillManifests(registry, agents, state);
+      renderNeeds.push(...res.needsYou);
+      out.changed.push(...res.changed);
+    }, "skill-manifests");
+  }
 
   await unit("all", async () => {
     const plan = planNative(policy, state, ctx.env);

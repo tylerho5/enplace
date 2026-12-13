@@ -22,7 +22,7 @@ description: Check a change to enplace against its verification. The delivery ch
 
 That is 8,400 cells. A run takes about four minutes.
 
-**What it assumes about the agents** (`verify/delivery/agents.ts`, top comment). Claude, Pi and Codex follow their documented loading rules as `docs/repo-items-and-overlays.md` restates them. Antigravity's rules come only from `src/agents/antigravity.ts` and are not checked against the agent itself. Linked worktrees share the main checkout's Claude local servers and Codex trust. If an agent changes how it loads skills or servers, change `agents.ts` first.
+**What it assumes about the agents** (`verify/delivery/agents.ts`, top comment). Claude, Pi and Codex follow their documented loading rules as `docs/repo-items-and-overlays.md` restates them. Antigravity's skill folders (`~/.gemini/config/skills` and the folders `~/.gemini/config/skills.json` lists) come from agy 1.5.30's bundled docs; its server and trust rules come only from `src/agents/antigravity.ts`. Linked worktrees share the main checkout's Claude local servers and Codex trust. If an agent changes how it loads skills or servers, change `agents.ts` first.
 
 **What it leaves out.** Plugins, sources and native-mode skills; more than one checkout per repo; reach forms with groups, globs or several `on` rectangles; concurrent syncs and crashes; the dashboard. `--here` cells whose user-scope placement changed are excused, because only a full sync moves user scope; the run prints that count.
 

@@ -17,9 +17,10 @@ import type { Runner } from "../../src/exec.js";
 //   folders without trust.
 // - Linked worktrees: Claude keys local-scope servers and Codex keys project trust and .codex/config.toml by the
 //   main checkout (the "checkout" MCP formats in src/surfaces.ts). That is enplace's assumption, taken here as given.
-// - Antigravity: only enplace's registry (src/agents/antigravity.ts): user skills in ~/.gemini/config/skills,
-//   project skills in .agents/skills, servers in ~/.gemini/config/mcp_config.json, no project server file, no trust
-//   gate and no per-folder off switch. None of that is checked against agy itself.
+// - Antigravity: agy 1.5.30's bundled docs: user skills in ~/.gemini/config/skills and one level into each folder the
+//   `entries` of ~/.gemini/config/skills.json name ("~/" is HOME); project skills in .agents/skills. From enplace's
+//   registry only: servers in ~/.gemini/config/mcp_config.json, no project server file, no trust gate and no
+//   per-folder off switch.
 // - Same-named copies: an agent that finds the name in any root it reads loads the skill once.
 // - Project roots are read in the start folder only. Parent folders up to HOME hold no skill folders in the fixture,
 //   and HOME's own .agents/skills is the user root.
@@ -43,7 +44,8 @@ type Gate = "pi" | "codex";
 type McpRead = "claude-user" | "claude-local" | "json" | "codex";
 
 interface Model {
-  skills: { user: string[]; project: string[]; trust?: Gate; hide?: Hide };
+  // manifest: a JSON file whose entries[].path name more user folders
+  skills: { user: string[]; project: string[]; manifest?: string; trust?: Gate; hide?: Hide };
   // project.base: where the file sits, the start folder or its main checkout
   mcp: { user?: { file: string; read: McpRead }; project?: { file: string; read: McpRead; base: "dir" | "checkout"; trust?: Gate } };
 }
@@ -62,7 +64,7 @@ export const MODELS: Record<AgentId, Model> = {
     mcp: { user: { file: ".codex/config.toml", read: "codex" }, project: { file: ".codex/config.toml", read: "codex", base: "checkout", trust: "codex" } },
   },
   antigravity: {
-    skills: { user: [".gemini/config/skills"], project: [".agents/skills"] },
+    skills: { user: [".gemini/config/skills"], project: [".agents/skills"], manifest: ".gemini/config/skills.json" },
     mcp: { user: { file: ".gemini/config/mcp_config.json", read: "json" } },
   },
 };
@@ -139,8 +141,13 @@ function servers(read: McpRead, file: string, start: Start): Record<string, Reco
 export function loads(agent: AgentId, home: string, start: Start): Loaded {
   const m = MODELS[agent];
   const project = trusted(m.skills.trust, home, start);
+  const listed = m.skills.manifest ? ((json(join(home, m.skills.manifest)).entries ?? []) as { path?: unknown }[]) : [];
+  const userDirs = [
+    ...m.skills.user.map((r) => join(home, r)),
+    ...listed.flatMap((e) => (typeof e.path === "string" && e.path.startsWith("~/") ? [join(home, e.path.slice(2))] : [])),
+  ];
   const all = [
-    ...m.skills.user.flatMap((r) => copies(join(home, r), false)),
+    ...userDirs.flatMap((d) => copies(d, false)),
     ...(project ? m.skills.project.flatMap((r) => copies(join(start.dir, r), true)) : []),
   ];
   const off = hidden(m.skills.hide, home, start);

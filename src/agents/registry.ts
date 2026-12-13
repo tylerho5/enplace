@@ -10,6 +10,8 @@ export type RootKind = "family" | "specific";
 export interface SkillRoot {
   path: string;
   kind: RootKind;
+  // A JSON file whose `entries` list must name this folder for the agent to load it (src/render/skill-manifest.ts).
+  manifest?: string;
 }
 
 export type ManualOnlyMarker =
@@ -56,6 +58,8 @@ export interface ManagedHooksLever {
 export interface AgentDef {
   id: string;
   skillRoots: { user: SkillRoot[]; project: SkillRoot[] };
+  // User skill folders an earlier build linked into, so a full sync takes those links back out.
+  retiredUserRoots?: string[];
   mcp: { user?: string; project?: string; format: string };
   hideRepoCopy?: { kind: string; file: string; key: string; match: string };
   skillHide?: SkillHideLever;
