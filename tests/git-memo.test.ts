@@ -28,8 +28,8 @@ describe("git memo", () => {
     const started = await traced(() => withGitMemo(async () => {
       for (let i = 0; i < 3; i++) expect((await checkoutAt(repo)).identity).toBe("github.com/o/app");
     }));
-    expect(started.filter((c) => c === "worktree")).toHaveLength(1);
-    expect(started.filter((c) => c === "config")).toHaveLength(1);
+    // The worktree list is read from git's files, so the identity read is the one launch a checkout read still starts.
+    expect(started).toEqual(["config"]);
   });
 
   it("reads a checkout again after the run adds a worktree", async () => {
@@ -47,7 +47,7 @@ describe("git memo", () => {
       await checkoutAt(repo);
       await checkoutAt(repo);
     });
-    expect(started.filter((c) => c === "worktree")).toHaveLength(2);
+    expect(started).toEqual(["config", "config"]);
   });
 
   // The cache outside a run keys on the git files, so a write through the git binary, not runGit, still lands.
