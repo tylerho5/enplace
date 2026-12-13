@@ -458,6 +458,10 @@ async function preflightTakenOver(state: State, file: string, rec: Overlay, e: I
       putOverlay(state, file, { ...rec, parked: { head, why: "upstream" } });
       return;
     }
+    if (rec.parked.why !== "manual" && rawHash(file) !== rec.wrote && (await contentBlob(wt, rel)) !== e.blob) {
+      report.needsYou.push({ reason_code: "tracked_file_dirty", action: `${file} was changed after the pull and git sees the change, so ${NAME} did not put your local edit back. Commit or discard the change git shows, then sync again; your stored local edit is kept and returns after that.` });
+      return;
+    }
     return reapply(state, file, rec.parked.why === "manual" && e.blob === rec.base ? await folded(state, file, rec) : rec, e, report);
   }
   if (!e.flag) {

@@ -639,6 +639,23 @@ describe("a file you marked skip-worktree and handed over with take-over", () =>
     expect(flagged()).toBe(true);
   }, 60_000);
 
+  it("keeps the file parked and says so when it is edited after the pull and before sync", async () => {
+    await takeOver();
+    await render();
+    up.commit({ ".pi/settings.json": `{\n  "theme": "dark",\n  "model": "x"\n}\n` });
+    git(repo, "fetch", "-q");
+    await render();
+    expect(tryGit(repo, "pull", "-q")).toBeNull();
+    const edited = `{\n  "theme": "dark",\n  "model": "git-visible"\n}\n`;
+    write(piFile(), edited);
+    const { needsYou } = await render();
+    expect(codes(needsYou)).toEqual(["tracked_file_dirty"]);
+    expect(read(piFile())).toBe(edited);
+    expect(flagged()).toBe(false);
+    expect(readOverlay(loadState(), piFile())?.parked).toBeDefined();
+    expect(readOverlay(loadState(), piFile())?.yours).toBeDefined();
+  }, 60_000);
+
   it("keeps the repo's value where the repo changed what you changed, and says so", async () => {
     await takeOver();
     write(piFile(), `{\n  "theme": "light",\n  "editor": "vim"\n}\n`);

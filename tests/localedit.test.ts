@@ -62,6 +62,11 @@ describe("localEdits and replay, TOML", () => {
     expect(replay(".codex/config.toml", `${committed}\n[x]\ny = 1\n`, mine).text).toBe(`model = "b"\n\n[mcp_servers.db]\ncommand = "db"\n\n[x]\ny = 1\n`);
   });
 
+  it("keeps an edit to the top-of-file block while enplace owns an entry", () => {
+    const mine = localEdits(".codex/config.toml", committed, `${committed.replace('"a"', '"b"')}\n${region}`, [{ at: ["mcp_servers"], entry: "ours" }]);
+    expect(mine.map((e) => e.path)).toEqual([[]]);
+  });
+
   it("refuses an array of tables, which it cannot split", () => {
     expect(() => localEdits(".codex/config.toml", committed, `${committed}[[a]]\nb = 1\n`)).toThrow(/array of tables/);
   });
