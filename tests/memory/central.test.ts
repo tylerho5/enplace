@@ -31,6 +31,11 @@ describe("mirrorDivergedAction", () => {
     expect(a).toContain("push --force git@git.example:team/notes.git refs/heads/main");
   });
 
+  it("prints a runnable push command for an ssh mirror whose userinfo is a bare login", () => {
+    const a = mirrorDivergedAction("ssh://git@git.example/team/notes.git", "/hub/memory.git", "unrelated histories");
+    expect(a).toContain("push --force ssh://git@git.example/team/notes.git refs/heads/main");
+  });
+
   it("names the configured mirror instead of printing a masked URL", () => {
     const a = mirrorDivergedAction("https://bot:s3cr3t@git.example/notes.git?token=abc123", "/hub/memory.git", "unrelated histories");
     expect(a).not.toMatch(/s3cr3t|abc123/);
