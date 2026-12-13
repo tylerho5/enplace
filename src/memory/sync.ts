@@ -9,7 +9,7 @@ import { needs, note, quoteArg, result } from "../commands/common.js";
 import { checkoutAt, discoverCheckouts, type Checkout, type Device } from "../device.js";
 import { loadState, seenCheckouts } from "../state.js";
 import { runCommand, type Runner } from "../exec.js";
-import { failure, gitBin, gitEnv, runGit, type GitResult } from "../git.js";
+import { failure, gitBin, gitEnv, memoGitState, runGit, type GitResult } from "../git.js";
 import { appendJournal, utc, type JournalEvent } from "../journal.js";
 import { NAME } from "../name.js";
 import { skippedResult, type Change, type NeedsYou, type Result, type Unchanged } from "../output.js";
@@ -69,9 +69,13 @@ async function network(clone: string, args: string[], timeoutMs: number, env?: E
   return runGit(clone, args, env ? { timeoutMs, env } : { timeoutMs }).catch((e: unknown) => ({ status: -1, stdout: "", stderr: message(e) }));
 }
 
-async function head(clone: string, ref = "HEAD"): Promise<string | null> {
-  const r = await runGit(clone, ["rev-parse", "-q", "--verify", `${ref}^{commit}`]);
-  return r.status === 0 ? r.stdout : null;
+// HEAD and remote-tracking refs are in gitStateKey, so a repeat read between writes costs a stat; a bare sha is not.
+function head(clone: string, ref = "HEAD"): Promise<string | null> {
+  const read = async () => {
+    const r = await runGit(clone, ["rev-parse", "-q", "--verify", `${ref}^{commit}`]);
+    return r.status === 0 ? r.stdout : null;
+  };
+  return ref === "HEAD" || ref.startsWith("refs/remotes/") ? memoGitState(clone, `memory-head\0${ref}`, read) : read();
 }
 
 const count = async (clone: string, range: string, ...flags: string[]) =>
