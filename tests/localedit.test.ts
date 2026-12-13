@@ -67,6 +67,13 @@ describe("localEdits and replay, TOML", () => {
     expect(mine.map((e) => e.path)).toEqual([[]]);
   });
 
+  it("replays an edit read back from state, as plain JSON, without a false conflict", () => {
+    const stored = JSON.parse(JSON.stringify(localEdits(".codex/config.toml", committed, `x = 1\n${committed}`)));
+    const r = replay(".codex/config.toml", committed, stored);
+    expect(r.conflicts).toEqual([]);
+    expect(r.text).toBe(`x = 1\n${committed}`);
+  });
+
   it("refuses an array of tables, which it cannot split", () => {
     expect(() => localEdits(".codex/config.toml", committed, `${committed}[[a]]\nb = 1\n`)).toThrow(/array of tables/);
   });

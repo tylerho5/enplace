@@ -122,6 +122,8 @@ interface Block {
 }
 
 const bare = (l: string) => l.replace(/\r?\n$/, "");
+// The TOML parser makes null-prototype objects and dates, which never deep-equal an edit read back from state.
+const plain = (v: unknown): unknown => JSON.parse(JSON.stringify(v)) as unknown;
 
 function tablePath(inner: string): string[] {
   const path: string[] = [];
@@ -146,7 +148,7 @@ function tomlBlocks(text: string): { lines: string[]; blocks: Map<string, Block>
     for (const k of cur.path) value = isObj(value) ? value[k] : undefined;
     const key = JSON.stringify(cur.path);
     if (blocks.has(key)) throw new FormatError(`[${cur.path.join(".")}] appears twice, so ${NAME} cannot tell your edit apart`);
-    blocks.set(key, { path: cur.path, start: cur.start, end, text: body, value: value ?? {} });
+    blocks.set(key, { path: cur.path, start: cur.start, end, text: body, value: plain(value ?? {}) });
     cur = null;
   };
   for (let i = 0; i < lines.length; i++) {

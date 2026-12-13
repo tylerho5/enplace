@@ -851,6 +851,24 @@ repos = ["github.com/o/app"]
       expect(flaggedAt(".mcp.json")).toBe(true);
       expect(readOverlay(state, file)).toBeNull();
     }, 60_000);
+
+    it("keeps your table and top-level key in a tracked Codex config beside enplace's region, and hands back without it", async () => {
+      up.commit({ ".codex/config.toml": `[mcp_servers.team]\ncommand = "team"\n` });
+      git(repo, "pull", "-q");
+      const mine = `model = "mine"\n\n[mcp_servers.team]\ncommand = "team"\n\n[profiles.mine]\nx = 1\n`;
+      write(join(home, ".codex/config.toml"), `[projects.${JSON.stringify(repo)}]\ntrust_level = "trusted"\n`);
+      await takeOverFile(".codex/config.toml", mine);
+      await renderMcp("codex");
+      const file = join(repo, ".codex/config.toml");
+      expect(read(file)).toContain("mcp_servers.ctx");
+      expect(read(file)).toContain('model = "mine"');
+      expect(read(file)).toContain("[profiles.mine]");
+      const state = loadState();
+      expect(await handBack(state, file)).toBe(true);
+      saveState(state);
+      expect(read(file)).toBe(mine);
+      expect(flaggedAt(".codex/config.toml")).toBe(true);
+    }, 60_000);
   });
 
   it("refuses a file you did not mark skip-worktree", async () => {
