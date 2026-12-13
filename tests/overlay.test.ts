@@ -649,6 +649,53 @@ describe("editFile with an overlay", () => {
     expect(readdirSync(join(repo, ".pi"))).toEqual(["settings.json"]);
   });
 
+  it("tells a first-time hand edit to commit or discard it, since park has no record to act on", async () => {
+    const state = loadState();
+    const gate = await overlayGate(repo, piFile(), state);
+    if (gate.kind !== "overlay") throw new Error(`expected an overlay gate, got ${gate.kind}`);
+    write(piFile(), `{\n  "theme": "light"\n}\n`);
+    const err = await editFile(piFile(), () => "{}\n", { overlay: overlayWriter(state, piFile(), gate) }).catch((e) => e);
+    expect(err).toBeInstanceOf(OverlayHandEditedError);
+    expect(err.message).toContain("Commit or discard the change, then sync again.");
+    expect(err.message).not.toContain("park");
+  });
+
+  it("tells a hand edit over an existing overlay to commit, discard or park it", async () => {
+    const state = loadState();
+    const wrote = createHash("sha256").update("old\n").digest("hex");
+    state.keys[`overlay:${piFile()}`] = JSON.stringify({ worktree: repo, rel: ".pi/settings.json", base: "x", wrote });
+    write(piFile(), `{\n  "theme": "light"\n}\n`);
+    const write2 = overlayWriter(state, piFile(), { worktree: repo, rel: ".pi/settings.json", base: "x" });
+    const err = await editFile(piFile(), () => "{}\n", { overlay: write2 }).catch((e) => e);
+    expect(err).toBeInstanceOf(OverlayHandEditedError);
+    expect(err.message).toContain("park");
+  });
+
+  it("does not claim where git's version came from when the file matches the index", async () => {
+    const state = loadState();
+    const gate = await overlayGate(repo, piFile(), state);
+    if (gate.kind !== "overlay") throw new Error(`expected an overlay gate, got ${gate.kind}`);
+    write(piFile(), `{\n  "theme": "light"\n}\n`);
+    git(repo, "add", "--", ".pi/settings.json");
+    const err = await editFile(piFile(), () => "{}\n", { overlay: overlayWriter(state, piFile(), gate) }).catch((e) => e);
+    expect(err).toBeInstanceOf(OverlayHandEditedError);
+    expect(err.message).toContain("now matches git's version, which changed while");
+    expect(err.message).not.toContain("from the repo");
+    expect(flagged()).toBe(false);
+  });
+
+  it("reports a file deleted between plan and apply as needing you, with no flag set", async () => {
+    const { policy } = parsePolicy(POLICY, readdirSync(lib));
+    const state = loadState();
+    const plan = await planOverrides(policy, device(), await checkoutAt(repo), state);
+    rmSync(piFile());
+    const res = await applyOverrides(plan.actions, state);
+    expect(codes(res.needsYou)).toEqual(["overlay_hand_edited"]);
+    expect(res.outcomes).toContainEqual(expect.objectContaining({ reason_code: "overlay_hand_edited", agent: "pi", scope: "repo:github.com/o/app" }));
+    expect(flagged()).toBe(false);
+    expect(readOverlay(state, piFile())).toBeNull();
+  });
+
   it("reports a hand edit made between plan and apply as needing you, and keeps it", async () => {
     const { policy } = parsePolicy(POLICY, readdirSync(lib));
     const state = loadState();
