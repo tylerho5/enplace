@@ -114,7 +114,7 @@ describe("worktrees", () => {
       await listWorktrees(repo);
       await listWorktrees(wt);
       await commonGitDir(wt);
-      await gitPath(wt, "hooks");
+      await gitPath(wt, "info/exclude");
     } finally {
       delete process.env.GIT_TRACE2_EVENT;
     }

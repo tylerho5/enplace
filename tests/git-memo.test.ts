@@ -41,13 +41,13 @@ describe("git memo", () => {
     });
   });
 
-  it("reads a checkout fresh outside a run", async () => {
+  it("reads a checkout once outside a run", async () => {
     const repo = initRepo({ origin: "git@github.com:o/app.git" });
     const started = await traced(async () => {
       await checkoutAt(repo);
       await checkoutAt(repo);
     });
-    expect(started).toEqual(["config", "config"]);
+    expect(started).toEqual(["config"]);
   });
 
   // The cache outside a run keys on the git files, so a write through the git binary, not runGit, still lands.

@@ -27,8 +27,8 @@ export async function listWorktrees(repo: string, opts?: GitOptions): Promise<st
   return at ? at.list : gitListWorktrees(repo, opts);
 }
 
-// git keeps these paths in the common dir of every worktree, and enplace asks for nothing else (gitrepository-layout(5)).
-const IN_COMMON = new Set(["hooks", "info/exclude"]);
+// git resolves both of these without reading config: core.hooksPath moves `hooks`, so that one asks git.
+const IN_COMMON = new Set(["info/exclude"]);
 
 // Reading git's files gives git's answer only for the default binary and environment.
 const answersItself = (opts?: GitOptions) => (!opts?.bin || opts.bin === "git") && !opts?.env && !opts?.configIdentity;
