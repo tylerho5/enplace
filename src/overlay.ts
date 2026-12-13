@@ -6,7 +6,7 @@ import { editFile } from "./fsedit.js";
 import { runGit, type GitResult } from "./git.js";
 import { indexKey, indexView } from "./gitindex.js";
 import { appendJournal, utc } from "./journal.js";
-import { localEdits, replay, supported, type Conflict, type LocalEdit, type Owned } from "./localedit.js";
+import { localEdits, replay, shownPath, supported, type Conflict, type LocalEdit, type Owned } from "./localedit.js";
 import { NAME } from "./name.js";
 import type { NeedsYou, Unchanged } from "./output.js";
 import { saveState, type State } from "./state.js";
@@ -318,7 +318,7 @@ async function writeYours(file: string, rec: Overlay): Promise<{ text: string; e
 export const conflictNeeds = (file: string, conflicts: Conflict[]): NeedsYou[] =>
   conflicts.map((c) => ({
     reason_code: "local_edit_conflict",
-    action: `The repo changed ${c.path.join(".") || "the top level"} in ${file}, and so did your local edit. ${NAME} kept the repo's value and dropped yours; edit the file again if you still want it.`,
+    action: `The repo changed ${shownPath(c.path) || "the top level"} in ${file}, and so did your local edit. ${NAME} kept the repo's value and dropped yours; edit the file again if you still want it.`,
   }));
 
 // Takes enplace's edit out of a file: the repo's version comes back when the content is what enplace wrote

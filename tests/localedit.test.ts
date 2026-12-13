@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { localEdits, replay } from "../src/localedit.js";
+import { localEdits, replay, shownPath } from "../src/localedit.js";
 
 const j = (o: unknown) => `${JSON.stringify(o, null, 2)}\n`;
 const base = { mcpServers: { db: { command: "db" }, lint: { command: "lint" } } };
@@ -64,14 +64,78 @@ describe("localEdits and replay, TOML", () => {
 
   it("keeps an edit to the top-of-file block while enplace owns an entry", () => {
     const mine = localEdits(".codex/config.toml", committed, `${committed.replace('"a"', '"b"')}\n${region}`, [{ at: ["mcp_servers"], entry: "ours" }]);
+    expect(mine.map((e) => e.path)).toEqual([["#key", "model"]]);
+  });
+
+  it("merges top-level keys one by one, so a repo-added key is not a conflict", () => {
+    const mine = localEdits(".codex/config.toml", committed, committed.replace('"a"', '"b"'));
+    const repo = `approval_policy = "never"\n${committed}`;
+    const r = replay(".codex/config.toml", repo, mine);
+    expect(r.conflicts).toEqual([]);
+    expect(r.text).toBe(repo.replace('"a"', '"b"'));
+  });
+
+  it("keeps the repo's value and reports only that key when both changed model", () => {
+    const disk = committed.replace('"a"', '"b"').replace('model', 'mine = 1\nmodel');
+    const mine = localEdits(".codex/config.toml", committed, disk);
+    const repo = `approval_policy = "never"\n${committed.replace('"a"', '"c"')}`;
+    const r = replay(".codex/config.toml", repo, mine);
+    expect(r.conflicts).toEqual([{ path: ["#key", "model"], yours: "b", repo: "c" }]);
+    expect(r.text).toBe(repo.replace('"c"\n', '"c"\nmine = 1\n'));
+  });
+
+  it("puts a new top-level key before the first table, and removes one you removed", () => {
+    const mine = localEdits(".codex/config.toml", committed, committed.replace("model", "sandbox = 1\nmodel"));
+    expect(replay(".codex/config.toml", `${committed}\n[x]\ny = 1\n`, mine).text).toBe(`model = "a"\nsandbox = 1\n\n[mcp_servers.db]\ncommand = "db"\n\n[x]\ny = 1\n`);
+    const crlf = committed.replace(/\n/g, "\r\n");
+    const added = localEdits(".codex/config.toml", crlf, crlf.replace("\r\n\r\n", "\r\nsandbox = 1\r\n\r\n"));
+    expect(replay(".codex/config.toml", crlf, added).text).toBe(crlf.replace("\r\n\r\n", "\r\nsandbox = 1\r\n\r\n"));
+    const gone = localEdits(".codex/config.toml", committed, committed.replace('model = "a"\n', ""));
+    expect(replay(".codex/config.toml", committed, gone).text).toBe(committed.replace('model = "a"\n', ""));
+  });
+
+  it("round-trips a multi-line array top-level value with the comment above it", () => {
+    const base = 'model = "a"\n\n# tools\nlist = [\n  "x",\n  "y",\n]\n\n[t]\nk = 1\n';
+    const disk = base.replace('"y"', '"z"');
+    const mine = localEdits(".codex/config.toml", base, disk);
+    expect(mine).toMatchObject([{ path: ["#key", "list"], text: '# tools\nlist = [\n  "x",\n  "z",\n]\n' }]);
+    const r = replay(".codex/config.toml", `${base}\n[u]\nv = 1\n`, mine);
+    expect(r.conflicts).toEqual([]);
+    expect(r.text).toBe(`${disk}\n[u]\nv = 1\n`);
+  });
+
+  it("keeps the top of the file as one chunk when dotted keys do not split cleanly", () => {
+    const base = 'a.b = 1\na.c = 2\nmodel = "a"\n\n[t]\nk = 1\n';
+    const mine = localEdits(".codex/config.toml", base, base.replace('"a"', '"b"'));
     expect(mine.map((e) => e.path)).toEqual([[]]);
+    expect(replay(".codex/config.toml", `${base}\n[u]\nv = 1\n`, mine).text).toBe(`${base.replace('"a"', '"b"')}\n[u]\nv = 1\n`);
   });
 
   it("replays an edit read back from state, as plain JSON, without a false conflict", () => {
     const stored = JSON.parse(JSON.stringify(localEdits(".codex/config.toml", committed, `x = 1\n${committed}`)));
     const r = replay(".codex/config.toml", committed, stored);
     expect(r.conflicts).toEqual([]);
-    expect(r.text).toBe(`x = 1\n${committed}`);
+    expect(r.text).toBe(committed.replace('model = "a"\n', 'model = "a"\nx = 1\n'));
+  });
+
+  it("replays a top-level key edit read back from state, as plain JSON, without a false conflict", () => {
+    const repo = 'model = "a"\nflags = { x = 1 }\n\n[t]\ny = 1\n';
+    const stored = JSON.parse(JSON.stringify(localEdits(".codex/config.toml", repo, repo.replace("x = 1", "x = 2"))));
+    expect(replay(".codex/config.toml", repo, stored)).toMatchObject({ conflicts: [], text: repo.replace("x = 1", "x = 2") });
+  });
+
+  it("replays a top-of-file edit that does not split onto a repo version that does, when the repo changed only a table", () => {
+    const repo = 'a.b = 1\nmodel = "a"\n\n[t]\ny = 1\n';
+    const mine = localEdits(".codex/config.toml", repo, repo.replace("a.b = 1\n", "a.b = 1\na.c = 2\n"));
+    expect(mine.map((e) => e.path)).toEqual([[]]);
+    const r = replay(".codex/config.toml", `${repo}\n[u]\nz = 1\n`, JSON.parse(JSON.stringify(mine)));
+    expect(r.conflicts).toEqual([]);
+    expect(r.text).toContain("a.c = 2");
+  });
+
+  it("names a top-level key in a conflict by the key alone", () => {
+    expect(shownPath(["#key", "model"])).toBe("model");
+    expect(shownPath(["mcp_servers", "db"])).toBe("mcp_servers.db");
   });
 
   it("refuses an array of tables, which it cannot split", () => {

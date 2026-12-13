@@ -136,16 +136,67 @@ function tablePath(inner: string): string[] {
   return path;
 }
 
-// The tables outside enplace's region, each as the lines that hold it; the lines before the first table are the root.
-function tomlBlocks(text: string): { lines: string[]; blocks: Map<string, Block> } {
+// A top-level key is a chunk at path [ROOT_KEY, name]; a table path never starts with this marker unless a table is quoted to look like it.
+const ROOT_KEY = "#key";
+const KEY_PART = `(?:[A-Za-z0-9_-]+|"(?:[^"\\\\]|\\\\.)*"|'[^']*')`;
+const KEY_LINE = new RegExp(`^\\s*${KEY_PART}(?:\\s*\\.\\s*${KEY_PART})*\\s*=`);
+const isRootKey = (p: readonly string[]) => p[0] === ROOT_KEY;
+// A chunk's path as a person reads it: a top-level key by its name.
+export const shownPath = (p: readonly string[]): string => (isRootKey(p) ? p.slice(1) : p).join(".");
+const isComment = (l: string) => bare(l).trim().startsWith("#");
+
+// One chunk per top-level key: its lines and the comment lines directly above. Null when the keys do not split cleanly,
+// so the caller keeps the whole top-of-file block as one chunk.
+function rootChunks(lines: string[], end: number, whole: unknown): Block[] | null {
+  const starts: number[] = [];
+  for (let i = 0; i < end; i++) if (KEY_LINE.test(lines[i]!)) starts.push(i);
+  if (!starts.length) return null;
+  const from = starts.map((s, n) => {
+    let c = s;
+    while (c > (n ? starts[n - 1]! + 1 : 0) && isComment(lines[c - 1]!)) c--;
+    return c;
+  });
+  const out: Block[] = [];
+  const merged: Record<string, unknown> = Object.create(null);
+  for (let n = 0; n < starts.length; n++) {
+    let e = n + 1 < starts.length ? from[n + 1]! : end;
+    while (e > starts[n]! + 1 && (bare(lines[e - 1]!).trim() === "" || isComment(lines[e - 1]!))) e--;
+    const body = lines.slice(from[n], e).join("");
+    let one: unknown;
+    try {
+      one = parseTomlText(body);
+    } catch {
+      return null;
+    }
+    const keys = isObj(one) ? Object.keys(one) : [];
+    if (keys.length !== 1 || keys[0]! in merged) return null;
+    merged[keys[0]!] = (one as Record<string, unknown>)[keys[0]!];
+    out.push({ path: [ROOT_KEY, keys[0]!], start: from[n]!, end: e, text: body, value: plain(merged[keys[0]!]) });
+  }
+  return isDeepStrictEqual(merged, whole) ? out : null;
+}
+
+// The tables outside enplace's region, each as the lines that hold it; the lines before the first table are the root,
+// one chunk per top-level key (`split`), or one chunk for all of it when the keys do not split cleanly.
+function tomlBlocks(text: string, perKey = true): { lines: string[]; blocks: Map<string, Block>; split: boolean } {
   const lines = text.split(/(?<=\n)/);
   const blocks = new Map<string, Block>();
+  let split = true;
   let cur: { path: string[]; start: number } | null = { path: [], start: 0 };
   const close = (end: number) => {
     if (!cur) return;
     const body = lines.slice(cur.start, end).join("");
     let value: unknown = parseTomlText(body);
     for (const k of cur.path) value = isObj(value) ? value[k] : undefined;
+    if (cur.path.length === 0 && isObj(value) && Object.keys(value).length) {
+      const chunks = perKey ? rootChunks(lines, end, value) : null;
+      if (chunks) {
+        for (const c of chunks) blocks.set(JSON.stringify(c.path), c);
+        cur = null;
+        return;
+      }
+      split = false;
+    }
     const key = JSON.stringify(cur.path);
     if (blocks.has(key)) throw new FormatError(`[${cur.path.join(".")}] appears twice, so ${NAME} cannot tell your edit apart`);
     blocks.set(key, { path: cur.path, start: cur.start, end, text: body, value: plain(value ?? {}) });
@@ -166,13 +217,18 @@ function tomlBlocks(text: string): { lines: string[]; blocks: Map<string, Block>
     cur = { path: tablePath(m[1]!), start: i };
   }
   close(lines.length);
-  return { lines, blocks };
+  return { lines, blocks, split };
 }
 
 const toml: Format = {
   diff(committed, disk, owned) {
-    const a = tomlBlocks(committed).blocks;
-    const b = tomlBlocks(disk).blocks;
+    let { blocks: a, split } = tomlBlocks(committed);
+    let { blocks: b, split: splitB } = tomlBlocks(disk);
+    // Compare the top of both files the same way: key by key only when both files split.
+    if (split !== splitB) {
+      a = tomlBlocks(committed, false).blocks;
+      b = tomlBlocks(disk, false).blocks;
+    }
     const out: LocalEdit[] = [];
     for (const k of new Set([...a.keys(), ...b.keys()])) {
       const was = a.get(k);
@@ -187,7 +243,19 @@ const toml: Format = {
     }
     return out;
   },
-  valueAt: (text, path) => tomlBlocks(text).blocks.get(JSON.stringify(path))?.value,
+  valueAt(text, path) {
+    const { blocks } = tomlBlocks(text);
+    const at = blocks.get(JSON.stringify(path));
+    if (at) return at.value;
+    const whole = blocks.get("[]")?.value;
+    // This text keeps its top-level keys as one chunk, or you edited it as one: compare against what the other form holds.
+    if (isRootKey(path)) return isObj(whole) && path[1]! in whole ? { "(top-level keys, not split)": whole } : undefined;
+    if (path.length === 0) {
+      const keys = [...blocks.values()].filter((b) => isRootKey(b.path));
+      return keys.length ? Object.fromEntries(keys.map((b) => [b.path[1]!, b.value])) : undefined;
+    }
+    return undefined;
+  },
   put(text, e) {
     const { lines, blocks } = tomlBlocks(text);
     const eol = text.includes("\r\n") ? "\r\n" : "\n";
@@ -196,6 +264,17 @@ const toml: Format = {
     const at = blocks.get(JSON.stringify(e.path));
     if (at) return [...lines.slice(0, at.start), body, ...lines.slice(at.end)].join("");
     if (e.now === undefined) return text;
+    const keys = [...blocks.values()].filter((b) => isRootKey(b.path)).sort((x, y) => x.start - y.start);
+    if (isRootKey(e.path) || (e.path.length === 0 && keys.length)) {
+      const rest = [...lines];
+      // A whole-root edit lands where the first key chunk was; a new key goes after the last chunk, else at the top.
+      const idx = e.path.length === 0 ? (keys[0]?.start ?? 0) : (keys.at(-1)?.end ?? 0);
+      if (e.path.length === 0) for (const k of [...keys].reverse()) rest.splice(k.start, k.end - k.start);
+      const glue = idx > 0 && !rest[idx - 1]!.endsWith("\n") ? eol : "";
+      const gap = !keys.length && /^\s*\[/.test(rest[0] ?? "") ? eol : "";
+      rest.splice(idx, 0, glue + body + gap);
+      return rest.join("");
+    }
     if (e.path.length === 0) return body + text;
     const lead = text === "" ? "" : text.endsWith("\n") ? eol : eol + eol;
     return text + lead + body.replace(/(\r?\n\s*)+$/, eol);

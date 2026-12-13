@@ -109,7 +109,7 @@ enplace take-over .mcp.json          # JSON or TOML files
 enplace take-over --undo .mcp.json   # hand it back
 ```
 
-`take-over` splits the file into what the repo commits and what your local edit changes. In JSON that is each differing value; an array is one value, except a list `enplace` writes into (such as Pi's `skills`), which goes entry by entry. In TOML it is each `[table]` and the top-level keys. The entries `enplace` writes, as it records them, never count as yours. From then on:
+`take-over` splits the file into what the repo commits and what your local edit changes. In JSON that is each differing value; an array is one value, except a list `enplace` writes into (such as Pi's `skills`), which goes entry by entry. In TOML it is each `[table]`, and each top-level key is its own chunk. The entries `enplace` writes, as it records them, never count as yours. From then on:
 
 - `enplace` writes its own entries in the file. A later hand edit counts as yours, never as `overlay_hand_edited`. Lines inside the `enplace` region of a Codex `config.toml` are `enplace`'s.
 - When upstream changes the file, the next sync puts the repo's version back and clears the flag so `git pull` works. After the pull it applies your edits to the new version, sets the flag again, and lets render add `enplace`'s entries.
