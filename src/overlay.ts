@@ -583,7 +583,8 @@ export async function inspectOverlays(state: State, inScope: (wt: string) => boo
     if (await upstreamChanged(rec.worktree, rec.rel, rec.base)) {
       const e = await indexEntry(rec.worktree, rec.rel);
       const handEdited = !rec.yours && !!e && rawHash(file) !== rec.wrote && (await contentBlob(rec.worktree, rec.rel)) !== e.blob;
-      const run = handEdited ? `Run ${NAME} park ${file}` : `Run ${NAME} sync --here or ${NAME} park ${file}`;
+      // A manual park of a taken-over file keeps your edit and the flag, so only sync's upstream park unblocks the pull.
+      const run = handEdited ? `Run ${NAME} park ${file}` : rec.yours ? `Run ${NAME} sync --here` : `Run ${NAME} sync --here or ${NAME} park ${file}`;
       report.needsYou.push({
         reason_code: "overlay_blocks_pull",
         action: `${file} changed upstream, so git pull in ${rec.worktree} will refuse with "local changes would be overwritten" while git status looks clean. ${run}, then pull.`,

@@ -670,6 +670,17 @@ describe("a file you marked skip-worktree and handed over with take-over", () =>
     expect(JSON.parse(read(piFile()))).toEqual({ theme: "solarized", editor: "vim", skills: ["!pr"] });
   }, 60_000);
 
+  it("tells you to sync, not park, when a taken-over file changed upstream", async () => {
+    await takeOver();
+    await render();
+    up.commit({ ".pi/settings.json": `{\n  "theme": "dark",\n  "model": "x"\n}\n` });
+    git(repo, "fetch", "-q");
+    const { needsYou } = await inspectOverlays(loadState(), () => true);
+    const blocks = needsYou.find((n) => n.reason_code === "overlay_blocks_pull");
+    expect(blocks?.action).toContain("sync --here");
+    expect(blocks?.action).not.toContain("park");
+  }, 60_000);
+
   it("takes a hand edit after enplace's write as yours, and keeps it through a pull", async () => {
     await takeOver();
     await render();

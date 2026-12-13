@@ -161,7 +161,7 @@ const COMMANDS: CommandSpec[] = [
   { name: "status", description: "Check rendered config against the policy", handler: (inv) => statusCommand(inv) },
   {
     name: "park", args: "[files...]", options: [["--all", "Every overlay on this device"], ["--undo", "Let parked overlays return at the next sync"]],
-    description: "Take enplace's edits out of tracked files so git sees them again",
+    description: "Take enplace's edits out of tracked files so git sees them again. A file you took over keeps your local edit and flag, so parking it does not unblock a pull; sync --here does",
     handler: (inv, files, o) => parkCommand(inv, files, { all: !!o.all, undo: !!o.undo }),
   },
   {
