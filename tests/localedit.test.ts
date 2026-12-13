@@ -1,0 +1,68 @@
+import { describe, expect, it } from "vitest";
+import { localEdits, replay } from "../src/localedit.js";
+
+const j = (o: unknown) => `${JSON.stringify(o, null, 2)}\n`;
+const base = { mcpServers: { db: { command: "db" }, lint: { command: "lint" } } };
+
+describe("localEdits and replay, JSON", () => {
+  it("carries an added server across a repo change that appends another and reindents", () => {
+    const mine = localEdits(".mcp.json", j(base), j({ mcpServers: { ...base.mcpServers, mine: { command: "m" } } }));
+    expect(mine).toEqual([{ path: ["mcpServers", "mine"], was: undefined, now: { command: "m" } }]);
+    const repo = `${JSON.stringify({ mcpServers: { ...base.mcpServers, team: { command: "t" } } }, null, 4)}\n`;
+    const r = replay(".mcp.json", repo, mine);
+    expect(r.conflicts).toEqual([]);
+    expect(JSON.parse(r.text).mcpServers).toEqual({ ...base.mcpServers, team: { command: "t" }, mine: { command: "m" } });
+    expect(r.text).toContain('\n        "mine": {\n            "command": "m"');
+  });
+
+  it("keeps the repo's value where you and the repo changed the same one, and applies the rest", () => {
+    const mine = localEdits(".mcp.json", j(base), j({ mcpServers: { db: { command: "mydb" }, lint: { command: "lint" }, x: { command: "x" } } }));
+    const r = replay(".mcp.json", j({ mcpServers: { db: { command: "teamdb" }, lint: { command: "lint" } } }), mine);
+    expect(r.conflicts).toEqual([{ path: ["mcpServers", "db", "command"], yours: "mydb", repo: "teamdb" }]);
+    expect(JSON.parse(r.text).mcpServers).toEqual({ db: { command: "teamdb" }, lint: { command: "lint" }, x: { command: "x" } });
+  });
+
+  it("drops an edit the repo has since made itself, and leaves out paths enplace wrote", () => {
+    const disk = j({ mcpServers: { ...base.mcpServers, mine: { command: "m" }, ours: { command: "o" } } });
+    const mine = localEdits(".mcp.json", j(base), disk, [["mcpServers", "ours"]]);
+    expect(mine.map((e) => e.path)).toEqual([["mcpServers", "mine"]]);
+    expect(replay(".mcp.json", j({ mcpServers: { ...base.mcpServers, mine: { command: "m" } } }), mine).edits).toEqual([]);
+  });
+
+  it("removes a server you removed", () => {
+    const mine = localEdits(".mcp.json", j(base), j({ mcpServers: { db: base.mcpServers.db } }));
+    expect(JSON.parse(replay(".mcp.json", j(base), mine).text)).toEqual({ mcpServers: { db: { command: "db" } } });
+  });
+});
+
+describe("localEdits and replay, TOML", () => {
+  const committed = 'model = "a"\n\n[mcp_servers.db]\ncommand = "db"\n';
+  const region = "# enplace managed region begin\n[mcp_servers.ours]\ncommand = \"o\"\n# enplace managed region end\n";
+
+  it("carries your table, comments kept, across a repo change that appends another table", () => {
+    const disk = `${committed}\n# my server\n[mcp_servers.mine]\ncommand = "m"\n\n${region}`;
+    const mine = localEdits(".codex/config.toml", committed, disk);
+    expect(mine.map((e) => e.path)).toEqual([["mcp_servers", "mine"]]);
+    const repo = `${committed}\n[mcp_servers.team]\ncommand = "t"\n`;
+    const r = replay(".codex/config.toml", repo, mine);
+    expect(r.conflicts).toEqual([]);
+    expect(r.text).toBe(`${repo}\n[mcp_servers.mine]\ncommand = "m"\n`);
+  });
+
+  it("reports a table you and the repo both changed and keeps the repo's", () => {
+    const mine = localEdits(".codex/config.toml", committed, committed.replace('"db"', '"mydb"'));
+    const repo = committed.replace('"db"', '"teamdb"');
+    const r = replay(".codex/config.toml", repo, mine);
+    expect(r.conflicts).toEqual([{ path: ["mcp_servers", "db"], yours: { command: "mydb" }, repo: { command: "teamdb" } }]);
+    expect(r.text).toBe(repo);
+  });
+
+  it("carries a root key edit", () => {
+    const mine = localEdits(".codex/config.toml", committed, committed.replace('"a"', '"b"'));
+    expect(replay(".codex/config.toml", `${committed}\n[x]\ny = 1\n`, mine).text).toBe(`model = "b"\n\n[mcp_servers.db]\ncommand = "db"\n\n[x]\ny = 1\n`);
+  });
+
+  it("refuses an array of tables, which it cannot split", () => {
+    expect(() => localEdits(".codex/config.toml", committed, `${committed}[[a]]\nb = 1\n`)).toThrow(/array of tables/);
+  });
+});
