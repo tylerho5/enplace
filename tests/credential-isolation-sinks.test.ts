@@ -318,10 +318,23 @@ describe("install never prints a repository credential from a url fragment", () 
     expect(out).toContain("h.example/x.git");
   });
 
+  it.each([
+    ["a quote inside the query", "see https://h/x?code=ab'cd then", "see https://h/x?[redacted] then", ["cd"]],
+    ["a bracket inside the fragment", "at https://h/x#tok<en>9 end", "at https://h/x#[redacted] end", ["en", "tok"]],
+    ["a trailing comma", "see https://h/x?a=1, then", "see https://h/x?[redacted], then", ["a=1"]],
+    ["a trailing period at end of text", "see https://h/x?a=1.", "see https://h/x?[redacted].", ["a=1"]],
+    ["a closing parenthesis", "(see https://h/x#frag456)", "(see https://h/x#[redacted])", ["frag456"]],
+    ["a trailing colon after a quote", "unable to access 'https://h/x?code=abc123': 403", "unable to access 'https://h/x?[redacted]: 403", ["abc123"]],
+  ])("masks to the next whitespace and keeps trailing punctuation outside: %s", (_label, text, expected, secrets) => {
+    const out = redactUrl(text);
+    expect(out).toBe(expected);
+    for (const s of secrets) expect(out).not.toContain(s);
+  });
+
   it("masks a flagged URL inside free text and keeps the text around it", () => {
     const out = redactUrl("fatal: unable to access 'https://h.example/x.git?code=abc123': 403");
     expect(out).not.toContain("abc123");
-    expect(out).toMatch(/^fatal: unable to access 'https:\/\/h\.example\/x\.git\?.*': 403$/);
+    expect(out).toMatch(/^fatal: unable to access 'https:\/\/h\.example\/x\.git\?[^']*: 403$/);
   });
 });
 
