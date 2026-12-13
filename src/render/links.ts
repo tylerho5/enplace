@@ -8,7 +8,7 @@ import { mergeExclude } from "../gitexclude.js";
 import { trackedStatus } from "../fsedit.js";
 import { NAME } from "../name.js";
 import { agentLabel, type Change, type NeedsYou, type Unchanged } from "../output.js";
-import { effective, explain, repoChoice, sourceMode, sourceReaches, sourcesOf } from "../policy/resolve.js";
+import { effective, explain, repoChoice, sourceMode, sourceReaches, sourcesOf, UNDISCOVERED } from "../policy/resolve.js";
 import type { Policy } from "../policy/types.js";
 import { sourceRoot } from "../sources/cache.js";
 import { sourceCatalog } from "../sources/catalog.js";
@@ -130,8 +130,24 @@ export const inside = (dir: string, p: string) => {
   const rel = relative(dir, p);
   return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
 };
-export const deepestWorktree = (worktrees: string[], p: string): string | undefined =>
-  worktrees.filter((w) => inside(w, p)).sort((a, b) => b.length - a.length)[0];
+// Resolves worktrees once; a lookup walks p's parents, so placing every owned path costs no path.relative per worktree.
+export function worktreeLookup(worktrees: string[]): (p: string) => string | undefined {
+  const key = (d: string) => (sep === "\\" ? d.toLowerCase() : d);
+  const byKey = new Map<string, string>();
+  for (const w of [...worktrees].sort((a, b) => b.length - a.length)) {
+    const k = key(resolve(w));
+    if (!byKey.has(k)) byKey.set(k, w);
+  }
+  return (p) => {
+    if (!isAbsolute(p)) return undefined;
+    for (let d = resolve(p); dirname(d) !== d; ) {
+      d = dirname(d);
+      const hit = byKey.get(key(d));
+      if (hit !== undefined) return hit;
+    }
+    return undefined;
+  };
+}
 const posixRel = (dir: string, p: string) => relative(dir, p).split(sep).join("/");
 const andList = (xs: string[]) => (xs.length <= 2 ? xs.join(" and ") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
 
@@ -325,8 +341,32 @@ export async function planLinks(
   // A name visible at user scope but not in some checkout needs a per-checkout hide. An agent with a verified
   // lever keeps its user-scope placement and hides the copy there; one without a lever is demoted to the checkout.
   const placed = Object.fromEntries(agents.map((a) => [a, userSkills[a]!])) as Record<string, string[]>;
+  // A reach gap is a standing fact about where the agent runs, not a task: it goes under Unchanged, so it neither
+  // marks the sync unclean nor refuses a change command the way cannot_enforce does.
+  const skillIds = (names: Iterable<string>) => [...names].sort().map((s) => `skill:${s}`);
+  const gap = (agent: string, scope: string | undefined, names: Iterable<string>, reason: string) =>
+    plan.unchanged.push({ items: skillIds(names), reason_code: "reach_gap", reason, agent, ...(scope ? { scope } : {}) });
   for (const a of agents) {
-    if (registry[a]!.skillHide) continue;
+    // --here moves no user-scope link, so one the repo's entry now excludes stays until a full sync. A lever hides it
+    // there only while the skill is still on at user scope.
+    if (scope !== "all") {
+      const roots = registry[a]!.skillRoots.user.map((r) => realish(expandHome(r.path)));
+      const linked = new Set(Object.keys(state.links).filter((p) => roots.includes(dirname(p))).map((p) => basename(p)));
+      const hides = new Set(registry[a]!.skillHide ? userSkills[a] : []);
+      for (const co of checkouts) {
+        const kept = [...linked].filter((s) => !visibleFor(a, co.identity).includes(s) && !hides.has(s));
+        if (!kept.length) continue;
+        gap(a, `repo:${co.identity ?? co.path}`, kept, `${agentLabel(a)} keeps ${skillIds(kept).join(", ")} in ${co.identity ?? co.path}, which their entries exclude, until a full ${NAME} sync: a --here sync does not move user-scope links`);
+      }
+    }
+    if (registry[a]!.skillHide) {
+      // The lever is written only in discovered checkouts, so a repo this device never scanned keeps the user link.
+      const off = scope === "all" ? userSkills[a]!.filter((s) => !skillsFor(a, UNDISCOVERED).includes(s)) : [];
+      if (off.length) {
+        gap(a, undefined, off, `${agentLabel(a)} still loads ${skillIds(off).join(", ")} in a repo outside search_roots that their entries exclude, because ${NAME} turns them off only in the repos it discovers`);
+      }
+      continue;
+    }
     const user = new Set(userSkills[a]);
     const hidden = new Set<string>();
     // Demotion is a user-scope change, so it needs every checkout this device knows: with --here, one repo's
@@ -343,6 +383,9 @@ export async function planLinks(
         action: `${a} has no per-checkout skill folder, so it cannot hide ${[...hidden].sort().join(", ")} in the repo their entries exclude. Give that repo back in the entries or link the skills there by hand.`,
       });
       continue;
+    }
+    if (hidden.size) {
+      gap(a, undefined, hidden, `${agentLabel(a)} has no per-repo off switch for skills, so ${NAME} links ${skillIds(hidden).join(", ")} only into the discovered repos that turn them on; ${agentLabel(a)} does not load them in a folder outside git or a repo outside search_roots`);
     }
     placed[a] = userSkills[a]!.filter((s) => !hidden.has(s));
   }
@@ -450,10 +493,11 @@ export async function planLinks(
 
   // A partial sync plans no user-scope placement, so a checkout link that inheritance still covers keeps its
   // place there only while every agent reading its folder may see it in that checkout.
+  const lookups = checkouts.map((co) => ({ co, worktreeOf: worktreeLookup(co.worktrees) }));
   const readersSee = (p: string, skill: string): boolean => {
     const root = realish(dirname(p));
-    for (const co of checkouts) {
-      const wt = deepestWorktree(co.worktrees, p);
+    for (const { co, worktreeOf } of lookups) {
+      const wt = worktreeOf(p);
       if (!wt) continue;
       const readers = agents.filter((a) => registry[a]!.skillRoots.project.some((r) => realish(join(wt, r.path)) === root));
       return readers.length > 0 && readers.every((a) => skillsFor(a, co.identity).includes(skill));
@@ -652,8 +696,9 @@ export async function createDirLink(target: string, link: string, opts: LinkOpti
 
 export async function writeExclude(a: ExcludeAction, state: State, extra: string[] = []) {
   const kept = Object.keys(state.keys).filter((k) => k.startsWith("exclude:")).map((k) => k.slice(8));
+  const worktreeOf = worktreeLookup(a.worktrees);
   const lines = [...Object.keys(state.links), ...kept, ...extra].flatMap((p) => {
-    const w = deepestWorktree(a.worktrees, p);
+    const w = worktreeOf(p);
     return w ? [`/${posixRel(w, p)}`] : [];
   });
   let current = "";

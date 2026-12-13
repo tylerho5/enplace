@@ -71,16 +71,9 @@ After editing `verify/delivery/`, break the real code on purpose and confirm the
 
 Each dimension is a list in `space.ts`, and one code path in `harness.ts` consumes it. A new agent goes in `AGENTS` with its read-back in `agents.ts`; a new reach form, environment or scope is a new row. Keep the run near five minutes: every sync spawns about 35 git processes. After changing the space, rerun with `DELIVERY_RECORD=1`, review every new line as above, and update this section's bound.
 
-### Recorded findings (2026-12-12)
+### Recorded findings (2026-12-13)
 
-All unreported on the code at the sync commit below:
-
-1. Pi, Codex and Antigravity lose a skill in a plain folder and in an undiscovered repo when its reach excludes repo a or is user scope only: `planLinks` demotes the user link into the discovered checkouts.
-2. Claude loads a "user scope only" skill in an undiscovered repo: its `skillOverrides` hide is written only in discovered checkouts.
-3. Antigravity loads repo a's committed skill copy where the policy says off: it has no lever and nothing reports `cannot_enforce`.
-4. After `--here` in repo a, Pi, Codex and Antigravity keep a skill there that the policy now excludes: demotion waits for a full sync.
-5. Antigravity never loads a server reached "only repo a": it has no project MCP file and nothing reports it.
-6. Pi and Codex load a "user scope only" server in an undiscovered repo where the policy says off: the hide is written only in discovered checkouts, and the `cannot_enforce` notes for this server name other agents and repos a and b.
+None. Six earlier findings are now reported rather than fixed: a skill moved out of user scope, a "user scope only" skill or server outside `search_roots`, a `--here` that leaves a user link, and Antigravity's repo skill copy and repo-only server (all `reach_gap`, under Unchanged).
 
 ### Coverage record
 

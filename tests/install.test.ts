@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Runner } from "../src/exec.js";
 import { installDevice, type InstallDeps } from "../src/install.js";
+import { withLock } from "../src/repo.js";
 import { git, tempDir } from "./helpers/git.js";
 
 const ENV_KEYS = ["HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "XDG_CONFIG_HOME"];
@@ -56,6 +57,20 @@ function fixture() {
 }
 
 describe("installDevice", () => {
+  // A sync saves owned.json under the lock; install's own load and save of it must not interleave with one.
+  it("holds the sync lock while it records the services", async () => {
+    const { bare, deps } = fixture();
+    const tries: unknown[] = [];
+    const run = deps.run!;
+    deps.run = async (cmd, args, opts) => {
+      if (cmd === "launchctl" && args[0] === "bootstrap") tries.push(await withLock(() => "ran"));
+      return run(cmd, args, opts);
+    };
+    await installDevice({ repoUrl: bare, triggers: { timer: true, watch: false, gitHooks: false } }, deps);
+    expect(tries.length).toBeGreaterThan(0);
+    expect(tries.every((t) => t === "busy")).toBe(true);
+  }, 300_000);
+
   it("install is idempotent", async () => {
     const { bare, home, deps, calls } = fixture();
     const first = await installDevice({ repoUrl: bare, triggers: { timer: true, watch: true, gitHooks: true } }, deps);

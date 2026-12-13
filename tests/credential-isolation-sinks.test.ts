@@ -7,10 +7,10 @@ import { capture, toDef } from "../src/capture.js";
 import type { Device } from "../src/device.js";
 import type { Runner } from "../src/exec.js";
 import { importMachine } from "../src/importer.js";
-import { redactUrl } from "../src/redact.js";
+import { redactRepoArg, redactUrl } from "../src/redact.js";
 import { journalFile } from "../src/journal.js";
 import { renderJson, renderText } from "../src/output.js";
-import { CREDENTIAL_WORDS, inlineCredential, nativeCredential, parsePolicy, urlCredential } from "../src/policy/parse.js";
+import { CREDENTIAL_WORDS, inlineCredential, nativeCredential, parsePolicy, sourceUrlCredential, urlCredential } from "../src/policy/parse.js";
 import { loadState } from "../src/state.js";
 import { sync, type SyncDeps } from "../src/sync.js";
 import { run } from "../src/cli.js";
@@ -279,9 +279,87 @@ describe("install never prints a repository credential from a url fragment", () 
     }
   });
 
-  it("leaves a plain anchor fragment and a local path alone", () => {
-    expect(redactUrl("https://h/x.git#readme")).toBe("https://h/x.git#readme");
+  it("leaves a URL without userinfo, query or fragment and a local path alone", () => {
+    expect(redactUrl("https://h/x.git")).toBe("https://h/x.git");
     expect(redactUrl("/local/path/skills.git")).toBe("/local/path/skills.git");
+  });
+
+  // The source-add refusal prints redactUrl(repo) for whatever sourceUrlCredential flags, so each part that
+  // classifier inspects has to be masked, whatever its name or shape.
+  it.each([
+    ["a bare opaque query", "https://h.example/x.git?glpat-abcdefghij1234567890", ["glpat-abcdefghij1234567890"]],
+    ["a query parameter with an ordinary name", "https://h.example/x.git?code=abc123", ["abc123"]],
+    ["an ordinary query parameter after another", "https://h.example/x.git?a=1&sid=s3cr3tv4lue", ["s3cr3tv4lue"]],
+    ["a bare fragment", "https://h.example/x.git#abc123", ["abc123"]],
+    ["a word fragment", "https://h.example/x.git#readme", ["readme"]],
+    ["a fragment parameter with an ordinary name", "https://h.example/x.git#state=abc123", ["abc123"]],
+    ["a query and a fragment", "https://h.example/x.git?code=abc123#frag456", ["abc123", "frag456"]],
+    ["a username only", "https://tok9876@h.example/x.git", ["tok9876"]],
+    ["a username and password", "https://alice:pw5555@h.example/x.git", ["alice", "pw5555"]],
+    ["an ssh URL with a password", "ssh://git:pw5555@h.example/x.git", ["pw5555"]],
+    ["an ssh URL with a query", "ssh://git@h.example/x.git?code=abc123", ["abc123"]],
+  ])("masks %s that the source classifier flags", (_label, url, secrets) => {
+    expect(sourceUrlCredential(url)).toBe(true);
+    const out = redactUrl(url);
+    for (const s of secrets) expect(out).not.toContain(s);
+    expect(out).toContain("h.example/x.git");
+  });
+
+  it.each([
+    ["a single quote before the query", "https://h.example/x'?SECRETxyz", ["SECRETxyz"]],
+    ["a double quote before the fragment", 'https://h.example/x"#SECRETxyz', ["SECRETxyz"]],
+    ["an angle bracket before the query", "https://h.example/x<?SECRETxyz", ["SECRETxyz"]],
+  ])("masks a query or fragment that follows %s in the path", (_label, url, secrets) => {
+    expect(sourceUrlCredential(url)).toBe(true);
+    const out = redactUrl(url);
+    for (const s of secrets) expect(out).not.toContain(s);
+    expect(out).toContain("h.example/x");
+  });
+
+  // These do not parse as a URL with userinfo (the classifier may not flag them), but a refusal or a tool's
+  // diagnostic can still quote them, so the text up to the last `@` of the token is masked.
+  it.each([
+    ["a slash in the password", "https://u:p/SECRET@h.example/x", ["SECRET"]],
+    ["a hash in the password", "https://u:pSECRET#@h/x", ["pSECRET"]],
+    ["a question mark in the password", "https://u:pSECRET?@h/x", ["pSECRET"]],
+    ["an ssh URL with a password", "ssh://git:pSECRET/x@h/y", ["pSECRET"]],
+  ])("masks userinfo that holds a path or query delimiter: %s", (_label, url, secrets) => {
+    const out = redactUrl(url);
+    for (const s of secrets) expect(out).not.toContain(s);
+    expect(out).toContain("[redacted]@");
+  });
+
+  it("leaves a bare ssh login alone and still masks any other userinfo", () => {
+    expect(redactUrl("ssh://git@h.example/x.git")).toBe("ssh://git@h.example/x.git");
+    expect(redactUrl("git+ssh://git@h.example/x.git")).toBe("git+ssh://git@h.example/x.git");
+    expect(redactUrl("https://git@h.example/x.git")).toBe("https://[redacted]@h.example/x.git");
+    expect(redactUrl("ssh://git:pw5555@h.example/x.git")).toBe("ssh://[redacted]@h.example/x.git");
+    expect(redactUrl("ssh://git@h.example/x.git?code=abc123")).toBe("ssh://git@h.example/x.git?[redacted]");
+  });
+
+  it("masks a source URL with a space before its query, as source add receives it in one argument", () => {
+    const url = "https://h.example/a b?SECRETxyz";
+    expect(sourceUrlCredential(url)).toBe(true);
+    expect(redactRepoArg(url)).not.toContain("SECRETxyz");
+  });
+
+  it.each([
+    ["a quote inside the query", "see https://h/x?code=ab'cd then", "see https://h/x?[redacted] then", ["ab'cd"]],
+    ["a bracket inside the fragment", "at https://h/x#tok<en>9 end", "at https://h/x#[redacted] end", ["tok<en>9"]],
+    ["a trailing comma", "see https://h/x?a=1, then", "see https://h/x?[redacted], then", ["a=1"]],
+    ["a trailing period at end of text", "see https://h/x?a=1.", "see https://h/x?[redacted].", ["a=1"]],
+    ["a closing parenthesis", "(see https://h/x#frag456)", "(see https://h/x#[redacted])", ["frag456"]],
+    ["a trailing colon after a quote", "unable to access 'https://h/x?code=abc123': 403", "unable to access 'https://h/x?[redacted]: 403", ["abc123"]],
+  ])("masks to the next whitespace and keeps trailing punctuation outside: %s", (_label, text, expected, secrets) => {
+    const out = redactUrl(text);
+    expect(out).toBe(expected);
+    for (const s of secrets) expect(out).not.toContain(s);
+  });
+
+  it("masks a flagged URL inside free text and keeps the text around it", () => {
+    const out = redactUrl("fatal: unable to access 'https://h.example/x.git?code=abc123': 403");
+    expect(out).not.toContain("abc123");
+    expect(out).toMatch(/^fatal: unable to access 'https:\/\/h\.example\/x\.git\?[^']*: 403$/);
   });
 });
 

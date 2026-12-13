@@ -24,6 +24,9 @@ export interface Unchanged {
   reason_code: string;
   reason: string;
   text?: string;
+  // The agent and scope a note speaks to, where it speaks to one; not printed.
+  agent?: string;
+  scope?: string;
 }
 
 export interface ConflictFields {

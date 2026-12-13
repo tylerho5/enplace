@@ -7,7 +7,9 @@ import type { Result } from "../output.js";
 import { nativeCredential } from "../policy/parse.js";
 import type { Policy } from "../policy/types.js";
 import { getSecret, SecretLocked, setSecret, type Stored } from "../secrets.js";
+import { withCommandLock } from "../repo.js";
 import type { SyncDeps } from "../sync.js";
+import { busy } from "./change.js";
 import { closest, listText, loadWorkspace, note, refused, result, unknown, usage, type Invocation } from "./common.js";
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -30,6 +32,7 @@ export function findSecret(text: string, names?: string[]): { name: string; fiel
     if (isTable(def.env)) field = `env.${Object.keys(def.env)[0] ?? ""}`;
     else if (Array.isArray(def.env) && def.env.some((v) => typeof v !== "string" || !ENV_NAME.test(v))) field = "env";
     else if (inlineSecret(url, [])) field = "url";
+    else if (typeof def.command === "string" && inlineSecret(undefined, [], def.command)) field = "command";
     else if (inlineSecret(undefined, args)) field = "args";
     else if (isTable(def.oauth) && def.oauth.client_secret !== undefined &&
       (typeof def.oauth.client_secret !== "string" || !ENV_NAME.test(def.oauth.client_secret))) field = "oauth.client_secret";
@@ -96,42 +99,46 @@ export async function secretSet(inv: Invocation, name: string, opts: SecretSetOp
     return refused("secret_empty", { effectNote: "None.", unchanged: "Nothing was stored. The value was empty", needs: "Give a non-empty value", next: `Run ${NAME} secret set ${name}` });
   }
 
-  const get = inv.deps.getSecret ?? ((n: string) => getSecret(n));
-  // undefined: the store could not be read, so a value may exist and replacing it still needs --yes.
-  const before = await get(name).catch((e: unknown) => (e instanceof SecretLocked ? e : undefined));
-  // A value stored now would land in the fallback file, which a session that can read the keychain never consults.
-  if (before instanceof SecretLocked) {
-    return refused("credential_unreadable", {
-      effectNote: "None.", unchanged: `Nothing was stored. ${before.store} holds ${name}, but this session cannot unlock it (as over SSH)`,
-      needs: "Unlock the keychain", next: `Run ${NAME} secret set ${name} from a desktop session, or run security unlock-keychain first`,
-    });
-  }
-  if (before === value) {
-    return result("no_change", { unchanged: [note("secret_same", `${name} already holds this value on this device`, servers)], next: [`Run ${NAME} sync if ${used} is still missing it`] });
-  }
-  if (before !== null && !opts.yes) {
-    return result("planned", {
-      plannedExit: 2, effectNote: `This device's stored ${name} would be replaced. ${used} would use the new value after the next sync.`,
-      unchanged: [before === undefined
-        ? note("secret_unreadable", `Could not read the ${name} stored on this device, so it may hold a value; nothing was replaced`, servers)
-        : note("secret_exists", `${name} already holds a different value on this device; nothing was replaced`, servers)],
-      next: [`Run ${NAME} secret set ${name} --yes with the same value to replace it`],
-    });
-  }
+  // Sync stores credentials under the same lock; the read, compare and store are one step.
+  const locked = await withCommandLock(async (): Promise<Result> => {
+    const get = inv.deps.getSecret ?? ((n: string) => getSecret(n));
+    // undefined: the store could not be read, so a value may exist and replacing it still needs --yes.
+    const before = await get(name).catch((e: unknown) => (e instanceof SecretLocked ? e : undefined));
+    // A value stored now would land in the fallback file, which a session that can read the keychain never consults.
+    if (before instanceof SecretLocked) {
+      return refused("credential_unreadable", {
+        effectNote: "None.", unchanged: `Nothing was stored. ${before.store} holds ${name}, but this session cannot unlock it (as over SSH)`,
+        needs: "Unlock the keychain", next: `Run ${NAME} secret set ${name} from a desktop session, or run security unlock-keychain first`,
+      });
+    }
+    if (before === value) {
+      return result("no_change", { unchanged: [note("secret_same", `${name} already holds this value on this device`, servers)], next: [`Run ${NAME} sync if ${used} is still missing it`] });
+    }
+    if (before !== null && !opts.yes) {
+      return result("planned", {
+        plannedExit: 2, effectNote: `This device's stored ${name} would be replaced. ${used} would use the new value after the next sync.`,
+        unchanged: [before === undefined
+          ? note("secret_unreadable", `Could not read the ${name} stored on this device, so it may hold a value; nothing was replaced`, servers)
+          : note("secret_exists", `${name} already holds a different value on this device; nothing was replaced`, servers)],
+        next: [`Run ${NAME} secret set ${name} --yes with the same value to replace it`],
+      });
+    }
 
-  let stored: unknown;
-  try {
-    stored = await (inv.deps.setSecret ?? ((n: string, v: string) => setSecret(n, v)))(name, value);
-  } catch (e) {
-    return refused("secret_store_failed", { effectNote: "None.", unchanged: `Nothing was stored. The credential store failed (${safeMessage(e)})`, needs: "Fix this device's credential store", next: `Run ${NAME} secret set ${name} again` });
-  }
-  const file = typeof stored === "object" && stored !== null && (stored as Stored).store === "file" ? (stored as Stored).file : undefined;
-  return result("applied", {
-    changed: [{ operation: before === null ? "store_secret" : "replace_secret", item: `secret:${name}`, summary: `${before === null ? "Stored" : "Replaced"} ${name} on this device` }],
-    effectNote: `${used} can use ${name} on this device after the next sync. The value is hidden.`,
-    unchanged: file ? [note("secret_file", `No platform credential store was available, so ${name} is in ${file} with mode 0600`)] : [],
-    next: [`Run ${NAME} sync`, `Run ${NAME} secret set ${name} on each other device that needs it`],
-  });
+    let stored: unknown;
+    try {
+      stored = await (inv.deps.setSecret ?? ((n: string, v: string) => setSecret(n, v)))(name, value);
+    } catch (e) {
+      return refused("secret_store_failed", { effectNote: "None.", unchanged: `Nothing was stored. The credential store failed (${safeMessage(e)})`, needs: "Fix this device's credential store", next: `Run ${NAME} secret set ${name} again` });
+    }
+    const file = typeof stored === "object" && stored !== null && (stored as Stored).store === "file" ? (stored as Stored).file : undefined;
+    return result("applied", {
+      changed: [{ operation: before === null ? "store_secret" : "replace_secret", item: `secret:${name}`, summary: `${before === null ? "Stored" : "Replaced"} ${name} on this device` }],
+      effectNote: `${used} can use ${name} on this device after the next sync. The value is hidden.`,
+      unchanged: file ? [note("secret_file", `No platform credential store was available, so ${name} is in ${file} with mode 0600`)] : [],
+      next: [`Run ${NAME} sync`, `Run ${NAME} secret set ${name} on each other device that needs it`],
+    });
+  }, inv.deps.lockWaitMs);
+  return locked === "busy" ? busy("The credential was not stored") : locked;
 }
 
 async function readValue(deps: SyncDeps, name: string): Promise<string> {

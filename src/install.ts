@@ -18,8 +18,8 @@ import { adopt, type IntakeCandidate } from "./intake.js";
 import { DEVICE_FILE, NAME, POLICY_FILE } from "./name.js";
 import type { Change, Effect, NeedsYou, Result } from "./output.js";
 import { redactUrl } from "./redact.js";
-import { commitAndPush } from "./repo.js";
-import { loadState, saveState } from "./state.js";
+import { commitAndPush, withCommandLock } from "./repo.js";
+import { loadState, saveState, stateBusy } from "./state.js";
 import { sync, type SyncDeps } from "./sync.js";
 import { parsePolicyAt } from "./sources/catalog.js";
 import { packageVersion } from "./version.js";
@@ -217,14 +217,14 @@ async function placeBundledSkill(repo: string, deps: InstallDeps, step: Step): P
 // Sync places the bundled skill itself when the library lacks it, so a device first installed against an empty
 // repo gets it after `import`, and a skipped install-time placement repairs itself. Lock-free: sync holds the lock.
 export async function ensureBundledSkill(
-  repo: string, policyText: string, deps: InstallDeps = {},
+  repo: string, policyText: string, deps: InstallDeps = {}, beforeWrite?: () => boolean,
 ): Promise<{ changed: Change[]; needsYou: NeedsYou[]; text: string }> {
   const none = { changed: [], needsYou: [], text: policyText };
   if (listLibrary(repo).has(BUNDLED_SKILL)) return none;
   const bundled = stageBundled(deps, stageRoot());
   try {
     const candidate: IntakeCandidate = { kind: "adopt", name: BUNDLED_SKILL, path: bundled.dir, agents: [] };
-    const r = await adopt(candidate, repo, policyText, { settle: false, linkBack: false });
+    const r = await adopt(candidate, repo, policyText, { settle: false, linkBack: false, beforeWrite });
     return { changed: r.changed, needsYou: r.needsYou, text: r.text };
   } catch (e) {
     return { changed: [], needsYou: [{ reason_code: "bundled_skill_failed", action: `Could not add skill:${BUNDLED_SKILL} to the library (${(e as Error).message}); run ${NAME} install-device again after fixing it.` }], text: policyText };
@@ -322,15 +322,19 @@ export async function installDevice(req: InstallRequest, deps: InstallDeps = {})
   }
   const loaded = loadDevice(deviceFile);
 
-  const state = loadState();
-  const { registry } = agentsOf(repo, env);
-  addStep(step, await removeSessionHooks(registry, state, true));
-  const checkouts = await discoverCheckouts(loaded).catch(() => []);
-  const hookStep = triggers.gitHooks ? installGitHooks : removeGitHooks;
-  addStep(step, await hookStep(checkouts.map((c) => c.path), launch, platform));
-  // The hook installers record owned hashes; save them before the first sync loads its own copy (D3).
-  const hookState = saveState(state);
-  if (hookState) step.needsYou.push(hookState);
+  // owned.json is loaded, changed and saved under the sync lock, as a sync does, so neither drops the other's keys.
+  const hooked = await withCommandLock(async () => {
+    const state = loadState();
+    const { registry } = agentsOf(repo, env);
+    addStep(step, await removeSessionHooks(registry, state, true));
+    const checkouts = await discoverCheckouts(loaded).catch(() => []);
+    const hookStep = triggers.gitHooks ? installGitHooks : removeGitHooks;
+    addStep(step, await hookStep(checkouts.map((c) => c.path), launch, platform));
+    // The hook installers record owned hashes; save them before the first sync loads its own copy (D3).
+    const hookState = saveState(state);
+    if (hookState) step.needsYou.push(hookState);
+  }, deps.lockWaitMs);
+  if (hooked === "busy") step.needsYou.push(stateBusy("set up the hooks"));
 
   // Place the skill and run the first sync before any service starts: a RunAtLoad sync would hold the lock (D3).
   await placeBundledSkill(repo, deps, step);
@@ -339,10 +343,13 @@ export async function installDevice(req: InstallRequest, deps: InstallDeps = {})
   step.needsYou.push(...first.needsYou);
 
   // The first sync wrote its own ownership state; reload before the services record their digests.
-  const after = loadState();
-  addStep(step, await installServices(launch, { run: deps.run ?? runCommand, state: after, platform, uid: deps.uid, env, triggers }));
-  const serviceState = saveState(after);
-  if (serviceState) step.needsYou.push(serviceState);
+  const serviced = await withCommandLock(async () => {
+    const after = loadState();
+    addStep(step, await installServices(launch, { run: deps.run ?? runCommand, state: after, platform, uid: deps.uid, env, triggers }));
+    const serviceState = saveState(after);
+    if (serviceState) step.needsYou.push(serviceState);
+  }, deps.lockWaitMs);
+  if (serviced === "busy") step.needsYou.push(stateBusy("set up the services"));
 
   const conflict = first.status === "conflict";
   const seen = new Set<string>();

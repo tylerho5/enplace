@@ -65,7 +65,8 @@ export function setPath(text: string, path: string[], value: unknown): string {
 function edit(text: string, path: string[], value: unknown, pretty: boolean, step: string, base: string): string {
   const { open, close, members } = scan(text);
   const [key, ...rest] = path as [string, ...string[]];
-  const at = members.findIndex((m) => m.key === key);
+  // JSON.parse keeps the last of a duplicated key, so edit that member.
+  const at = members.map((m) => m.key).lastIndexOf(key);
   if (rest.length) {
     const m = members[at];
     if (m && text[m.valStart] === "{") {
@@ -81,9 +82,12 @@ function edit(text: string, path: string[], value: unknown, pretty: boolean, ste
     const m = members[at]!;
     if (value !== undefined) return text.slice(0, m.valStart) + ser(value) + text.slice(m.valEnd);
     const next = members[at + 1];
-    if (next) return text.slice(0, m.start) + text.slice(next.start);
     const prev = members[at - 1];
-    return prev ? text.slice(0, prev.valEnd) + text.slice(m.valEnd) : text.slice(0, open + 1) + text.slice(close);
+    const removed = next
+      ? text.slice(0, m.start) + text.slice(next.start)
+      : prev ? text.slice(0, prev.valEnd) + text.slice(m.valEnd) : text.slice(0, open + 1) + text.slice(close);
+    // An earlier duplicate would become the value readers see, so remove it too.
+    return members.some((o, i) => i < at && o.key === key) ? edit(removed, path, value, pretty, step, base) : removed;
   }
   if (value === undefined) return text;
   const last = members[members.length - 1];

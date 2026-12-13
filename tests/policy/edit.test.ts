@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { defineItem, fmtPolicy, removeMcp, setGroup, setMcpIgnore, setReach, stripExternal, writeSource } from "../../src/policy/edit.js";
+import { defineItem, fmtPolicy, removeMcp, setGroup, setMcpFields, setMcpIgnore, setReach, stripExternal, writeSource } from "../../src/policy/edit.js";
 import { parsePolicy } from "../../src/policy/parse.js";
 import { deny, give, only, type Target } from "../../src/policy/reach.js";
 import type { SourceFields } from "../../src/policy/types.js";
@@ -301,5 +301,27 @@ describe("removeMcp", () => {
     const keep = '[mcp.other]\ncommand = "o"\n';
     const text = `${keep}\n[mcp.cu]\ncommand = "cu"\n\n[mcp.cu.native.codex]\nstartup_timeout_sec = 5\n`;
     expect(removeMcp(text, "cu")).toBe(keep);
+  });
+});
+
+describe("a server whose name contains a dot", () => {
+  const dotted = '[mcp."foo.bar"]\ncommand = "bar"\n\n[mcp."foo.bar".native.codex]\nstartup_timeout_sec = 5\n';
+  const text = `[mcp.foo]\ncommand = "foo"\n\n${dotted}`;
+  const names = (t: string) => Object.keys(parse(t).policy.mcp).sort();
+
+  it("keeps it when the shorter-named server is removed", () => {
+    expect(names(edited(text, () => removeMcp(text, "foo")))).toEqual(["foo.bar"]);
+  });
+
+  it("keeps it when the shorter-named server is redefined", () => {
+    const after = edited(text, () => defineItem(text, "mcp:foo", { command: "foo2" }));
+    expect(names(after)).toEqual(["foo", "foo.bar"]);
+    expect(after).toContain(dotted);
+  });
+
+  it("keeps it when the shorter-named server gets an oauth value", () => {
+    const withTable = `[mcp.foo]\nurl = "https://foo.example/mcp"\n\n[mcp."foo.oauth"]\ncommand = "o"\n`;
+    const after = edited(withTable, () => setMcpFields(withTable, "foo", { oauth: { client_id: "id" } }));
+    expect(names(after)).toEqual(["foo", "foo.oauth"]);
   });
 });

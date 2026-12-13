@@ -17,8 +17,8 @@ import { setPath } from "../jsonedit.js";
 import { NAME } from "../name.js";
 import { agentLabel, type Change, type NeedsYou, type Unchanged } from "../output.js";
 import { blobText } from "../gitindex.js";
-import { OverlayBusyError, overlayGate, overlayWriter, parkedReason } from "../overlay.js";
-import { effective, explain, repoChoice } from "../policy/resolve.js";
+import { OverlayBusyError, OverlayHandEditedError, overlayGate, overlayWriter, parkedReason } from "../overlay.js";
+import { effective, explain, repoChoice, UNDISCOVERED } from "../policy/resolve.js";
 import type { McpDef, Policy } from "../policy/types.js";
 import { getSecret, secretsInBothStores, SecretLocked, UNLOCK_ADVICE, type DoubleStored } from "../secrets.js";
 import { saveState, type State } from "../state.js";
@@ -30,7 +30,7 @@ import { gitPath, trackedPaths } from "../worktrees.js";
 import { deviceExternal } from "../inventory.js";
 import { shippedServers } from "../ships.js";
 import { applyConnectors, planConnectors, type ConnectorsAction } from "./connectors.js";
-import { deepestWorktree, inside, writeExclude, type ExcludeAction, type LinkScope } from "./links.js";
+import { inside, worktreeLookup, writeExclude, type ExcludeAction, type LinkScope } from "./links.js";
 import type { RenderOutcome } from "./outcome.js";
 import type { Overlaid } from "./overrides.js";
 
@@ -359,6 +359,13 @@ export async function planMcp(
     } else if (def.mcp.project) {
       const bases = fmt.project === "checkout" ? [co.path] : co.worktrees;
       for (const b of bases) spots.push({ action: { kind: fmt.kind, file: join(b, def.mcp.project), scope: scopeOf(co), desired: {}, agent }, base: b, checkout: co });
+    } else {
+      // The agent lacks the file altogether, so this is a reach gap, not a cell a change command could fix.
+      plan.unchanged.push({
+        items: defined.map((n) => `mcp:${n}`), reason_code: "reach_gap", agent, scope: scopeOf(co),
+        reason: `${agentLabel(agent)} has no per-repo server file, so it does not get ${defined.map((n) => `mcp:${n}`).join(", ")} in ${co.identity ?? co.path}, where their entries turn them on only per repo`,
+      });
+      return;
     }
     for (const s of spots) {
       const t = target(s);
@@ -416,6 +423,19 @@ export async function planMcp(
       reason_code: "cannot_enforce", agent: a,
       action: `${agentLabel(a)} has no per-repo off switch, so ${NAME} keeps ${[...hidden].sort().map((n) => `mcp:${n}`).join(", ")} in its user config and cannot turn it off in ${[...repos].sort().join(", ")}, which its entry excludes. Give that repo back in the entry, or turn the server off in that repo by hand.`,
     });
+  }
+
+  // An agent with a per-repo off switch writes it only in discovered checkouts, so a repo this device never scanned
+  // keeps the user entry; like links.ts, that is a standing reach gap, not a task.
+  if (scope === "all") {
+    for (const a of agents.filter((x) => registry[x]!.mcpHide)) {
+      const off = userNames[a]!.filter((n) => !wanted(a, UNDISCOVERED).includes(n)).map((n) => `mcp:${n}`);
+      if (!off.length) continue;
+      plan.unchanged.push({
+        items: off, reason_code: "reach_gap", agent: a,
+        reason: `${agentLabel(a)} still loads ${off.join(", ")} in a repo outside search_roots that their entries exclude, because ${NAME} turns them off only in the repos it discovers`,
+      });
+    }
   }
 
   if (scope === "all") for (const a of agents) await place(a, userNames[a]!, null);
@@ -517,7 +537,7 @@ export async function planMcp(
     }
     // A checkout that still exists but was not discovered this run (moved remote, outside the search roots) keeps its entries.
     if (!co && (scope !== "all" || !userLoc)) continue;
-    const base = co ? (kind === "claude" ? co.path : deepestWorktree(co.worktrees, path) ?? co.path) : null;
+    const base = co ? (kind === "claude" ? co.path : worktreeLookup(co.worktrees)(path) ?? co.path) : null;
     if (kind === "claude") {
       const cwd = path === "user" ? null : path.slice("local:".length);
       target({ action: claudeAction("claude", cwd, cwd ? `repo:${co?.identity ?? cwd}` : "user"), base, checkout: co ?? null });
@@ -818,6 +838,11 @@ export async function applyMcp(actions: McpAction[], state: State, opts: McpAppl
       out.unchanged.push({ items: [], reason_code: "index_busy", reason: `git's index was busy, so ${NAME} wrote nothing to ${path}; the next sync tries again` });
       return;
     }
+    if (e instanceof OverlayHandEditedError) {
+      out.needsYou.push({ reason_code: "overlay_hand_edited", action: e.message });
+      out.outcomes.push({ item, agent, scope, layer: "config", before: "unchanged", after: "unchanged", state: "failed", reason_code: "overlay_hand_edited", file: path });
+      return;
+    }
     const code = e instanceof TrackedCheckError ? "tracked_check_failed" : e instanceof TrackedPathError ? "tracked_config"
       : e instanceof EditConflictError ? "write_conflict"
       : e instanceof CodexRegionError ? "managed_field_changed"
@@ -853,7 +878,7 @@ export async function applyMcp(actions: McpAction[], state: State, opts: McpAppl
           out.changed.push(...r.changed);
           out.needsYou.push(...r.needsYou);
         } catch (e) {
-          fail(a.file, e);
+          fail(a.file, e, "claude", "user");
         }
         continue;
       }
@@ -972,7 +997,7 @@ export async function applyMcp(actions: McpAction[], state: State, opts: McpAppl
           out.outcomes.push({ item: `mcp:${n}`, agent: agentOf(a), scope: a.scope, layer: "config", before: "disabled", after: "enabled", state: "applied", file: a.file });
         }
       } catch (e) {
-        fail(a.file, e);
+        fail(a.file, e, agentOf(a), a.scope);
       }
     }
   } finally {

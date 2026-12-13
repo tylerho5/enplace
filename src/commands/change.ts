@@ -15,7 +15,7 @@ import { checkControl as externalControl, type Ask } from "../external.js";
 import type { Target } from "../policy/reach.js";
 import { visible } from "../policy/resolve.js";
 import { parseItemId, type Policy } from "../policy/types.js";
-import { classifyRemote, commitAndPush, fetchFailureAction, pull, pushFailureAction, remoteReasonLine, withCommandLock } from "../repo.js";
+import { classifyRemote, commitAndPush, fetchFailureAction, flaggedAction, pull, pushFailureAction, remoteReasonLine, withCommandLock } from "../repo.js";
 import { loadState, saveState } from "../state.js";
 import { commitPendingEdits, commitSkillEditsNow, countRange, git, readDevice, recordOwnEdits, syncLocked, uncommitted } from "../sync.js";
 import {
@@ -58,9 +58,9 @@ export interface Proposal {
 
 const isWorkspace = (w: Workspace | Result): w is Workspace => "policy" in w;
 
-export const busy = () =>
+export const busy = (unchanged = `${POLICY_FILE} and harness files`) =>
   refused("sync_busy", {
-    effectNote: "None. Another run holds the lock.", unchanged: `${POLICY_FILE} and harness files. Another ${NAME} run holds the lock`,
+    effectNote: "None. Another run holds the lock.", unchanged: `${unchanged}. Another ${NAME} run holds the lock`,
     needs: "Wait for it to finish", next: "Retry in a moment",
   });
 
@@ -110,6 +110,13 @@ async function pullGuard(): Promise<Result | NeedsYou | null> {
       effect: [gitEffect(`ahead ${ahead}, behind ${behind}`)],
       unchanged: `The local and remote branches have different commits. ${NAME} did not merge, render, or push`,
       needs: "Reconcile the branches", next: `Resolve the Git history, then run ${NAME} sync`,
+    });
+  }
+  if (r?.state === "flagged") {
+    return refused("flagged_clone", {
+      effect: [gitEffect("flagged")],
+      unchanged: `The remote changed files git hides your local edits to. ${NAME} did not pull, edit, render, or push`,
+      needs: flaggedAction(repo, r.files ?? []), next: `Resolve the local changes, then run ${NAME} sync`,
     });
   }
   return r?.state === "fetch_failed" ? fetchFailureAction(r.detail, repo, `run ${NAME} sync`) : null;

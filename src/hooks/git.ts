@@ -8,7 +8,7 @@ import { EditConflictError, editFile, TrackedCheckError, TrackedPathError } from
 import { runGit } from "../git.js";
 import { NAME, POLICY_FILE } from "../name.js";
 import type { NeedsYou } from "../output.js";
-import { applyLinks, deepestWorktree, inside, planLinks } from "../render/links.js";
+import { applyLinks, inside, planLinks, worktreeLookup } from "../render/links.js";
 import { overlayFiles, preflightOverlays, readOverlay, settleOverlays } from "../overlay.js";
 import { activeAgents, loadRegistry } from "../agents/registry.js";
 import { applyOverrides, planOverrides } from "../render/overrides.js";
@@ -219,8 +219,9 @@ export async function renderWorktree(cwd: string, env: Env = process.env, lockWa
     const co = await checkoutAt(wt);
     const here = (w: string) => sameDir(w, wt);
     // A file belongs to the deepest worktree holding it, so a primary worktree never writes into a nested one.
+    const worktreeOf = worktreeLookup(co.worktrees);
     const mine = (file: string) => {
-      const w = deepestWorktree(co.worktrees, file);
+      const w = worktreeOf(file);
       return !!w && here(w);
     };
     await preflightOverlays(state, here);

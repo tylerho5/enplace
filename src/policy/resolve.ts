@@ -123,6 +123,9 @@ function candidates(p: Policy): string[] {
   return [...all].sort();
 }
 
+// Stands for a repo this device never discovered: an entry's "*" takes it in, a named repo or narrower pattern does not.
+export const UNDISCOVERED = "\0undiscovered";
+
 export function effective(p: Policy, agent: string, repo: string | null): Effective {
   const out: Effective = { skills: [], mcp: [], hooks: [], sources: [], plugins: { on: [], off: [] } };
   const nativeSkill = (name: string) => sourcesOf(p, name).some((a) => sourceMode(p, a, agent) === "native");

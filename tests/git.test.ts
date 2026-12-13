@@ -46,6 +46,18 @@ describe("git failures", () => {
     await expect(runGit(tempDir(), ["-e", "setTimeout(() => {}, 5000)"], opts)).rejects.toBeInstanceOf(GitError);
   });
 
+  it("ends a network command with a GitError when its signal aborts, or is already aborted", async () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, "fetch"), "setTimeout(() => {}, 5000);\n");
+    const opts = { bin: process.execPath, timeoutMs: 20_000 };
+    const stop = new AbortController();
+    setTimeout(() => stop.abort(), 200);
+    const started = Date.now();
+    await expect(runGit(dir, ["fetch"], { ...opts, signal: stop.signal })).rejects.toThrow(/aborted/);
+    expect(Date.now() - started).toBeLessThan(4_000);
+    await expect(runGit(dir, ["fetch"], { ...opts, signal: stop.signal })).rejects.toBeInstanceOf(GitError);
+  });
+
   it("passes non-interactive env to git", async () => {
     const dump = ["-e", "console.log(JSON.stringify(process.env))"];
     const saved = process.env.GIT_SSH_COMMAND;

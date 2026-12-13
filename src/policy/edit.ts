@@ -15,7 +15,7 @@ const ENTRY_TABLES = new Set(["groups", "skills", "plugins", "exports"]);
 
 interface Block {
   family: string;
-  sub?: string;
+  path: string[];
   array: boolean;
   header: number;
   end: number;
@@ -75,8 +75,7 @@ function scanBlocks(lines: string[]): Block[] {
         const prev = blocks[blocks.length - 1];
         if (prev) prev.end = i;
         blocks.push({
-          family: family!, array: m[1] === "[[", header: i, end: lines.length, contentEnd: i,
-          ...(rest.length ? { sub: rest.join(".") } : {}),
+          family: family!, path: rest, array: m[1] === "[[", header: i, end: lines.length, contentEnd: i,
         });
         return;
       }
@@ -133,6 +132,11 @@ function renderInline(v: Record<string, Value | undefined>): string {
   return parts.length ? `{ ${parts.join(", ")} }` : "{}";
 }
 
+const samePath = (a: string[], b: string[]) => a.length === b.length && a.every((s, i) => s === b[i]);
+
+// The table [family.<name>] and every sub-table under it, matched by key segment so "foo.bar" is not under "foo".
+const ownedBy = (b: Block, family: string, name: string) => !b.array && b.family === family && b.path[0] === name;
+
 class Doc {
   lines: string[];
   private readonly cr: string;
@@ -173,14 +177,14 @@ class Doc {
     this.splice(at, 0, ...(lead ? [""] : []), ...tableLines, ...(before ? [""] : []));
   }
 
-  tableBlock(family: string, sub?: string) {
-    return this.blocks().find((b) => !b.array && b.family === family && b.sub === sub);
+  tableBlock(family: string, ...path: string[]) {
+    return this.blocks().find((b) => !b.array && b.family === family && samePath(b.path, path));
   }
 
   upsertEntry(family: string, key: string, value: string) {
     const block = this.tableBlock(family);
     if (!block) {
-      this.insertTable(FAMILY_RANK[family]!, [`[${family}]`, `${bareKey(key)} = ${value}`], (b) => !b.array && b.family === family && b.sub === undefined);
+      this.insertTable(FAMILY_RANK[family]!, [`[${family}]`, `${bareKey(key)} = ${value}`], (b) => !b.array && b.family === family && b.path.length === 0);
       return;
     }
     const entries = scanEntries(this.lines, block);
@@ -337,7 +341,7 @@ function defineMcp(doc: Doc, name: string, def: McpDef) {
     "", `[mcp.${bareKey(name)}.native.${bareKey(agent)}]`, ...Object.entries(t).map(([k, v]) => `${bareKey(k)} = ${render(v as Value)}`),
   ]);
   // Sub-tables are rewritten from the definition; a hand-written [mcp.<name>.oauth] would also clash with the inline value.
-  for (const b of doc.blocks().filter((b) => !b.array && b.family === "mcp" && b.sub?.startsWith(`${name}.`)).reverse()) {
+  for (const b of doc.blocks().filter((b) => ownedBy(b, "mcp", name) && b.path.length > 1).reverse()) {
     doc.removeLines(b.header, b.contentEnd);
   }
   const block = doc.tableBlock("mcp", name);
@@ -350,7 +354,7 @@ function defineMcp(doc: Doc, name: string, def: McpDef) {
   for (const e of scanEntries(doc.lines, block).reverse()) {
     if (!keep.has(e.key) && !keepKey(e.key)) doc.lines.splice(e.start, e.end - e.start + 1);
   }
-  const fresh = () => doc.blocks().find((b) => !b.array && b.family === "mcp" && b.sub === name)!;
+  const fresh = () => doc.tableBlock("mcp", name)!;
   for (const [k, v] of want) doc.setKey(fresh(), scanEntries(doc.lines, fresh()), k, render(v));
   if (subtables.length) doc.splice(fresh().contentEnd + 1, 0, ...subtables);
 }
@@ -369,7 +373,8 @@ export function setMcpFields(text: string, name: string, fields: Record<string, 
   if (dotted) throw new Error(`mcp.${bareKey(name)} sets ${dotted.key} as a dotted key; change it by hand`);
   // A hand-written [mcp.<name>.oauth] would clash with the inline value.
   if ("oauth" in fields) {
-    for (const b of doc.blocks().filter((x) => !x.array && x.family === "mcp" && x.sub === `${name}.oauth`).reverse()) doc.removeLines(b.header, b.contentEnd);
+    const oauth = doc.tableBlock("mcp", name, "oauth");
+    if (oauth) doc.removeLines(oauth.header, oauth.contentEnd);
   }
   for (const [k, v] of Object.entries(fields)) {
     if (v === undefined) {
@@ -387,7 +392,7 @@ export const removeMcp = (text: string, name: string): string => removeTable(tex
 // Removes a definition table such as [mcp.<name>] or [hook.<name>], its sub-tables, and the inline form under the family table.
 function removeTable(text: string, family: "mcp" | "hook", name: string): string {
   const doc = new Doc(text);
-  const hits = doc.blocks().filter((b) => !b.array && b.family === family && (b.sub === name || b.sub?.startsWith(`${name}.`)));
+  const hits = doc.blocks().filter((b) => ownedBy(b, family, name));
   for (const b of hits.reverse()) doc.removeLines(b.header, b.contentEnd);
   const table = doc.tableBlock(family);
   const inline = table && scanEntries(doc.lines, table).find((e) => e.key === name);
@@ -402,13 +407,12 @@ export function setMcpIgnore(text: string, agent: string, names: string[], dropE
   if (parent && scanEntries(doc.lines, parent).some((e) => e.key === "mcp" || e.key.startsWith("mcp."))) {
     throw new Error(`[agents.${agent}] sets mcp inline; add ignore there by hand`);
   }
-  const sub = `${agent}.mcp`;
-  const block = doc.tableBlock("agents", sub);
+  const block = doc.tableBlock("agents", agent, "mcp");
   if (!names.length) {
     if (!block) return text;
     const entry = scanEntries(doc.lines, block).find((e) => e.key === "ignore");
     if (entry) doc.lines.splice(entry.start, entry.end - entry.start + 1);
-    const left = doc.tableBlock("agents", sub)!;
+    const left = doc.tableBlock("agents", agent, "mcp")!;
     if (dropEmpty && !scanEntries(doc.lines, left).length) doc.removeLines(left.header, left.contentEnd);
     return doc.text;
   }
@@ -442,7 +446,7 @@ export function writeSource(text: string, alias: string, def: SourceFields | nul
     return doc.text;
   }
   const want = sourceEntries(def);
-  const find = () => doc.blocks().find((b) => !b.array && b.family === "sources" && b.sub === alias)!;
+  const find = () => doc.tableBlock("sources", alias)!;
   if (!block) {
     const width = Math.max(...want.map(([k]) => k.length));
     doc.insertTable(
@@ -460,8 +464,15 @@ export function writeSource(text: string, alias: string, def: SourceFields | nul
   return doc.text;
 }
 
+// An empty skills map removes the repo's entry.
 export function setExport(text: string, repo: string, skills: Record<string, string>): string {
   const doc = new Doc(text);
+  if (!Object.keys(skills).length) {
+    const table = doc.tableBlock("exports");
+    const entry = table && scanEntries(doc.lines, table).find((e) => e.key === repo);
+    if (entry) doc.removeLines(entry.start, entry.end);
+    return doc.text;
+  }
   doc.upsertEntry("exports", repo, render(skills));
   return doc.text;
 }
@@ -494,7 +505,7 @@ function sortTables(doc: Doc) {
   const blocks = doc.blocks();
   if (!blocks.length || blocks.some((b) => b.array)) return;
   const rank = (b: Block) => FAMILY_RANK[b.family] ?? 2;
-  const chunks = blocks.map((b) => ({ b, start: commentRunStart(doc.lines, b.header), key: [b.family, ...(b.sub ? splitKeyPath(b.sub) : [])] }));
+  const chunks = blocks.map((b) => ({ b, start: commentRunStart(doc.lines, b.header), key: [b.family, ...b.path] }));
   const sorted = [...chunks].sort((x, y) => rank(x.b) - rank(y.b) || compareKeys(x.key, y.key));
   if (sorted.every((c, i) => c === chunks[i])) return;
   const body = new Map(chunks.map((c, i) => [c, trimBlank(doc.lines.slice(c.start, i + 1 < chunks.length ? chunks[i + 1]!.start : doc.lines.length))]));
@@ -505,7 +516,7 @@ function sortTables(doc: Doc) {
 }
 
 function sortEntries(doc: Doc) {
-  for (const block of doc.blocks().filter((b) => !b.array && !b.sub && ENTRY_TABLES.has(b.family))) {
+  for (const block of doc.blocks().filter((b) => !b.array && b.path.length === 0 && ENTRY_TABLES.has(b.family))) {
     const entries = scanEntries(doc.lines, block);
     if (entries.length < 2) continue;
     const sorted = [...entries].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
@@ -571,7 +582,7 @@ export function entrySource(text: string, item: string, whole = false): string |
   const clean = (ls: string[]) => ls.map((l) => l.replace(/\r$/, "")).join("\n").trim();
   const block = doc.tableBlock(family, parsed.name);
   if (block && whole) {
-    const own = doc.blocks().filter((b) => !b.array && b.family === family && (b.sub === parsed.name || b.sub?.startsWith(`${parsed.name}.`)));
+    const own = doc.blocks().filter((b) => ownedBy(b, family, parsed.name));
     return own.map((b) => clean(doc.lines.slice(b.header, b.contentEnd + 1).filter((l) => l.trim() !== ""))).join("\n");
   }
   if (block) {

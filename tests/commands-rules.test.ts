@@ -101,6 +101,20 @@ describe("A1: commands whose edit changes no selection still write", () => {
   });
 });
 
+describe("a change whose skill would not load outside the discovered repos", () => {
+  beforeEach(() => start(BASE_POLICY));
+
+  it.each([
+    ["a repo deny for an agent with no skill switch", ["deny", "skill:pr", "--agent", "pi", "--repo", "billing-worker"]],
+    ["user scope only", ["only", "skill:pr", "--repo", "user"]],
+  ])("is applied, not refused: %s", async (_label, argv) => {
+    const r = await cmd(...argv, "--yes", "--json");
+    const out = json(r.stdout);
+    expect(out.status).toBe("applied");
+    expect(out.needs_you.map((n) => n.reason_code)).not.toContain("cannot_enforce");
+  });
+});
+
 describe("plugin items", () => {
   const entry = (agent: string, id: string, name: string, marketplace?: string) =>
     `[[plugins]]\nagent = "${agent}"\nid = "${id}"\nname = "${name}"\n${marketplace ? `marketplace = "${marketplace}"\n` : ""}scope = "user"\nprojects = []\nenabled = true\nskills = []\nmcp = []\n`;

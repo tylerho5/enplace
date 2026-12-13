@@ -43,6 +43,15 @@ A skill or server that only repos ship can still have a policy entry. It stays o
 
 For subscribe, Pi and Codex receive no user link in that repo. Because Claude loads a same-named skill from both user and project scope and `skillOverrides` keys by name, a Claude subscribe where the two copies differ is reported as `cannot_enforce`. Pi applies the same override even when a repo copy matches yours byte for byte, so only your copy loads. Tracked Pi settings files require a trusted checkout and must pass the tracked-file checks below. Plugins support subscribe and disable only.
 
+Some placements cannot follow an entry everywhere. Sync lists these under `Unchanged` as `reach_gap`. They describe where the agent runs, so they do not make the run unclean and do not refuse a `give`, `deny` or `only`:
+
+- An agent with no per-repo skill switch (Pi, Codex, Antigravity) gets a skill linked only into the discovered repos that turn it on when its entry excludes some repo. Outside git and in repos outside `search_roots` it does not load the skill.
+- Per-repo off switches (Claude's for skills, Pi's and Codex's for servers) are written only in discovered repos, so a "user scope only" item still loads in a repo outside `search_roots`.
+- `sync --here` moves no user-scope link, so a skill an entry now excludes stays in that repo until a full sync.
+- Antigravity cannot turn off a repo's own skill copy, and has no per-repo server file, so it does not get a server an entry turns on only in some repos.
+
+When a repo commits a Claude `skillOverrides` `"off"` for a skill an entry turns on there, `enplace` writes `"on"` in `.claude/settings.local.json`, which Claude reads after the repo's `.claude/settings.json`. If the `"off"` is in a tracked `.claude/settings.local.json` that `enplace` did not write, it reports `tracked_settings` and leaves the value.
+
 ## Tracked files `enplace` edits
 
 When a per-repo choice can only live in a file the repo tracks (such as `.pi/settings.json`, `.codex/config.toml`, or a tracked project MCP file), `enplace` writes the edit in place and sets `git update-index --skip-worktree` on that file in that worktree. `git status` stays clean and the edit cannot be committed by accident.
@@ -66,8 +75,8 @@ stateDiagram-v2
 |---|---|
 | `tracked_file_dirty` | The file already has uncommitted local changes |
 | `sparse_checkout` | The worktree uses git sparse checkout |
-| `skip_worktree_foreign` | Something other than `enplace` set the `skip-worktree` flag |
-| `overlay_hand_edited` | You edited the file after `enplace` applied its overlay |
+| `skip_worktree_foreign` | Something other than `enplace` set the `skip-worktree` flag. Run `enplace take-over <file>` to let `enplace` edit it anyway |
+| `overlay_hand_edited` | You edited the file after `enplace` applied its overlay, or while a sync was writing it |
 
 `enplace` never overwrites your own edits.
 
@@ -90,6 +99,26 @@ git pull
 - Before checking out a branch that modifies a flagged file, run `enplace park` first.
 - List every `skip-worktree` file in a worktree with `git ls-files -v | grep '^S'`.
 - Before removing `enplace` by hand, run `enplace park --all`. `enplace uninstall` parks every overlay itself.
+
+### Files you marked `skip-worktree`
+
+`enplace` leaves a tracked file alone when you set its `skip-worktree` flag yourself. To let `enplace` edit that file and keep your local edit, run:
+
+```sh
+enplace take-over .mcp.json          # JSON or TOML files
+enplace take-over --undo .mcp.json   # hand it back
+```
+
+`take-over` splits the file into what the repo commits and what your local edit changes. In JSON that is each differing value; an array is one value, except a list `enplace` writes into (such as Pi's `skills`), which goes entry by entry. In TOML it is each `[table]`, and each top-level key is its own chunk. The entries `enplace` writes, as it records them, never count as yours. From then on:
+
+- `enplace` writes its own entries in the file. A later hand edit counts as yours, never as `overlay_hand_edited`. Lines inside the `enplace` region of a Codex `config.toml` are `enplace`'s.
+- When upstream changes the file, the next sync puts the repo's version back and clears the flag so `git pull` works. After the pull it applies your edits to the new version, sets the flag again, and lets render add `enplace`'s entries.
+- When the repo changed a value your edit also changed, the repo's value stays and sync reports `local_edit_conflict` with the path. Your other edits still apply.
+- `enplace park` takes only `enplace`'s entries out. Your edit and the flag stay.
+- `take-over --undo` and `enplace uninstall` leave the repo's version with your edits on it, still flagged, and drop the record.
+- `take-over` refuses a file that git does not track, one not marked `skip-worktree`, one `enplace` flagged itself, and a TOML file that uses `[[array tables]]`.
+
+`status` lists a taken-over file under `tracked_overlay` along with how many local edits it keeps.
 
 ### Automatic release
 

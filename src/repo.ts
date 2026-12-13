@@ -14,10 +14,12 @@ import type { McpDef, Policy, Reach, SkillSettings, SourceFields } from "./polic
 import { sourceSkillNames, type PinMove } from "./sources/catalog.js";
 import { redactUrl } from "./redact.js";
 
-export type PullState = "ok" | "dirty" | "ahead" | "diverged" | "offline" | "fetch_failed";
+export type PullState = "ok" | "dirty" | "ahead" | "diverged" | "flagged" | "offline" | "fetch_failed";
 export interface PullResult {
   state: PullState;
   detail?: string;
+  // set when state is flagged: files marked skip-worktree or assume-unchanged that the remote changed
+  files?: string[];
 }
 export interface PushResult {
   commit: string;
@@ -141,13 +143,29 @@ export async function pull(repo: string, opts: GitOptions = {}): Promise<PullRes
 
   const { upstream: ref, ahead, behind } = await branchState(repo);
   if (!ref) return { state: "ahead" };
-  if (ahead && behind) return (await rebaseOwnCommits(repo, ref)) ? { state: "ahead" } : { state: "diverged" };
+  if (ahead && behind) return (await rebaseOwnCommits(repo, ref)) ? { state: "ahead" } : await notMerged(repo, ref);
   if (behind) {
     const merge = await runGit(repo, ["merge", "--ff-only", ref]);
-    if (merge.status !== 0) return { state: "diverged", detail: merge.stderr.trim() };
+    if (merge.status !== 0) return notMerged(repo, ref, merge.stderr.trim());
     return { state: "ok" };
   }
   return { state: ahead ? "ahead" : "ok" };
+}
+
+export function flaggedAction(repo: string, files: string[]): string {
+  const paths = files.map((f) => `"${f}"`).join(" ");
+  const run = (flag: string) => `git -C "${repo}" update-index --no-${flag} -- ${paths}`;
+  return `git hides your local edits to ${files.join(", ")} in ${repo} (skip-worktree or assume-unchanged), and the remote changed ${files.length > 1 ? "them" : "it"}. Run ${run("skip-worktree")} and ${run("assume-unchanged")}; git status then shows the edits to commit, stash, or discard`;
+}
+
+// git status shows nothing for a file marked skip-worktree or assume-unchanged, yet git refuses to update it.
+async function notMerged(repo: string, ref: string, detail?: string): Promise<PullResult> {
+  const marked = new Set(
+    (await must(repo, ["ls-files", "-v", "-z"])).stdout.split("\0").filter((l) => /^[Shs] /.test(l)).map((l) => l.slice(2)),
+  );
+  const files = marked.size ? (await must(repo, ["diff", "--name-only", "-z", "HEAD", ref])).stdout.split("\0").filter((f) => marked.has(f)) : [];
+  if (files.length) return { state: "flagged", files };
+  return detail === undefined ? { state: "diverged" } : { state: "diverged", detail };
 }
 
 export const OWN_COMMIT_PREFIX = `${NAME}: `;
@@ -278,11 +296,11 @@ type ReplayOp =
   | { kind: "reach"; item: string; was: Reach | null; reach: Reach | null }
   | { kind: "repo_copy"; item: string; was: Reach | null; reach: Reach | null }
   | { kind: "group"; name: string; was: string[] | null; repos: string[] | null }
-  | { kind: "mcp"; name: string; def: McpDef }
-  | { kind: "skill"; name: string; def: SkillSettings }
-  | { kind: "export"; repo: string; skills: Record<string, string> }
-  | { kind: "source"; alias: string; def: SourceFields | null }
-  | { kind: "source_fields"; alias: string; set: Partial<SourceFields>; def: SourceFields }
+  | { kind: "mcp"; name: string; was: McpDef | null; def: McpDef | null }
+  | { kind: "skill"; name: string; was: SkillSettings | null; def: SkillSettings | null }
+  | { kind: "export"; repo: string; was: Record<string, string | null>; skills: Record<string, string | null> }
+  | { kind: "source"; alias: string; was: SourceFields | null; def: SourceFields | null }
+  | { kind: "source_fields"; alias: string; was: Partial<SourceFields>; set: Partial<SourceFields>; def: SourceFields }
   | { kind: "follow"; move: FollowMove };
 
 const sortKeys = (v: unknown): unknown =>
@@ -291,11 +309,16 @@ const canon = (v: unknown) => JSON.stringify(sortKeys(v));
 
 function opsBetween(before: Policy, after: Policy, moves: FollowMove[]): ReplayOp[] {
   const ops: ReplayOp[] = [];
-  for (const [name, def] of Object.entries(after.mcp)) {
-    if (canon(before.mcp[name]) !== canon(def)) ops.push({ kind: "mcp", name, def });
+  // A removed definition replays as a check-only op (def null); the reach op that follows deletes the entry.
+  for (const name of new Set([...Object.keys(before.mcp), ...Object.keys(after.mcp)])) {
+    const was = before.mcp[name] ?? null;
+    const def = after.mcp[name] ?? null;
+    if (canon(was) !== canon(def)) ops.push({ kind: "mcp", name, was, def });
   }
-  for (const [name, def] of Object.entries(after.skills)) {
-    if (canon(before.skills[name]) !== canon(def)) ops.push({ kind: "skill", name, def });
+  for (const name of new Set([...Object.keys(before.skills), ...Object.keys(after.skills)])) {
+    const was = before.skills[name] ?? null;
+    const def = after.skills[name] ?? null;
+    if (canon(was) !== canon(def)) ops.push({ kind: "skill", name, was, def });
   }
   const fields = (d: Policy["sources"][string] | undefined): SourceFields | null => {
     if (!d) return null;
@@ -308,7 +331,7 @@ function opsBetween(before: Policy, after: Policy, moves: FollowMove[]): ReplayO
     const now = fields(after.sources[alias]);
     if (canon(was) === canon(now)) continue;
     if (!was || !now) {
-      ops.push({ kind: "source", alias, def: now });
+      ops.push({ kind: "source", alias, was, def: now });
       if (!now) wholeSource.add(`source:${alias}`);
       continue;
     }
@@ -318,7 +341,7 @@ function opsBetween(before: Policy, after: Policy, moves: FollowMove[]): ReplayO
     const deliberate = changed.includes("follow") || (changed.includes("pin") && !move);
     if (move && !deliberate) ops.push({ kind: "follow", move });
     const keys = [...changed.filter((k) => k !== "pin" && k !== "follow"), ...(deliberate ? (["pin", "follow"] as const) : [])];
-    if (keys.length) ops.push({ kind: "source_fields", alias, set: Object.fromEntries(keys.map((k) => [k, now[k]])), def: now });
+    if (keys.length) ops.push({ kind: "source_fields", alias, was: Object.fromEntries(keys.map((k) => [k, was[k]])), set: Object.fromEntries(keys.map((k) => [k, now[k]])), def: now });
   }
   for (const name of new Set([...Object.keys(before.groups), ...Object.keys(after.groups)])) {
     const was = before.groups[name] ?? null;
@@ -335,10 +358,12 @@ function opsBetween(before: Policy, after: Policy, moves: FollowMove[]): ReplayO
     const reach = after.repoCopy?.[item] ?? null;
     if (!sameReach(was ?? undefined, reach ?? undefined)) ops.push({ kind: "repo_copy", item, was, reach });
   }
-  for (const [repo, skills] of Object.entries(after.exports)) {
+  // A removed key replays as null, guarded by its previous value like an edit.
+  for (const repo of new Set([...Object.keys(before.exports), ...Object.keys(after.exports)])) {
     const was = before.exports[repo] ?? {};
-    const changed = Object.fromEntries(Object.entries(skills).filter(([k, v]) => was[k] !== v));
-    if (Object.keys(changed).length) ops.push({ kind: "export", repo, skills: changed });
+    const skills = after.exports[repo] ?? {};
+    const changed = Object.fromEntries([...new Set([...Object.keys(was), ...Object.keys(skills)])].filter((k) => was[k] !== skills[k]).map((k) => [k, skills[k] ?? null]));
+    if (Object.keys(changed).length) ops.push({ kind: "export", repo, was: Object.fromEntries(Object.keys(changed).map((k) => [k, was[k] ?? null])), skills: changed });
   }
   return ops;
 }
@@ -372,13 +397,49 @@ function applyOp(text: string, op: ReplayOp, start: Policy, library: string[], s
       if (canon(current) !== canon(op.was)) throw new Error(`cannot replay group ${op.name}: the remote changed it too`);
       return setGroup(text, op.name, op.repos);
     }
-    case "mcp": return defineItem(text, `mcp:${op.name}`, op.def);
-    case "skill": return defineItem(text, `skill:${op.name}`, op.def);
-    case "export": return setExport(text, op.repo, op.skills);
-    case "source": return writeSource(text, op.alias, op.def);
+    case "mcp": {
+      const current = start.mcp[op.name] ?? null;
+      if (canon(current) === canon(op.def)) return text;
+      if (canon(current) !== canon(op.was)) throw new Error(`cannot replay mcp:${op.name}: the remote changed its definition too`);
+      return op.def ? defineItem(text, `mcp:${op.name}`, op.def) : text;
+    }
+    case "skill": {
+      const current = start.skills[op.name] ?? null;
+      if (canon(current) === canon(op.def)) return text;
+      if (canon(current) !== canon(op.was)) throw new Error(`cannot replay skill:${op.name}: the remote changed its definition too`);
+      return op.def ? defineItem(text, `skill:${op.name}`, op.def) : text;
+    }
+    case "export": {
+      const current = start.exports[op.repo] ?? {};
+      const todo = Object.fromEntries(Object.entries(op.skills).filter(([k, v]) => {
+        if ((current[k] ?? null) === v) return false;
+        if ((current[k] ?? null) !== op.was[k]) throw new Error(`cannot replay the export of ${k} to ${op.repo}: the remote changed it too`);
+        return true;
+      }));
+      if (!Object.keys(todo).length) return text;
+      const merged = Object.entries({ ...current, ...todo }).filter((e): e is [string, string] => e[1] !== null);
+      return setExport(text, op.repo, Object.fromEntries(merged));
+    }
+    case "source": {
+      const startDef = start.sources[op.alias];
+      const current = startDef ? (({ skills: _s, ...rest }) => rest)(startDef) : null;
+      // A followed source's pin moves on its own, so it stays out of the comparison.
+      const cmp = (d: SourceFields | null) => canon(d && current?.follow ? { ...d, pin: null } : d);
+      if (cmp(current) === cmp(op.def)) return text;
+      if (cmp(current) !== cmp(op.was)) throw new Error(`cannot replay source ${op.alias}: the remote changed its definition too`);
+      return writeSource(text, op.alias, op.def);
+    }
     case "source_fields": {
       const current = sourceAt(op.alias);
-      return writeSource(text, op.alias, current ? { ...current, ...op.set } : op.def);
+      if (!current) throw new Error(`cannot replay source ${op.alias}: the remote removed it`);
+      const todo = Object.fromEntries(Object.entries(op.set).filter(([k, v]) => {
+        const key = k as keyof SourceFields;
+        if (canon(current[key]) === canon(v)) return false;
+        // A deliberate update of pin and follow replays over the remote's own move.
+        if (key !== "pin" && key !== "follow" && canon(current[key]) !== canon(op.was[key])) throw new Error(`cannot replay source ${op.alias}: the remote changed ${k} too`);
+        return true;
+      }));
+      return Object.keys(todo).length ? writeSource(text, op.alias, { ...current, ...todo }) : text;
     }
     // A follow move lands only where the remote still follows from the same pin; elsewhere the remote's pin
     // stands and the next sync recomputes the move from the remote's follow.
