@@ -92,8 +92,8 @@ interface Rendered {
   outcomes: { item: string; agent: string; scope: string; before: string; after: string; state: string; file?: string }[];
 }
 
-async function render(text: string, scope: string = "all"): Promise<Rendered> {
-  const { policy, errors } = parsePolicy(text, readdirSync(lib));
+async function render(text: string, scope: string = "all", repoSkills: string[] = []): Promise<Rendered> {
+  const { policy, errors } = parsePolicy(text, readdirSync(lib), {}, undefined, repoSkills);
   expect(errors).toEqual([]);
   const state = loadState();
   const out: Rendered = { policy, changed: [], needsYou: [], untouched: [], outcomes: [] };
@@ -593,6 +593,23 @@ describe("delivery gaps the run reports", () => {
       expect(loads(agent, home, { dir: OUTSIDE(), checkout: OUTSIDE() }).skills.has("x")).toBe(false);
       expect(gapped(view, agent, "skill:x", "github.com/o/z")).toBe(false);
     }
+  });
+
+  // Every agent loads a skill that only repos ship in each repo that commits it, so the entry is followed in z.
+  it("a skill only repos ship, named in a repo outside search_roots: reports no gap in z", async () => {
+    trust(a);
+    trust(b);
+    trust(OUTSIDE());
+    const z = mkOutside();
+    for (const dir of [a, z]) {
+      for (const root of [".agents/skills", ".claude/skills"]) write(join(dir, root, "team/SKILL.md"), "---\nname: team\n---\n");
+      git(dir, "add", "-A");
+      git(dir, "commit", "-q", "-m", "team");
+    }
+    const view = await render(`[skills]\nteam = { repos = ["github.com/o/a", "github.com/o/z"] }\n`, "all", ["team"]);
+    expect(view.policy.repoOnly).toContain("skill:team");
+    for (const agent of AGENT_IDS) expect(nativeSkills(agent, z).has("team")).toBe(true);
+    expect(view.untouched.filter((u) => u.reason_code === "reach_gap" && u.scope === "repo:github.com/o/z")).toEqual([]);
   });
 
   it("names no repo outside search_roots once a checkout of it is discovered", async () => {

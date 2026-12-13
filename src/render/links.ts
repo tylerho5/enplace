@@ -395,7 +395,7 @@ export async function planLinks(
     for (const a of agents) {
       const byPlugin = delivered(a, null);
       const only = (names: string[]) => names.filter((s) => !byPlugin.has(s));
-      for (const { repo, items } of namedElsewhere(policy, checkouts.map((co) => co.identity), (r) => only(visibleFor(a, r)), only(placed[a]!))) {
+      for (const { repo, items } of namedElsewhere(policy, checkouts.map((co) => co.identity), (r) => only(visibleFor(a, r)).filter((s) => !policy.repoOnly?.includes(`skill:${s}`)), only(placed[a]!))) {
         gap(a, `repo:${repo}`, items, `${agentLabel(a)} does not follow the entries of ${skillIds(items).join(", ")} in ${repo}, because this device has no checkout of it under search_roots and ${NAME} writes per-repo links and settings only in the checkouts it finds. If it is cloned here, add its folder to search_roots`);
       }
     }
