@@ -14,9 +14,9 @@ export interface State {
 
 export const stateFile = () => join(configDir(), "owned.json");
 
-// A step that waited out the sync lock without recording what it set up.
+// The lock wait ran out before the step's callback ran, so nothing was changed.
 export const stateBusy = (what: string): NeedsYou => ({
-  reason_code: "sync_busy", action: `Another ${NAME} run held the lock, so ${NAME} did not record ${what}; run the command again.`,
+  reason_code: "sync_busy", action: `Another ${NAME} run held the lock, so ${NAME} did not ${what}; run the command again.`,
 });
 
 export function loadState(file = stateFile()): State {

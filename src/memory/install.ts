@@ -184,7 +184,7 @@ export async function memoryInstall(req: MemoryInstallRequest, deps: MemoryInsta
       const blocked = saveState(locked);
       if (blocked) needsYou.push(blocked);
     }, deps.lockWaitMs);
-    if (done === "busy") needsYou.push(stateBusy("the watcher it installed"));
+    if (done === "busy") needsYou.push(stateBusy("restart the watcher"));
   }
 
   return result(changed.length ? "applied" : "no_change", {

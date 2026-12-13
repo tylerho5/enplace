@@ -334,7 +334,7 @@ export async function installDevice(req: InstallRequest, deps: InstallDeps = {})
     const hookState = saveState(state);
     if (hookState) step.needsYou.push(hookState);
   }, deps.lockWaitMs);
-  if (hooked === "busy") step.needsYou.push(stateBusy("the hooks it installed"));
+  if (hooked === "busy") step.needsYou.push(stateBusy("set up the hooks"));
 
   // Place the skill and run the first sync before any service starts: a RunAtLoad sync would hold the lock (D3).
   await placeBundledSkill(repo, deps, step);
@@ -349,7 +349,7 @@ export async function installDevice(req: InstallRequest, deps: InstallDeps = {})
     const serviceState = saveState(after);
     if (serviceState) step.needsYou.push(serviceState);
   }, deps.lockWaitMs);
-  if (serviced === "busy") step.needsYou.push(stateBusy("the services it installed"));
+  if (serviced === "busy") step.needsYou.push(stateBusy("set up the services"));
 
   const conflict = first.status === "conflict";
   const seen = new Set<string>();
