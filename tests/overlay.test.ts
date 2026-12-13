@@ -666,6 +666,26 @@ describe("a file you marked skip-worktree and handed over with take-over", () =>
     expect(JSON.parse(read(piFile()))).toEqual({ theme: "dark", model: "x", editor: "vim", font: "mono", skills: ["!pr"] });
   }, 60_000);
 
+  it("keeps your own skills entry beside enplace's through a hand edit and a pull", async () => {
+    git(repo, "update-index", "--skip-worktree", "--", ".pi/settings.json");
+    write(piFile(), `{\n  "theme": "dark",\n  "skills": ["!mine"]\n}\n`);
+    const state = loadState();
+    expect((await takeOverOverlay(state, piFile())).kind).toBe("taken");
+    saveState(state);
+    await render();
+    expect(JSON.parse(read(piFile())).skills.sort()).toEqual(["!mine", "!pr"]);
+    write(piFile(), JSON.stringify({ ...JSON.parse(read(piFile())), font: "mono" }, null, 2) + "\n");
+    await render();
+    up.commit({ ".pi/settings.json": `{\n  "theme": "dark",\n  "model": "x"\n}\n` });
+    git(repo, "fetch", "-q");
+    await render();
+    git(repo, "pull", "-q");
+    await render();
+    const now = JSON.parse(read(piFile()));
+    expect(now.skills.sort()).toEqual(["!mine", "!pr"]);
+    expect(now).toMatchObject({ model: "x", font: "mono" });
+  }, 60_000);
+
   it("keeps the file taken over and your edit when the policy stops needing enplace's entry", async () => {
     await takeOver();
     await render();

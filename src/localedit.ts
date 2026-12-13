@@ -32,14 +32,39 @@ function jsonRoot(text: string): Record<string, unknown> {
   return v;
 }
 
+const MEMBER = "[]";
+const isPrim = (v: unknown) => v === null || ["string", "number", "boolean"].includes(typeof v);
+const primArray = (v: unknown): v is unknown[] => Array.isArray(v) && v.every(isPrim);
+
 // Recurses where both sides hold an object, so each edit is the smallest value that differs.
+// Arrays of plain values diff as sets: one edit per added or removed element, at [...arrayPath, "[]", JSON of the element].
 function jsonDiff(a: unknown, b: unknown, path: string[], out: LocalEdit[]) {
   if (isDeepStrictEqual(a, b)) return;
   if (isObj(a) && isObj(b)) {
     for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) jsonDiff(a[k], b[k], [...path, k], out);
     return;
   }
+  if ((primArray(a) || a === undefined) && (primArray(b) || b === undefined) && (a?.length || b?.length)) {
+    const x = a ?? [];
+    const y = b ?? [];
+    const has = (arr: unknown[], v: unknown) => arr.some((u) => isDeepStrictEqual(u, v));
+    for (const v of x) if (!has(y, v)) out.push({ path: [...path, MEMBER, JSON.stringify(v)], was: v, now: undefined });
+    for (const v of y) if (!has(x, v)) out.push({ path: [...path, MEMBER, JSON.stringify(v)], was: undefined, now: v });
+    return;
+  }
   out.push({ path, was: a, now: b });
+}
+
+function jsonValueAt(text: string, path: string[]): unknown {
+  let v: unknown = jsonRoot(text);
+  for (let i = 0; i < path.length; i++) {
+    if (path[i] === MEMBER && Array.isArray(v)) {
+      const el = JSON.parse(path[i + 1]!) as unknown;
+      return v.some((u) => isDeepStrictEqual(u, el)) ? el : undefined;
+    }
+    v = isObj(v) ? v[path[i]!] : undefined;
+  }
+  return v;
 }
 
 const json: Format = {
@@ -48,8 +73,18 @@ const json: Format = {
     jsonDiff(jsonRoot(committed), jsonRoot(disk), [], out);
     return out;
   },
-  valueAt: (text, path) => path.reduce<unknown>((v, k) => (isObj(v) ? v[k] : undefined), jsonRoot(text)),
-  put: (text, e) => setPath(text, e.path, e.now),
+  valueAt: jsonValueAt,
+  put(text, e) {
+    const at = e.path.length - 2;
+    if (at < 0 || e.path[at] !== MEMBER) return setPath(text, e.path, e.now);
+    const arrPath = e.path.slice(0, at);
+    const cur = jsonValueAt(text, arrPath);
+    const arr = Array.isArray(cur) ? cur : [];
+    const el = JSON.parse(e.path[at + 1]!) as unknown;
+    const without = arr.filter((u) => !isDeepStrictEqual(u, el));
+    const next = e.now === undefined ? without : without.length < arr.length ? arr : [...arr, el];
+    return setPath(text, arrPath, next);
+  },
 };
 
 const BEGIN = `# ${NAME} managed region begin`;
@@ -145,8 +180,27 @@ const formatOf = (file: string): Format => (/\.toml$/i.test(file) ? toml : json)
 export const supported = (file: string) => /\.(json|toml)$/i.test(file);
 
 // Your edits: where the file on disk differs from the committed one, less the paths enplace's own writes changed.
+// A new object of yours that holds enplace's paths splits into one edit per entry, less enplace's.
 export function localEdits(file: string, committed: string, disk: string, ours: readonly string[][] = []): LocalEdit[] {
-  return formatOf(file).diff(committed, disk).filter((e) => !ours.some((p) => overlaps(p, e.path)));
+  const out: LocalEdit[] = [];
+  for (const e of formatOf(file).diff(committed, disk)) {
+    if (ours.some((p) => overlaps(p, e.path) && p.length <= e.path.length)) continue;
+    expand(e.path, e.was, e.now, ours.filter((p) => p.length > e.path.length && overlaps(p, e.path)), out, e);
+  }
+  return out;
+}
+
+function expand(path: string[], was: unknown, now: unknown, inside: string[][], out: LocalEdit[], e: LocalEdit) {
+  if (!inside.length) {
+    out.push(path === e.path ? e : { path, was, now });
+    return;
+  }
+  if (!isObj(now) || !(was === undefined || isObj(was))) return;
+  for (const k of Object.keys(now)) {
+    const sub = inside.filter((p) => p[path.length] === k);
+    if (sub.some((p) => p.length === path.length + 1)) continue;
+    expand([...path, k], (was as Record<string, unknown> | undefined)?.[k], now[k], sub, out, e);
+  }
 }
 
 export const changedPaths = (file: string, before: string, after: string): string[][] =>

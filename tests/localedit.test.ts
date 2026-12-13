@@ -66,3 +66,35 @@ describe("localEdits and replay, TOML", () => {
     expect(() => localEdits(".codex/config.toml", committed, `${committed}[[a]]\nb = 1\n`)).toThrow(/array of tables/);
   });
 });
+
+describe("localEdits and replay, JSON containers shared with enplace", () => {
+  it("keeps your entries under a parent key the repo lacks, next to enplace's", () => {
+    const repo = j({ other: 1 });
+    const ours = [["mcpServers", "foo"]];
+    const disk = j({ other: 1, mcpServers: { local: { command: "l" }, foo: { command: "f" }, local2: { command: "l2" } } });
+    const mine = localEdits(".mcp.json", repo, disk, ours);
+    expect(mine.map((e) => e.path)).toEqual([["mcpServers", "local"], ["mcpServers", "local2"]]);
+    expect(JSON.parse(replay(".mcp.json", repo, mine).text)).toEqual({ other: 1, mcpServers: { local: { command: "l" }, local2: { command: "l2" } } });
+  });
+
+  it("diffs arrays of plain values per element, so your entry and enplace's stay apart", () => {
+    const repo = j({ skills: ["a", "b"] });
+    const disk = j({ skills: ["a", "b", "!mine", "!pr"] });
+    const ours = [["skills", "[]", JSON.stringify("!pr")]];
+    const mine = localEdits("settings.json", repo, disk, ours);
+    expect(mine).toEqual([{ path: ["skills", "[]", '"!mine"'], was: undefined, now: "!mine" }]);
+    expect(JSON.parse(replay("settings.json", j({ skills: ["a", "b", "c"] }), mine).text).skills).toEqual(["a", "b", "c", "!mine"]);
+  });
+
+  it("creates the array when the repo has none, and removes an element you removed", () => {
+    const mine = localEdits("s.json", j({ x: 1 }), j({ x: 1, skills: ["!mine"] }));
+    expect(JSON.parse(replay("s.json", j({ x: 2 }), mine).text)).toEqual({ x: 2, skills: ["!mine"] });
+    const gone = localEdits("s.json", j({ skills: ["a", "b"] }), j({ skills: ["a"] }));
+    expect(JSON.parse(replay("s.json", j({ skills: ["b", "c", "a"] }), gone).text).skills).toEqual(["c", "a"]);
+  });
+
+  it("splits a new nested object of yours around enplace's path", () => {
+    const mine = localEdits("s.json", j({ x: 1 }), j({ x: 1, a: { b: { keep: 1, ours: 2 }, c: 3 } }), [["a", "b", "ours"]]);
+    expect(mine).toEqual([{ path: ["a", "b", "keep"], was: undefined, now: 1 }, { path: ["a", "c"], was: undefined, now: 3 }]);
+  });
+});
