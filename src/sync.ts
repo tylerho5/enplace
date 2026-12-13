@@ -455,12 +455,14 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       policy = p.policy;
       return true;
     };
+    let handEdited = false;
     const policyChangedOnDisk = (): boolean => {
       let onDisk: string | undefined;
       try {
         onDisk = readFileSync(policyFile, "utf8");
       } catch {}
       if (onDisk === text) return false;
+      handEdited = true;
       if (!out.needsYou.some((n) => n.reason_code === "policy_changed_during_sync")) {
         out.needsYou.push({ reason_code: "policy_changed_during_sync", action: `${POLICY_FILE} changed while ${NAME} was syncing; ${NAME} did not write its edits over yours. Sync again.` });
       }
@@ -588,10 +590,11 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
         return [];
       }
     })();
-    const wrote = [...(text !== original ? [POLICY_FILE] : []), ...adopted, ...ignore, ...written];
+    const policyWritten = text !== original && !handEdited;
+    const wrote = [...(policyWritten ? [POLICY_FILE] : []), ...adopted, ...ignore, ...written];
     if (wrote.length) {
       try {
-        recordOwnEdits(repo, state, text !== original, adopted, [...ignore, ...written], moved);
+        recordOwnEdits(repo, state, policyWritten, adopted, [...ignore, ...written], moved);
         storeNote(out, saveState(state));
       } catch (e) {
         out.needsYou.push(uncommitted(repo, wrote, e));

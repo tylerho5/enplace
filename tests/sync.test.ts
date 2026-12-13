@@ -631,4 +631,27 @@ describe("sync policy hand edit", () => {
     expect(readFileSync(policyFile, "utf8")).toBe(edited);
     expect(r.needsYou.map((n) => n.reason_code)).toContain("policy_changed_during_sync");
   }, 90_000);
+
+  it("leaves a hand edit made after an earlier policy write out of the sync commit", async () => {
+    const bare = remote("# policy\n# 4 \u00b7 External\n");
+    const a = device("a", bare);
+    a.use();
+    skillFolder(join(a.home, ".claude/skills"), "demo-skill");
+    const policyFile = join(a.clone, "enplace.toml");
+    const edited = "# policy\n# hand edit\n[mcp.half";
+    // Adoption writes the policy in the intake stage; the first command run belongs to a later stage.
+    let runs = 0;
+    const run: Runner = async () => {
+      if (++runs === 1) writeFileSync(policyFile, edited);
+      return { status: 0, stdout: "", stderr: "" };
+    };
+    const head = git(a.clone, "rev-parse", "HEAD");
+    const r = await sync({ scope: "all", quiet: false }, a.deps({ run }));
+
+    expect(runs).toBeGreaterThan(0);
+    expect(readFileSync(policyFile, "utf8")).toBe(edited);
+    expect(r.needsYou.map((n) => n.reason_code)).toContain("policy_changed_during_sync");
+    expect(git(a.clone, "diff", "--name-only", `${head}..HEAD`).split("\n")).not.toContain("enplace.toml");
+    expect(git(bare, "show", "main:enplace.toml")).not.toContain("hand edit");
+  }, 180_000);
 });
