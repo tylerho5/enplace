@@ -653,6 +653,24 @@ describe("delivery gaps the run reports", () => {
     }
     expect(gaps(view, "mcp", "ctx", ["pi", "codex"], places())).toEqual([]);
   });
+
+  // A repo another entry names says nothing about an item whose own entries never name it.
+  const noteIn = (view: Rendered, item: string, repo: string) => view.untouched.some((u) => u.reason_code === "reach_gap" && u.scope === `repo:${repo}` && u.items.includes(item));
+  it("user scope only server: reports no gap in a repo only another entry names", async () => {
+    trust(a);
+    trust(b);
+    const view = await render(entries(`repos = ["user"]`, `repos = ["github.com/o/q"]`));
+    expect(noteIn(view, "skill:x", "github.com/o/q")).toBe(true);
+    expect(noteIn(view, "mcp:ctx", "github.com/o/q")).toBe(false);
+  });
+
+  it("user scope only skill: reports no gap in a repo only another entry names", async () => {
+    trust(a);
+    trust(b);
+    const view = await render(entries(`repos = ["github.com/o/q"]`, `repos = ["user"]`));
+    expect(noteIn(view, "mcp:ctx", "github.com/o/q")).toBe(true);
+    expect(noteIn(view, "skill:x", "github.com/o/q")).toBe(false);
+  });
 });
 
 // A skillOverrides "off" the repo commits must not hide a skill the entry turns on: settle puts the repo's bytes back
