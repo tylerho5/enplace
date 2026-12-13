@@ -35,7 +35,7 @@ async function git(alias: string, args: string[], timeoutMs?: number): Promise<G
   }
 }
 
-export async function fetchSource(alias: string, repo: string): Promise<FetchOutcome> {
+export async function fetchSource(alias: string, repo: string, signal?: AbortSignal): Promise<FetchOutcome> {
   const root = sourceRoot(alias);
   const bare = bareDir(alias);
   try {
@@ -43,12 +43,12 @@ export async function fetchSource(alias: string, repo: string): Promise<FetchOut
     if (existsSync(bare)) {
       const url = await runGit(bare, ["config", "--get", "remote.origin.url"]);
       if (url.stdout !== repo) await runGit(bare, ["remote", "set-url", "origin", repo]);
-      const fetch = () => runGit(bare, ["fetch", "--prune", "origin", "+refs/heads/*:refs/heads/*"], { timeoutMs: FETCH_TIMEOUT_MS });
+      const fetch = () => runGit(bare, ["fetch", "--prune", "origin", "+refs/heads/*:refs/heads/*"], { timeoutMs: FETCH_TIMEOUT_MS, signal });
       r = await fetch();
       if (r.status !== 0 && clearLeftoverLocks(bare)) r = await fetch();
     } else {
       mkdirSync(root, { recursive: true });
-      r = await runGit(root, ["clone", "--bare", "--quiet", "--", repo, bare], { timeoutMs: FETCH_TIMEOUT_MS });
+      r = await runGit(root, ["clone", "--bare", "--quiet", "--", repo, bare], { timeoutMs: FETCH_TIMEOUT_MS, signal });
     }
     if (r.status === 0) return { state: "ok" };
     return outcome(r.stderr);

@@ -292,7 +292,7 @@ export async function watchMain(deps: SyncDeps = {}): Promise<void> {
     },
   });
   const ready = memoryReady();
-  const m = isReady(ready) ? startMemoryDaemon({ cfg: ready.cfg, reload: () => { const r = memoryReady(); return isReady(r) ? r.cfg : null; }, env, sync: () => { pinDeviceHomes(process.env, env); return memorySync(deps); } }) : undefined;
+  const m = isReady(ready) ? startMemoryDaemon({ cfg: ready.cfg, reload: () => { const r = memoryReady(); return isReady(r) ? r.cfg : null; }, env, sync: () => { pinDeviceHomes(process.env, env); return memorySync({ ...deps, signal: stopSync.signal }); } }) : undefined;
   await new Promise<void>((resolve) => {
     // The launcher (launchd, systemd or the Windows loop) restarts the watcher on the new build once this process exits; a sync in flight stops at its next stage.
     const build = watchBuild({ onStale: () => stop() });

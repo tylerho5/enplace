@@ -418,13 +418,14 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   }
   let followed: { text: string; moves: PinMove[] } = { text, moves: [] };
   try {
-    const refreshed = await refreshSources(text);
+    const refreshed = await refreshSources(text, { signal: ctx.deps.signal });
     out.needsYou.push(...refreshed.needsYou);
     notes.push(...refreshed.notes);
     followed = refreshed;
   } catch (e) {
     out.needsYou.push({ reason_code: "source_fetch_failed", action: `Could not refresh the sources (${safeMessage(e)}); fix it, then sync again.` });
   }
+  if (stopped()) return finish(ctx, device, out, notes, pullState, false, "watcher_stopped");
   const initial = parseWithFallback(repo, text);
   if (!initial.ok) {
     out.needsYou.push({ reason_code: "policy_invalid", action: `${POLICY_FILE} has errors (${initial.error}); fix it, then sync again.` });
@@ -633,14 +634,16 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
         out.needsYou.push({ reason_code: "policy_unreadable", action: `Could not read ${policyFile} (${safeMessage(e)}); fix it, then sync again.` });
         return finish(ctx, device, out, notes, pullState, false, "policy_unreadable");
       }
-      try {
-        const refreshed = await refreshSources(text, { follow: false });
-        for (const n of refreshed.needsYou) storeNote(out, n);
-        for (const u of refreshed.notes) {
-          if (!notes.some((x) => x.reason_code === u.reason_code && x.reason === u.reason)) notes.push(u);
+      if (!stopped()) {
+        try {
+          const refreshed = await refreshSources(text, { follow: false, signal: ctx.deps.signal });
+          for (const n of refreshed.needsYou) storeNote(out, n);
+          for (const u of refreshed.notes) {
+            if (!notes.some((x) => x.reason_code === u.reason_code && x.reason === u.reason)) notes.push(u);
+          }
+        } catch (e) {
+          storeNote(out, { reason_code: "source_fetch_failed", action: `Could not refresh the sources (${safeMessage(e)}); fix it, then sync again.` });
         }
-      } catch (e) {
-        storeNote(out, { reason_code: "source_fetch_failed", action: `Could not refresh the sources (${safeMessage(e)}); fix it, then sync again.` });
       }
       const reparsed = parseWithFallback(repo, text);
       if (!reparsed.ok) {

@@ -5,11 +5,11 @@ import type { Runner } from "../../src/exec.js";
 import { readJournal } from "../../src/journal.js";
 import { NAME } from "../../src/name.js";
 import { exitCode } from "../../src/output.js";
-import { ensurePinTree, fetchSource, pinTree } from "../../src/sources/cache.js";
+import { bareDir, ensurePinTree, fetchSource, pinTree } from "../../src/sources/cache.js";
 import { status } from "../../src/status.js";
 import { sync, type SyncResult } from "../../src/sync.js";
 import { BASE_POLICY, setupCli, type Fixture } from "../helpers/cli-fixture.js";
-import { git } from "../helpers/git.js";
+import { git, tempDir } from "../helpers/git.js";
 import { makeUpstream, type Upstream } from "../helpers/upstream.js";
 
 let fx: Fixture;
@@ -156,5 +156,32 @@ describe("sources in sync and status", { timeout: 30_000 }, () => {
     const applied = readJournal().filter((e) => e.event === "applied" && e.item === "source:superpowers");
     expect(applied.length).toBeGreaterThan(0);
     expect(readFileSync(join(fx.home, ".cache", NAME, "sources", "superpowers", ".claude-plugin", "marketplace.json"), "utf8")).toContain(`./pins/${sp.head()}`);
+  });
+});
+
+describe("a sync told to stop during a source fetch", () => {
+  it("aborts the fetch, keeps the pin and journals watcher_stopped", async () => {
+    const up = makeUpstream(grilling());
+    const head0 = up.head();
+    fx = setupCli(flatPolicy(up.url, head0, true));
+    expect(sourceNeeds(await sync_())).toEqual([]);
+    up.commit(grilling("c"));
+    const dir = tempDir();
+    const marker = join(dir, "started");
+    const script = join(dir, "slow-upload-pack.mjs");
+    writeFileSync(script, `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(marker)}, "1"); setTimeout(() => {}, 10000);\n`);
+    const fwd = (p: string) => p.replace(/\\/g, "/");
+    git(bareDir("matt"), "config", "remote.origin.uploadpack", `"${fwd(process.execPath)}" "${fwd(script)}"`);
+    const stop = new AbortController();
+    const running = sync({ scope: "all", quiet: true }, { ...fx.deps, signal: stop.signal });
+    for (let i = 0; i < 500 && !existsSync(marker); i++) await new Promise((r) => setTimeout(r, 20));
+    expect(existsSync(marker)).toBe(true);
+    const abortedAt = Date.now();
+    stop.abort();
+    const r = await running;
+    expect(Date.now() - abortedAt).toBeLessThan(5000);
+    expect(fx.policy()).toMatch(pinOf(head0));
+    expect(r.stages).toMatchObject({ intake: "not_run", capture: "not_run", commit: "not_run", render: "not_run" });
+    expect(readJournal().filter((e) => e.event === "sync").map((e) => e.reason_code).at(-1)).toBe("watcher_stopped");
   });
 });
