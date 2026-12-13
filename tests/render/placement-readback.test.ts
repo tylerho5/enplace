@@ -381,10 +381,9 @@ describe("delivery gaps the run reports", () => {
     }
     return found;
   }
-  const noted = (view: Rendered, agent: string) => view.needsYou.filter((n) => n.reason_code === "cannot_enforce" && n.agent === agent);
-  // A reach gap is an Unchanged note, never a Needs-you, so it does not mark the sync unclean.
+  // A reach gap is an Unchanged note, never a Needs-you, so it neither marks the sync unclean nor refuses a change.
   const gapped = (view: Rendered, agent: AgentId, item: string, where = "") => {
-    expect(view.needsYou.filter((n) => n.reason_code === "reach_gap")).toEqual([]);
+    expect(view.needsYou.filter((n) => ["reach_gap", "cannot_enforce"].includes(n.reason_code) && n.agent === agent)).toEqual([]);
     const label = { claude: "Claude", codex: "Codex", pi: "Pi", antigravity: "Antigravity" }[agent];
     return view.untouched.some((u) => u.reason_code === "reach_gap" && u.items.includes(item) && !!u.reason?.startsWith(`${label} `) && u.reason.includes(where));
   };
@@ -442,7 +441,7 @@ describe("delivery gaps the run reports", () => {
       git(a, "commit", "-q", "-m", "team skill");
       const view = await render(text);
       expect(nativeSkills("antigravity", a).has("x")).toBe(true);
-      expect(noted(view, "antigravity").some((n) => n.scope === "repo:github.com/o/a" && /\bx\b/.test(n.action))).toBe(true);
+      expect(gapped(view, "antigravity", "skill:x", a)).toBe(true);
       expect(gaps(view, "skills", "x", ["antigravity"], [A()])).toEqual([]);
     });
   }
@@ -478,7 +477,7 @@ describe("delivery gaps the run reports", () => {
     git(a, "worktree", "add", "-q", "-b", "wt", join(home, "wt-a"));
     const view = await render(entries(IN_A, OFF));
     expect(nativeMcp("antigravity", await checkoutAt(a)).has("ctx")).toBe(false);
-    expect(noted(view, "antigravity").some((n) => n.scope === "repo:github.com/o/a" && /mcp:ctx\b/.test(n.action))).toBe(true);
+    expect(gapped(view, "antigravity", "mcp:ctx", "github.com/o/a")).toBe(true);
     expect(gaps(view, "mcp", "ctx", ["antigravity"], [A(), place(join(home, "wt-a"), "github.com/o/a")])).toEqual([]);
   });
 

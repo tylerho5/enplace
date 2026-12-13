@@ -166,8 +166,7 @@ describe("personal copy wins", () => {
     write(join(home, ".pi/agent/trust.json"), JSON.stringify({ [repo]: true }));
     const text = `[skills]\npr = { agents = ["pi"], repo_copy = { agents = ["pi"], repos = ${HERE} } }\n`;
     const { needsYou, plan } = await run(text);
-    // Only Antigravity, which cannot turn the repo's copy off, is reported.
-    expect(needsYou.map((n) => [n.reason_code, n.agent, /skill:pr\b/.test(n.action)])).toEqual([["cannot_enforce", "antigravity", true]]);
+    expect(needsYou).toEqual([]);
     expect(plan.actions.filter((a) => a.kind === "json")).toEqual([]);
     const { policy } = parsePolicy(text, readdirSync(lib));
     const links = await planLinks(policy, device(), "all", loadState());

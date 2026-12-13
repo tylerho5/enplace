@@ -73,7 +73,7 @@ Each dimension is a list in `space.ts`, and one code path in `harness.ts` consum
 
 ### Recorded findings (2026-12-13)
 
-None. Six earlier findings are now reported rather than fixed: a skill moved out of user scope, a "user scope only" skill or server outside `search_roots`, and a `--here` that leaves a user link (`reach_gap`, under Unchanged); Antigravity's repo skill copy and its repo-only server (`cannot_enforce`).
+None. Six earlier findings are now reported rather than fixed: a skill moved out of user scope, a "user scope only" skill or server outside `search_roots`, a `--here` that leaves a user link, and Antigravity's repo skill copy and repo-only server (all `reach_gap`, under Unchanged).
 
 ### Coverage record
 

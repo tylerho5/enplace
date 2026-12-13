@@ -275,10 +275,11 @@ export async function planOverrides(
       }
       if (!hide && !def.skillHide) {
         const off = [...new Set(def.skillRoots.project.flatMap((r) => repoSkillFolders(join(wt, r.path))))].filter((f) => choice(a, f) === "disable");
+        // The agent has no switch at all, so this is a reach gap, not a cell a change command could fix.
         if (off.length) {
-          plan.needsYou.push({
-            reason_code: "cannot_enforce", agent: a, scope: scopeId,
-            action: `${agentLabel(a)} loads the repo's own copy of ${off.map((f) => `skill:${f}`).join(", ")} in ${wt}, which its entry turns off there: ${agentLabel(a)} has no switch to turn off one skill of a repo. Remove the copy from the repo or change the entry.`,
+          plan.unchanged.push({
+            items: off.map((f) => `skill:${f}`), reason_code: "reach_gap",
+            reason: `${agentLabel(a)} loads the repo's own copy of ${off.map((f) => `skill:${f}`).join(", ")} in ${wt}, which their entries turn off there, because ${agentLabel(a)} has no switch to turn off one skill of a repo`,
           });
         }
       }

@@ -351,7 +351,7 @@ export async function planLinks(
       // The lever is written only in discovered checkouts, so a repo this device never scanned keeps the user link.
       const off = scope === "all" ? userSkills[a]!.filter((s) => !skillsFor(a, UNDISCOVERED).includes(s)) : [];
       if (off.length) {
-        gap(off, `${agentLabel(a)} still loads ${skillIds(off).join(", ")} in a repo outside search_roots, which their entries exclude, because ${NAME} turns them off only in the repos it discovers`);
+        gap(off, `${agentLabel(a)} still loads ${skillIds(off).join(", ")} in a repo outside search_roots that their entries exclude, because ${NAME} turns them off only in the repos it discovers`);
       }
       continue;
     }

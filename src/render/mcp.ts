@@ -360,9 +360,10 @@ export async function planMcp(
       const bases = fmt.project === "checkout" ? [co.path] : co.worktrees;
       for (const b of bases) spots.push({ action: { kind: fmt.kind, file: join(b, def.mcp.project), scope: scopeOf(co), desired: {}, agent }, base: b, checkout: co });
     } else {
-      need(`no-project\0${agent}\0${co.path}`, {
-        reason_code: "cannot_enforce", agent, scope: scopeOf(co),
-        action: `${agentLabel(agent)} has no per-repo server file, so ${NAME} cannot give it ${defined.map((n) => `mcp:${n}`).join(", ")} in ${co.identity ?? co.path} alone. Turn the server on at user scope for ${agent}, or configure it there by hand.`,
+      // The agent lacks the file altogether, so this is a reach gap, not a cell a change command could fix.
+      plan.unchanged.push({
+        items: defined.map((n) => `mcp:${n}`), reason_code: "reach_gap",
+        reason: `${agentLabel(agent)} has no per-repo server file, so it does not get ${defined.map((n) => `mcp:${n}`).join(", ")} in ${co.identity ?? co.path}, where their entries turn them on only per repo`,
       });
       return;
     }
@@ -432,7 +433,7 @@ export async function planMcp(
       if (!off.length) continue;
       plan.unchanged.push({
         items: off, reason_code: "reach_gap",
-        reason: `${agentLabel(a)} still loads ${off.join(", ")} in a repo outside search_roots, which their entries exclude, because ${NAME} turns them off only in the repos it discovers`,
+        reason: `${agentLabel(a)} still loads ${off.join(", ")} in a repo outside search_roots that their entries exclude, because ${NAME} turns them off only in the repos it discovers`,
       });
     }
   }
