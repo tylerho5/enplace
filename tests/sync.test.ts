@@ -620,16 +620,39 @@ describe("sync policy hand edit", () => {
     a.use();
     const policyFile = join(a.clone, "enplace.toml");
     const edited = "# policy\n# 4 \u00b7 External\n# hand edit\n";
-    // The first clock read follows the policy read and the source refresh, so the edit lands mid-sync.
-    let reads = 0;
-    const clock = () => {
-      if (++reads === 1) writeFileSync(policyFile, edited);
-      return later();
+    // The external stage runs a command before it writes the policy, so the edit lands after the read and before the write.
+    let runs = 0;
+    const run: Runner = async () => {
+      if (++runs === 1) writeFileSync(policyFile, edited);
+      return { status: 0, stdout: "", stderr: "" };
     };
-    const r = await sync({ scope: "all", quiet: false }, a.deps({ clock }));
-    
+    const r = await sync({ scope: "all", quiet: false }, a.deps({ run }));
+
+    expect(runs).toBeGreaterThan(0);
     expect(readFileSync(policyFile, "utf8")).toBe(edited);
     expect(r.needsYou.map((n) => n.reason_code)).toContain("policy_changed_during_sync");
+  }, 90_000);
+
+  it("skips the render stage after a hand edit, so nothing is rendered from the earlier policy", async () => {
+    const bare = remote(`${DEMO_EVERYWHERE}# 4 \u00b7 External\n`);
+    const a = device("a", bare);
+    a.use();
+    const policyFile = join(a.clone, "enplace.toml");
+    const edited = `${DEMO_EVERYWHERE}# hand edit\n`;
+    const piFile = join(a.home, ".pi/agent/mcp-adapter.json");
+    // The external stage runs a command before it strips the stale section, so the edit lands between its read and write.
+    let runs = 0;
+    const run: Runner = async () => {
+      if (++runs === 1) writeFileSync(policyFile, edited);
+      return { status: 0, stdout: "", stderr: "" };
+    };
+    const r = await sync({ scope: "all", quiet: false }, a.deps({ run }));
+
+    expect(runs).toBeGreaterThan(0);
+    expect(readFileSync(policyFile, "utf8")).toBe(edited);
+    expect(r.stages.render).toBe("not_run");
+    expect(existsSync(piFile)).toBe(false);
+    expect(r.needsYou.find((n) => n.reason_code === "policy_changed_during_sync")?.action).toContain("skipped rendering");
   }, 90_000);
 
   it("leaves a hand edit made after an earlier policy write out of the sync commit", async () => {

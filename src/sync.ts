@@ -442,6 +442,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   }
   const now = ctx.now();
 
+  let handEdited = false;
   if (writable) {
     const original = text;
     const adopted: string[] = [];
@@ -455,7 +456,6 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       policy = p.policy;
       return true;
     };
-    let handEdited = false;
     const policyChangedOnDisk = (): boolean => {
       let onDisk: string | undefined;
       try {
@@ -464,7 +464,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       if (onDisk === text) return false;
       handEdited = true;
       if (!out.needsYou.some((n) => n.reason_code === "policy_changed_during_sync")) {
-        out.needsYou.push({ reason_code: "policy_changed_during_sync", action: `${POLICY_FILE} changed while ${NAME} was syncing; ${NAME} did not write its edits over yours. Sync again.` });
+        out.needsYou.push({ reason_code: "policy_changed_during_sync", action: `${POLICY_FILE} changed while ${NAME} was syncing; ${NAME} did not write its edits over yours and skipped rendering, which would use the policy it read earlier. Sync again.` });
       }
       return true;
     };
@@ -653,6 +653,9 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   } else {
     for (const s of ["intake", "capture", "external", "commit"] as Stage[]) out.stages[s] = "not_run";
   }
+
+  // The render below reads the policy parsed at the start of the run, which predates the hand edit; the next sync renders from the user's file.
+  if (handEdited) return finish(ctx, device, out, notes, pullState, false, "policy_changed_during_sync");
 
   if (triggersOf(device).gitHooks) {
     try {
