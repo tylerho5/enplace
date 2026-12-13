@@ -30,6 +30,7 @@ export function findSecret(text: string, names?: string[]): { name: string; fiel
     if (isTable(def.env)) field = `env.${Object.keys(def.env)[0] ?? ""}`;
     else if (Array.isArray(def.env) && def.env.some((v) => typeof v !== "string" || !ENV_NAME.test(v))) field = "env";
     else if (inlineSecret(url, [])) field = "url";
+    else if (typeof def.command === "string" && inlineSecret(undefined, [], def.command)) field = "command";
     else if (inlineSecret(undefined, args)) field = "args";
     else if (isTable(def.oauth) && def.oauth.client_secret !== undefined &&
       (typeof def.oauth.client_secret !== "string" || !ENV_NAME.test(def.oauth.client_secret))) field = "oauth.client_secret";
