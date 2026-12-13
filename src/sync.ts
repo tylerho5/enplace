@@ -30,7 +30,7 @@ import { applyOverrides, planOverrides, planUserOverrides, type OverrideAction }
 import { pluginStates } from "./render/plugin-state.js";
 import { planPlugins } from "./render/plugins.js";
 import { appendJournal, journalFile, utc, type JournalEvent } from "./journal.js";
-import { preflightOverlays, settleOverlays } from "./overlay.js";
+import { ownedItems, preflightOverlays, settleOverlays } from "./overlay.js";
 import { unreadOverlay } from "./overlay-readers.js";
 import { getSecret, setSecret } from "./secrets.js";
 import { loadState, saveState, seenCheckouts, type State } from "./state.js";
@@ -584,7 +584,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       const { managed, aliases } = sourcePlugins(current.policy, state, ctx.env);
       const kept: string[] = [];
       const inv = await discoverInventory(scoped, {
-        env: ctx.env, run: ctx.run, checkouts, previous, previousPlugins: inventories[device.device]?.plugins, managedSettingsFile: ctx.managedSettingsFile, managedPlugins: managed, sourceAliases: aliases, now,
+        env: ctx.env, run: ctx.run, checkouts, previous, previousPlugins: inventories[device.device]?.plugins, managedSettingsFile: ctx.managedSettingsFile, managedPlugins: managed, sourceAliases: aliases, now, ownedItems: (file) => ownedItems(state, file),
         policySkills: (current.policy.repoOnly ?? []).filter((i) => i.startsWith("skill:") && !elsewhere.has(i)).map((i) => i.slice(6)), onKept: (n) => kept.push(n),
       });
       for (const n of new Set(kept)) {
