@@ -7,7 +7,7 @@ import { capture, toDef } from "../src/capture.js";
 import type { Device } from "../src/device.js";
 import type { Runner } from "../src/exec.js";
 import { importMachine } from "../src/importer.js";
-import { redactUrl } from "../src/redact.js";
+import { redactRepoArg, redactUrl } from "../src/redact.js";
 import { journalFile } from "../src/journal.js";
 import { renderJson, renderText } from "../src/output.js";
 import { CREDENTIAL_WORDS, inlineCredential, nativeCredential, parsePolicy, sourceUrlCredential, urlCredential } from "../src/policy/parse.js";
@@ -316,6 +316,44 @@ describe("install never prints a repository credential from a url fragment", () 
     const out = redactUrl(url);
     for (const s of secrets) expect(out).not.toContain(s);
     expect(out).toContain("h.example/x.git");
+  });
+
+  it.each([
+    ["a single quote before the query", "https://h.example/x'?SECRETxyz", ["SECRETxyz"]],
+    ["a double quote before the fragment", 'https://h.example/x"#SECRETxyz', ["SECRETxyz"]],
+    ["an angle bracket before the query", "https://h.example/x<?SECRETxyz", ["SECRETxyz"]],
+  ])("masks a query or fragment that follows %s in the path", (_label, url, secrets) => {
+    expect(sourceUrlCredential(url)).toBe(true);
+    const out = redactUrl(url);
+    for (const s of secrets) expect(out).not.toContain(s);
+    expect(out).toContain("h.example/x");
+  });
+
+  // These do not parse as a URL with userinfo (the classifier may not flag them), but a refusal or a tool's
+  // diagnostic can still quote them, so the text up to the last `@` of the token is masked.
+  it.each([
+    ["a slash in the password", "https://u:p/SECRET@h.example/x", ["SECRET"]],
+    ["a hash in the password", "https://u:pSECRET#@h/x", ["pSECRET"]],
+    ["a question mark in the password", "https://u:pSECRET?@h/x", ["pSECRET"]],
+    ["an ssh URL with a password", "ssh://git:pSECRET/x@h/y", ["pSECRET"]],
+  ])("masks userinfo that holds a path or query delimiter: %s", (_label, url, secrets) => {
+    const out = redactUrl(url);
+    for (const s of secrets) expect(out).not.toContain(s);
+    expect(out).toContain("[redacted]@");
+  });
+
+  it("leaves a bare ssh login alone and still masks any other userinfo", () => {
+    expect(redactUrl("ssh://git@h.example/x.git")).toBe("ssh://git@h.example/x.git");
+    expect(redactUrl("git+ssh://git@h.example/x.git")).toBe("git+ssh://git@h.example/x.git");
+    expect(redactUrl("https://git@h.example/x.git")).toBe("https://[redacted]@h.example/x.git");
+    expect(redactUrl("ssh://git:pw5555@h.example/x.git")).toBe("ssh://[redacted]@h.example/x.git");
+    expect(redactUrl("ssh://git@h.example/x.git?code=abc123")).toBe("ssh://git@h.example/x.git?[redacted]");
+  });
+
+  it("masks a source URL with a space before its query, as source add receives it in one argument", () => {
+    const url = "https://h.example/a b?SECRETxyz";
+    expect(sourceUrlCredential(url)).toBe(true);
+    expect(redactRepoArg(url)).not.toContain("SECRETxyz");
   });
 
   it.each([
