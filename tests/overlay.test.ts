@@ -745,7 +745,7 @@ describe("a file you marked skip-worktree and handed over with take-over", () =>
     git(repo, "pull", "-q");
     await render();
     const after = loadState();
-    expect(await handBack(after, piFile())).toBe(true);
+    expect(await handBack(after, piFile())).toEqual([]);
     saveState(after);
     expect(JSON.parse(read(piFile()))).toEqual({ theme: "dark", model: "x", args: ["--port", "1", "--host", "2"], font: "mono" });
   }, 90_000);
@@ -763,13 +763,43 @@ describe("a file you marked skip-worktree and handed over with take-over", () =>
     await takeOver();
     await render();
     const state = loadState();
-    expect(await handBack(state, piFile())).toBe(true);
+    expect(await handBack(state, piFile())).toEqual([]);
     saveState(state);
     expect(read(piFile())).toBe(MINE);
     expect(flagged()).toBe(true);
     expect(readOverlay(state, piFile())).toBeNull();
     expect(codes((await render()).needsYou)).toEqual(["skip_worktree_foreign"]);
   });
+
+  it("keeps a hand edit made between the preflight and enplace's write", async () => {
+    await takeOver();
+    await render();
+    const state = loadState();
+    await preflightOverlays(state, () => true);
+    write(piFile(), `{\n  "theme": "dark",\n  "editor": "vim",\n  "extra": 2\n}\n`);
+    const gate = { worktree: repo, rel: ".pi/settings.json", base: git(repo, "rev-parse", ":.pi/settings.json") };
+    await editFile(piFile(), (cur) => JSON.stringify({ ...JSON.parse(cur!), skills: ["!pr"] }, null, 2) + "\n", { overlay: overlayWriter(state, piFile(), gate) });
+    saveState(state);
+    await render();
+    const after = loadState();
+    expect(await handBack(after, piFile())).toEqual([]);
+    saveState(after);
+    expect(JSON.parse(read(piFile()))).toEqual({ theme: "dark", editor: "vim", extra: 2 });
+  }, 60_000);
+
+  it("reports the conflict when a hand-back follows a pull that changed the value you edited", async () => {
+    await takeOver();
+    await render();
+    up.commit({ ".pi/settings.json": `{\n  "theme": "dark",\n  "editor": "emacs"\n}\n` });
+    git(repo, "fetch", "-q");
+    expect(codes((await render()).unchanged)).toContain("overlay_parked");
+    expect(tryGit(repo, "pull", "-q")).toBeNull();
+    const state = loadState();
+    const conflicts = await handBack(state, piFile());
+    saveState(state);
+    expect(conflicts).toHaveLength(1);
+    expect(JSON.parse(read(piFile())).editor).toBe("emacs");
+  }, 60_000);
 
   const parkUpstream = async () => {
     await takeOver();
@@ -782,7 +812,7 @@ describe("a file you marked skip-worktree and handed over with take-over", () =>
   it("keeps your edit when you hand the file back while it is parked for an upstream change", async () => {
     await parkUpstream();
     const state = loadState();
-    expect(await handBack(state, piFile())).toBe(true);
+    expect(await handBack(state, piFile())).toEqual([]);
     saveState(state);
     expect(read(piFile())).toBe(MINE);
   }, 60_000);
@@ -845,7 +875,7 @@ repos = ["github.com/o/app"]
       const file = join(repo, ".mcp.json");
       expect(Object.keys(JSON.parse(read(file)).mcpServers).sort()).toEqual(["ctx", "mine", "team"]);
       const state = loadState();
-      expect(await handBack(state, file)).toBe(true);
+      expect(await handBack(state, file)).toEqual([]);
       saveState(state);
       expect(JSON.parse(read(file)).mcpServers).toEqual({ team: { command: "team" }, mine: { command: "mine" } });
       expect(flaggedAt(".mcp.json")).toBe(true);
@@ -864,7 +894,7 @@ repos = ["github.com/o/app"]
       expect(read(file)).toContain('model = "mine"');
       expect(read(file)).toContain("[profiles.mine]");
       const state = loadState();
-      expect(await handBack(state, file)).toBe(true);
+      expect(await handBack(state, file)).toEqual([]);
       saveState(state);
       expect(read(file)).toBe(mine);
       expect(flaggedAt(".codex/config.toml")).toBe(true);

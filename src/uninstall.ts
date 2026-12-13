@@ -14,7 +14,7 @@ import { removeSessionHooks, sessionHookFiles } from "./hooks/session.js";
 import { removeServices, SERVE_PID, serviceFootprints, WATCH_PID } from "./hooks/timer.js";
 import { DEVICE_FILE, NAME, POLICY_FILE } from "./name.js";
 import type { Change, Effect, NeedsYou, Result, Unchanged } from "./output.js";
-import { overlayFiles, parkOverlays, readOverlay, handBack, reopenFlagged, type Overlay } from "./overlay.js";
+import { overlayFiles, parkOverlays, readOverlay, handBack, conflictNeeds, reopenFlagged, type Overlay } from "./overlay.js";
 import { emptyPolicy, type Policy } from "./policy/types.js";
 import { applyLinks, inside, planLinks } from "./render/links.js";
 import { applyMcp, planMcp } from "./render/mcp.js";
@@ -244,15 +244,20 @@ const ARTIFACTS: Artifact[] = [
     remove: async (c) => {
       // A file you handed over goes back to you: the committed file with your edit, still flagged.
       const handed: Change[] = [];
+      const lost: NeedsYou[] = [];
       for (const file of overlayFiles(c.state)) {
         if (!readOverlay(c.state, file)?.yours) continue;
-        if (await handBack(c.state, file)) handed.push({ operation: "release", item: file, summary: `Handed ${file} back with your local edit, still marked skip-worktree` });
+        const conflicts = await handBack(c.state, file);
+        if (!conflicts) continue;
+        handed.push({ operation: "release", item: file, summary: `Handed ${file} back with your local edit, still marked skip-worktree` });
+        lost.push(...conflictNeeds(file, conflicts));
       }
       const open = openOverlays(c.state);
       const res = await parkOverlays(c.state, () => true, false);
       // park takes git's refusal (a held index lock) as done, so the flags are read back.
       const stuck = await reopenFlagged(c.state, open);
       const step: Step = { ...emptyStep(), changed: [...handed, ...parkChanges(res).filter((x) => !stuck.includes(x.item))] };
+      step.needsYou.push(...lost);
       for (const file of stuck) {
         step.needsYou.push({ reason_code: "overlay_failed", action: `git did not clear skip-worktree on ${file}, so ${NAME}'s edit is still hidden from git. Stop any git process using that checkout and remove its .git/index.lock if one is left, then run ${NAME} uninstall again.` });
       }

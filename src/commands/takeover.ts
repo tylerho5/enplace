@@ -2,7 +2,7 @@ import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { NAME } from "../name.js";
 import type { Change, NeedsYou, Result, Unchanged } from "../output.js";
-import { takeOverOverlay, overlayFiles, readOverlay, handBack } from "../overlay.js";
+import { takeOverOverlay, overlayFiles, readOverlay, handBack, conflictNeeds } from "../overlay.js";
 import { withCommandLock } from "../repo.js";
 import { loadState, saveState } from "../state.js";
 import { busy } from "./change.js";
@@ -36,8 +36,13 @@ export async function takeOverCommand(inv: Invocation, files: string[], opts: { 
           continue;
         }
         if (inv.flags.dryRun) unchanged.push(note("takeover_plan", `Would hand ${held} back`));
-        else if (await handBack(state, held)) changed.push({ operation: "release", item: held, summary: `Handed ${held} back with your local edit, still marked skip-worktree` });
-        else needsYou.push({ reason_code: "local_edit_unreadable", action: `${NAME} could not read ${held} as the repo commits it, so it kept the file as it is and still manages it.` });
+        else {
+          const conflicts = await handBack(state, held);
+          if (conflicts) {
+            changed.push({ operation: "release", item: held, summary: `Handed ${held} back with your local edit, still marked skip-worktree` });
+            needsYou.push(...conflictNeeds(held, conflicts));
+          } else needsYou.push({ reason_code: "local_edit_unreadable", action: `${NAME} could not read ${held} as the repo commits it, so it kept the file as it is and still manages it.` });
+        }
         continue;
       }
       const probe = inv.flags.dryRun ? structuredClone(state) : state;

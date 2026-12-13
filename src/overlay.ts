@@ -267,7 +267,9 @@ export function overlayWriter(state: State, file: string, g: { worktree: string;
       const moved = current !== null && blob !== null && blob === (await indexEntry(g.worktree, g.rel))?.blob;
       throw new OverlayHandEditedError(file, moved, !!had);
     }
-    putOverlay(state, file, { worktree: g.worktree, rel: g.rel, base: g.base, wrote: sha256(Buffer.from(next, "utf8")), ...(had?.yours ? { yours: had.yours } : {}) });
+    // A hand edit that landed since enplace last wrote stays unrecorded until the next pass folds it, so wrote keeps its old value.
+    const wrote = had?.yours && currentRaw !== null && sha256(currentRaw) !== had.wrote ? had.wrote : sha256(Buffer.from(next, "utf8"));
+    putOverlay(state, file, { worktree: g.worktree, rel: g.rel, base: g.base, wrote, ...(had?.yours ? { yours: had.yours } : {}) });
     const blocked = saveState(state);
     const r = blocked ? null : await flag(g.worktree, g.rel, true);
     if (r?.status !== 0) {
@@ -313,7 +315,7 @@ async function writeYours(file: string, rec: Overlay): Promise<{ text: string; e
   return r;
 }
 
-const conflictNeeds = (file: string, conflicts: Conflict[]): NeedsYou[] =>
+export const conflictNeeds = (file: string, conflicts: Conflict[]): NeedsYou[] =>
   conflicts.map((c) => ({
     reason_code: "local_edit_conflict",
     action: `The repo changed ${c.path.join(".") || "the top level"} in ${file}, and so did your local edit. ${NAME} kept the repo's value and dropped yours; edit the file again if you still want it.`,
@@ -672,13 +674,19 @@ export async function takeOverOverlay(state: State, given: string, dryRun = fals
 }
 
 // Hands a taken-over file back: the committed file with your edits on it, still flagged, and no record.
-export async function handBack(state: State, file: string): Promise<boolean> {
+// Returns the edits the repo's value won over, or null when the file was left as it is.
+export async function handBack(state: State, file: string): Promise<Conflict[] | null> {
   const rec = readOverlay(state, file);
-  if (!rec?.yours) return false;
+  if (!rec?.yours) return null;
   const kept = await folded(state, file, rec);
-  if (existsSync(kept.worktree) && (await indexEntry(kept.worktree, kept.rel)) && !(await writeYours(file, kept))) return false;
+  let conflicts: Conflict[] = [];
+  if (existsSync(kept.worktree) && (await indexEntry(kept.worktree, kept.rel))) {
+    const r = await writeYours(file, kept);
+    if (!r) return null;
+    conflicts = r.conflicts;
+  }
   dropEntries(state, file);
   putOverlay(state, file, null);
   journal(file, "taken_over", "released");
-  return true;
+  return conflicts;
 }
