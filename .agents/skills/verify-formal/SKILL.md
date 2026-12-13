@@ -16,11 +16,11 @@ description: Check a change to enplace against its verification. The delivery ch
 **The bound** (`verify/delivery/space.ts`, all data):
 
 - Agents: `claude`, `codex`, `pi`, `antigravity`.
-- Items: one skill and one server per reach form: everywhere; off; only repo a; everywhere except repo a; only X, everywhere except X, and X denied in repo a for each agent; user scope only; retired (skill only). Every form is its own item in one policy, so pairs of forms are not enumerated; the planners decide each item by name.
+- Items: one skill and one server per reach form: everywhere; off; only repo a; everywhere except repo a; only repo c; everywhere except repo c; only X, everywhere except X, and X denied in repo a for each agent; user scope only; retired (skill only). Every form is its own item in one policy, so pairs of forms are not enumerated; the planners decide each item by name.
 - Environments: repo a ships its own tracked copy of every skill or not; Pi and Codex trust the checkouts or not; a full sync, or `sync --here` in repo a after a full sync with everything on, or with everything off. Twelve in all.
 - Scopes where a session starts: checkout a, a linked worktree of a, checkout b, a plain folder outside git (compared with `effective(…, null)`), and repo c outside `search_roots`, which the device never discovered.
 
-That is 8,400 cells. A run takes about four minutes.
+That is 9,360 cells. A run takes about four minutes.
 
 **What it assumes about the agents** (`verify/delivery/agents.ts`, top comment). Claude, Pi and Codex follow their documented loading rules as `docs/repo-items-and-overlays.md` restates them. Antigravity's skill folders (`~/.gemini/config/skills` and the folders `~/.gemini/config/skills.json` lists) come from agy 1.5.30's bundled docs; its server and trust rules come only from `src/agents/antigravity.ts`. Linked worktrees share the main checkout's Claude local servers and Codex trust. If an agent changes how it loads skills or servers, change `agents.ts` first.
 

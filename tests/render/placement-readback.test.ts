@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { checkoutAt, discoverCheckouts, type Checkout, type Device } from "../../src/device.js";
@@ -92,8 +92,8 @@ interface Rendered {
   outcomes: { item: string; agent: string; scope: string; before: string; after: string; state: string; file?: string }[];
 }
 
-async function render(text: string, scope: string = "all"): Promise<Rendered> {
-  const { policy, errors } = parsePolicy(text, readdirSync(lib));
+async function render(text: string, scope: string = "all", repoSkills: string[] = []): Promise<Rendered> {
+  const { policy, errors } = parsePolicy(text, readdirSync(lib), {}, undefined, repoSkills);
   expect(errors).toEqual([]);
   const state = loadState();
   const out: Rendered = { policy, changed: [], needsYou: [], untouched: [], outcomes: [] };
@@ -363,14 +363,15 @@ describe("resolved visibility matches the native files", () => {
 describe("delivery gaps the run reports", () => {
   const PLAIN = () => join(home, "plain");
   const OUTSIDE = () => join(home, "elsewhere/z");
-  interface Place { dir: string; checkout: string | null; identity: string | null; label: string }
-  const place = (dir: string, identity: string | null): Place => ({ dir, checkout: identity ? dir : null, identity, label: identity ?? "plain folder" });
+  interface Place { dir: string; checkout: string | null; identity: string | null; discovered: boolean; label: string }
+  const place = (dir: string, identity: string | null, discovered = true): Place =>
+    ({ dir, checkout: identity ? dir : null, identity, discovered, label: identity ?? "plain folder" });
   const A = () => place(a, "github.com/o/a");
-  const Z = () => place(OUTSIDE(), "github.com/o/z");
+  const Z = () => place(OUTSIDE(), "github.com/o/z", false);
   // A plain folder, a repo outside search_roots, and the discovered repos.
   const places = () => {
     mkdirSync(PLAIN(), { recursive: true });
-    return [A(), place(b, "github.com/o/b"), place(PLAIN(), null), Z()];
+    return [A(), place(b, "github.com/o/b"), place(PLAIN(), null, false), Z()];
   };
   const mkOutside = () => checkout("elsewhere/z", "git@github.com:o/z.git");
 
@@ -382,7 +383,7 @@ describe("delivery gaps the run reports", () => {
       for (const p of where) {
         const on = effective(view.policy, agent, p.identity)[kind].includes(name);
         const got = loads(agent, home, { dir: p.dir, checkout: p.checkout })[kind].has(name);
-        if (on === got || reportsOf(notes, name, false, { agent, repo: p.identity, kind }).length) continue;
+        if (on === got || reportsOf(notes, name, false, { agent, repo: p.identity, discovered: p.discovered, kind }).length) continue;
         found.push(`${agent} in ${p.label}: ${name} ${on ? "on but not loaded" : "loaded but off"}`);
       }
     }
@@ -449,10 +450,22 @@ describe("delivery gaps the run reports", () => {
       git(a, "commit", "-q", "-m", "team skill");
       const view = await render(text);
       expect(nativeSkills("antigravity", a).has("x")).toBe(true);
-      expect(gapped(view, "antigravity", "skill:x", a)).toBe(true);
+      expect(gapped(view, "antigravity", "skill:x", "github.com/o/a")).toBe(true);
       expect(gaps(view, "skills", "x", ["antigravity"], [A()])).toEqual([]);
     });
   }
+
+  it("[C] reports the repo's copy once for a repo with a linked worktree", async () => {
+    trust(a);
+    trust(b);
+    write(join(a, ".agents/skills/x/SKILL.md"), "---\nname: x\n---\nrepo copy\n");
+    git(a, "add", ".agents/skills/x");
+    git(a, "commit", "-q", "-m", "team skill");
+    git(a, "worktree", "add", "-q", "-b", "wt", join(home, "wt-a"));
+    const view = await render(entries(OFF, OFF));
+    expect(nativeSkills("antigravity", join(home, "wt-a"), a).has("x")).toBe(true);
+    expect(view.untouched.filter((u) => u.reason_code === "reach_gap" && u.agent === "antigravity" && u.items.includes("skill:x"))).toHaveLength(1);
+  });
 
   // [D] --here moves no user-scope link, so an exclusion added after a full sync waits for the next full sync.
   for (const [form, text] of Object.entries(demoted)) {
@@ -494,6 +507,47 @@ describe("delivery gaps the run reports", () => {
     for (const agent of NO_LEVER) expect(gapped(view, agent, "skill:x")).toBe(false);
   });
 
+  // A repo whose .claude/skills is the shared .agents/skills gets Claude's copy at user scope, which Claude's user
+  // settings turn off and the checkout turns back on; --here drops the checkout's "on", so Claude keeps nothing there.
+  it("[D] --here reports no claude skill its user settings already hide", async () => {
+    trust(a);
+    trust(b);
+    mkdirSync(join(a, ".agents/skills"), { recursive: true });
+    mkdirSync(join(a, ".claude"), { recursive: true });
+    symlinkSync("../.agents/skills", join(a, ".claude/skills"));
+    await render(entries(OFF, `agents = ["claude"], ${IN_A}`));
+    expect(nativeSkills("claude", a).has("x")).toBe(true);
+    const view = await render(entries(OFF, OFF), a);
+    expect(nativeSkills("claude", a).has("x")).toBe(false);
+    expect(gapped(view, "claude", "skill:x")).toBe(false);
+  });
+
+  // --here writes no user-scope server config either, so a server the entry now turns off there too stays in the repo.
+  const serverOffAtUser: Record<string, string> = { off: entries(OFF, OFF), "only repo b": entries(`repos = ["github.com/o/b"]`, OFF) };
+  for (const [form, text] of Object.entries(serverOffAtUser)) {
+    it(`[D] --here after a full sync, then "${form}": reports the user server every agent keeps in the repo`, async () => {
+      trust(a);
+      trust(b);
+      await render(entries("", OFF));
+      const view = await render(text, a);
+      for (const agent of AGENT_IDS) {
+        expect(nativeMcp(agent, await checkoutAt(a)).has("ctx")).toBe(true);
+        expect(gapped(view, agent, "mcp:ctx", "github.com/o/a")).toBe(true);
+      }
+      expect(gaps(view, "mcp", "ctx", AGENT_IDS, [A()])).toEqual([]);
+    });
+  }
+
+  it("[D] --here reports no server once a full sync has taken it out of user scope", async () => {
+    trust(a);
+    trust(b);
+    const text = entries(OFF, OFF);
+    await render(entries("", OFF));
+    await render(text);
+    const view = await render(text, a);
+    for (const agent of AGENT_IDS) expect(gapped(view, agent, "mcp:ctx")).toBe(false);
+  });
+
   // [E] Antigravity has no project MCP file, so a server on only in repo a is written nowhere for it.
   it("[E] reports a server antigravity cannot get in the one repo that turns it on", async () => {
     trust(a);
@@ -503,6 +557,87 @@ describe("delivery gaps the run reports", () => {
     expect(nativeMcp("antigravity", await checkoutAt(a)).has("ctx")).toBe(false);
     expect(gapped(view, "antigravity", "mcp:ctx", "github.com/o/a")).toBe(true);
     expect(gaps(view, "mcp", "ctx", ["antigravity"], [A(), place(join(home, "wt-a"), "github.com/o/a")])).toEqual([]);
+  });
+
+  // Per-repo links, files and off switches are written only in discovered checkouts, so a clone of a repo an entry
+  // names does not follow that entry when it is outside search_roots.
+  const namedOutside: Record<string, string> = {
+    "only repo z": `repos = ["github.com/o/z"]`,
+    "everywhere except repo z": `repos = { except = ["github.com/o/z"] }`,
+  };
+  for (const [form, reach] of Object.entries(namedOutside)) {
+    it(`${form}: reports what every agent does not follow in the named repo outside search_roots`, async () => {
+      trust(a);
+      trust(b);
+      trust(OUTSIDE());
+      mkOutside();
+      const view = await render(both(reach));
+      for (const agent of AGENT_IDS) {
+        expect(gapped(view, agent, "skill:x", "github.com/o/z")).toBe(true);
+        expect(gapped(view, agent, "mcp:ctx", "github.com/o/z")).toBe(true);
+      }
+      expect(gaps(view, "skills", "x", AGENT_IDS, places())).toEqual([]);
+      expect(gaps(view, "mcp", "ctx", AGENT_IDS, places())).toEqual([]);
+    });
+  }
+
+  // Skills of an agent with no lever are demoted out of user scope because repo a excludes them, so a repo outside
+  // search_roots gets none of them, which is what an entry excluding z asks for.
+  it("everywhere except repos a and z: reports no skill gap in z for an agent that never loads the skill there", async () => {
+    trust(a);
+    trust(b);
+    trust(OUTSIDE());
+    mkOutside();
+    const view = await render(entries(OFF, `repos = { except = ["github.com/o/a", "github.com/o/z"] }`));
+    for (const agent of NO_LEVER) {
+      expect(loads(agent, home, { dir: OUTSIDE(), checkout: OUTSIDE() }).skills.has("x")).toBe(false);
+      expect(gapped(view, agent, "skill:x", "github.com/o/z")).toBe(false);
+    }
+  });
+
+  // Every agent loads a skill that only repos ship in each repo that commits it, so the entry is followed in z.
+  it("a skill only repos ship, named in a repo outside search_roots: reports no gap in z", async () => {
+    trust(a);
+    trust(b);
+    trust(OUTSIDE());
+    const z = mkOutside();
+    for (const dir of [a, z]) {
+      for (const root of [".agents/skills", ".claude/skills"]) write(join(dir, root, "team/SKILL.md"), "---\nname: team\n---\n");
+      git(dir, "add", "-A");
+      git(dir, "commit", "-q", "-m", "team");
+    }
+    const view = await render(`[skills]\nteam = { repos = ["github.com/o/a", "github.com/o/z"] }\n`, "all", ["team"]);
+    expect(view.policy.repoOnly).toContain("skill:team");
+    for (const agent of AGENT_IDS) expect(nativeSkills(agent, z).has("team")).toBe(true);
+    expect(view.untouched.filter((u) => u.reason_code === "reach_gap" && u.scope === "repo:github.com/o/z")).toEqual([]);
+  });
+
+  // An entry that includes user scope loads in z through the user config, so z needs no per-repo write to follow it.
+  const userAndOutside: Record<string, { reach: string; wanted: boolean }> = {
+    "user and repo z": { reach: `repos = ["user", "github.com/o/z"]`, wanted: true },
+    "everywhere except user and repo z": { reach: `repos = { except = ["user", "github.com/o/z"] }`, wanted: false },
+  };
+  for (const [form, { reach, wanted }] of Object.entries(userAndOutside)) {
+    it(`${form}: reports a gap in the named repo outside search_roots only where an agent loads something else`, async () => {
+      trust(a);
+      trust(b);
+      trust(OUTSIDE());
+      mkOutside();
+      const view = await render(both(reach));
+      const noted = (agent: AgentId, item: string) => view.untouched.some((u) => u.reason_code === "reach_gap" && u.agent === agent && u.scope === "repo:github.com/o/z" && u.items.includes(item));
+      for (const agent of AGENT_IDS) {
+        const there = loads(agent, home, { dir: OUTSIDE(), checkout: OUTSIDE() });
+        expect(noted(agent, "mcp:ctx")).toBe(there.mcp.has("ctx") !== wanted);
+        expect(noted(agent, "skill:x")).toBe(there.skills.has("x") !== wanted);
+      }
+    });
+  }
+
+  it("names no repo outside search_roots once a checkout of it is discovered", async () => {
+    trust(a);
+    trust(b);
+    const view = await render(both(`repos = ["github.com/o/a"]`));
+    expect(view.untouched.filter((u) => u.reason_code === "reach_gap" && u.scope === "repo:github.com/o/a" && u.reason?.includes("search_roots"))).toEqual([]);
   });
 
   // Pi and Codex turn a user server off per repo, written only in discovered checkouts.
@@ -517,6 +652,24 @@ describe("delivery gaps the run reports", () => {
       expect(gapped(view, agent, "mcp:ctx")).toBe(true);
     }
     expect(gaps(view, "mcp", "ctx", ["pi", "codex"], places())).toEqual([]);
+  });
+
+  // A repo another entry names says nothing about an item whose own entries never name it.
+  const noteIn = (view: Rendered, item: string, repo: string) => view.untouched.some((u) => u.reason_code === "reach_gap" && u.scope === `repo:${repo}` && u.items.includes(item));
+  it("user scope only server: reports no gap in a repo only another entry names", async () => {
+    trust(a);
+    trust(b);
+    const view = await render(entries(`repos = ["user"]`, `repos = ["github.com/o/q"]`));
+    expect(noteIn(view, "skill:x", "github.com/o/q")).toBe(true);
+    expect(noteIn(view, "mcp:ctx", "github.com/o/q")).toBe(false);
+  });
+
+  it("user scope only skill: reports no gap in a repo only another entry names", async () => {
+    trust(a);
+    trust(b);
+    const view = await render(entries(`repos = ["github.com/o/q"]`, `repos = ["user"]`));
+    expect(noteIn(view, "mcp:ctx", "github.com/o/q")).toBe(true);
+    expect(noteIn(view, "skill:x", "github.com/o/q")).toBe(false);
   });
 });
 
@@ -564,5 +717,16 @@ describe("a committed claude skill hide", () => {
     expect(json(join(a, ".claude/settings.local.json")).skillOverrides).toEqual({ x: "off" });
     expect(view.needsYou.filter((n) => n.reason_code === "tracked_settings" && n.agent === "claude").map((n) => n.scope)).toEqual(["repo:github.com/o/a"]);
     expect(unreported(view, await mismatches(view.policy, await discoverCheckouts(device())))).toEqual([]);
+  });
+
+  it("a hand-written off in a committed .claude/settings.local.json is reported once for a repo with a linked worktree", async () => {
+    trust(a);
+    trust(b);
+    write(join(a, ".claude/settings.local.json"), `${JSON.stringify({ skillOverrides: { x: "off" } }, null, 2)}\n`);
+    git(a, "add", "-f", ".claude/settings.local.json");
+    git(a, "commit", "-q", "-m", "team settings");
+    git(a, "worktree", "add", "-q", "-b", "wt", join(home, "wt-a"));
+    const view = await render(entries(OFF, ""));
+    expect(view.needsYou.filter((n) => n.reason_code === "tracked_settings" && n.agent === "claude").map((n) => n.scope)).toEqual(["repo:github.com/o/a"]);
   });
 });

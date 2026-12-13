@@ -255,6 +255,9 @@ export async function planOverrides(
     return names.filter((n) => policy.reach[`mcp:${n}`] && !on.has(n) && mine[n] === undefined && (co.identity === null || repoChoice(policy, `mcp:${n}`, a, co.identity, true) === "disable"));
   };
 
+  // Notes about the repo rather than one worktree, so a linked worktree does not repeat them.
+  const noSwitch = new Map<string, Set<string>>();
+  const trackedSaid = new Set<string>();
   for (const wt of co.worktrees) {
     for (const a of agents) {
       const def = registry[a]!;
@@ -274,14 +277,8 @@ export async function planOverrides(
         }
       }
       if (!hide && !def.skillHide) {
-        const off = [...new Set(def.skillRoots.project.flatMap((r) => repoSkillFolders(join(wt, r.path))))].filter((f) => choice(a, f) === "disable");
-        // The agent has no switch at all, so this is a reach gap, not a cell a change command could fix.
-        if (off.length) {
-          plan.unchanged.push({
-            items: off.map((f) => `skill:${f}`), reason_code: "reach_gap", agent: a, scope: scopeId,
-            reason: `${agentLabel(a)} loads the repo's own copy of ${off.map((f) => `skill:${f}`).join(", ")} in ${wt}, which their entries turn off there, because ${agentLabel(a)} has no switch to turn off one skill of a repo`,
-          });
-        }
+        const off = def.skillRoots.project.flatMap((r) => repoSkillFolders(join(wt, r.path))).filter((f) => choice(a, f) === "disable");
+        for (const f of off) noSwitch.set(a, (noSwitch.get(a) ?? new Set()).add(f));
       }
       if (def.mcpjsonHide) {
         const w = want(join(wt, def.mcpjsonHide.file), def.mcpjsonHide.key, "list", "cannot_enforce", a, wt, "mcp");
@@ -309,6 +306,8 @@ export async function planOverrides(
               w.on.add(n);
               continue;
             }
+            if (trackedSaid.has(`${a}\0${rel}\0${n}`)) continue;
+            trackedSaid.add(`${a}\0${rel}\0${n}`);
             plan.needsYou.push({
               reason_code: "tracked_settings", agent: a, scope: scopeId,
               action: `${join(wt, rel)} is tracked and turns skill:${n} off, which its entry turns on for ${agentLabel(a)} here, and ${NAME} does not overwrite a value it did not write. Remove it from the repo, or turn ${n} off in the entry.`,
@@ -333,6 +332,15 @@ export async function planOverrides(
         }
       }
     }
+  }
+
+  // The agent has no switch at all, so this is a reach gap, not a cell a change command could fix.
+  for (const [a, folders] of noSwitch) {
+    const ids = [...folders].sort().map((f) => `skill:${f}`);
+    plan.unchanged.push({
+      items: ids, reason_code: "reach_gap", agent: a, scope: scopeId,
+      reason: `${agentLabel(a)} loads the repo's own copy of ${ids.join(", ")} in ${co.identity ?? co.path}, which their entries turn off there, because ${agentLabel(a)} has no switch to turn off one skill of a repo`,
+    });
   }
 
   for (const wt of co.worktrees) {

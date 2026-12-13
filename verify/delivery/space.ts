@@ -26,6 +26,9 @@ export const REACH_FORMS: ReachForm[] = [
   { name: "off", slug: "off", keys: "agents = []" },
   { name: "only repo a", slug: "only-a", keys: `repos = ["${REPO_A}"]` },
   { name: "everywhere except repo a", slug: "not-a", keys: NOT_A },
+  // repo c is cloned outside search_roots, so the device never discovers the repo these entries name
+  { name: "only repo c", slug: "only-c", keys: `repos = ["${REPO_C}"]` },
+  { name: "everywhere except repo c", slug: "not-c", keys: `repos = { except = ["${REPO_C}"] }` },
   ...AGENTS.map((a) => ({ name: `only ${a}`, slug: `only-${a}`, keys: `agents = ["${a}"]` })),
   ...AGENTS.map((a) => ({ name: `everywhere except ${a}`, slug: `not-${a}`, keys: `agents = { except = ["${a}"] }` })),
   ...AGENTS.map((a) => ({ name: `${a} denied in repo a`, slug: `${a}-denied-in-a`, keys: `on = [{ agents = { except = ["${a}"] } }, { agents = ["${a}"], ${NOT_A} }]` })),
@@ -88,12 +91,14 @@ export interface Scope {
   repo: string | null;
   // a --here sync in repo a renders these scopes; the rest must keep what they loaded before it
   here: boolean;
+  // a full sync renders this place: a checkout under search_roots or a linked worktree of one
+  discovered: boolean;
 }
 
 export const SCOPES: Scope[] = [
-  { name: "checkout a", repo: REPO_A, here: true },
-  { name: "linked worktree of a", repo: REPO_A, here: true },
-  { name: "checkout b", repo: REPO_B, here: false },
-  { name: "plain folder", repo: null, here: false },
-  { name: "undiscovered repo c", repo: REPO_C, here: false },
+  { name: "checkout a", repo: REPO_A, here: true, discovered: true },
+  { name: "linked worktree of a", repo: REPO_A, here: true, discovered: true },
+  { name: "checkout b", repo: REPO_B, here: false, discovered: true },
+  { name: "plain folder", repo: null, here: false, discovered: false },
+  { name: "undiscovered repo c", repo: REPO_C, here: false, discovered: false },
 ];

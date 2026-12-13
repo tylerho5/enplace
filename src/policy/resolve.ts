@@ -152,6 +152,21 @@ export function literalRepos(p: Policy): string[] {
   return [...new Set(literal)].sort();
 }
 
+// For each repo an entry names that no checkout in `found` is, the items whose entries single the repo out (they treat it
+// differently from an undiscovered repo) and that the agent does not already load there as its baseline does: the per-repo
+// writes that would make the difference happen only in checkouts.
+// `loaded` is what the agent already has in a repo no entry names, which can differ from what the entries ask of an undiscovered repo.
+export function namedElsewhere(p: Policy, found: Iterable<string | null>, on: (repo: string) => string[], loaded: string[]): { repo: string; items: string[] }[] {
+  const seen = new Set(found);
+  const base = new Set(loaded);
+  const open = new Set(on(UNDISCOVERED));
+  return literalRepos(p).filter((r) => !seen.has(r)).flatMap((repo) => {
+    const there = new Set(on(repo));
+    const items = [...new Set([...there, ...base])].filter((n) => there.has(n) !== base.has(n) && there.has(n) !== open.has(n)).sort();
+    return items.length ? [{ repo, items }] : [];
+  });
+}
+
 export function matrix(p: Policy, axis: { repo: string | null } | { agent: string }): Matrix {
   const items = candidates(p);
   const cell = (item: string, agent: string, repo: string | null): Cell => {
