@@ -245,15 +245,21 @@ const ARTIFACTS: Artifact[] = [
       // A file you handed over goes back to you: the committed file with your edit, still flagged.
       const handed: Change[] = [];
       const lost: NeedsYou[] = [];
+      // A taken-over file enplace could not read stays taken over; park would only misreport it.
+      const kept = new Set<string>();
       for (const file of overlayFiles(c.state)) {
         if (!readOverlay(c.state, file)?.yours) continue;
         const conflicts = await handBack(c.state, file);
-        if (!conflicts) continue;
+        if (!conflicts) {
+          kept.add(file);
+          lost.push({ reason_code: "local_edit_unreadable", action: `${NAME} could not read ${file} as the repo commits it, so it kept the file as it is with your local edit. Fix the file, then run ${NAME} uninstall again.` });
+          continue;
+        }
         handed.push({ operation: "release", item: file, summary: `Handed ${file} back with your local edit, still marked skip-worktree` });
         lost.push(...conflictNeeds(file, conflicts));
       }
-      const open = openOverlays(c.state);
-      const res = await parkOverlays(c.state, () => true, false);
+      const open = openOverlays(c.state).filter((o) => !kept.has(o.file));
+      const res = await parkOverlays(c.state, (f) => !kept.has(f), false);
       // park takes git's refusal (a held index lock) as done, so the flags are read back.
       const stuck = await reopenFlagged(c.state, open);
       const step: Step = { ...emptyStep(), changed: [...handed, ...parkChanges(res).filter((x) => !stuck.includes(x.item))] };
