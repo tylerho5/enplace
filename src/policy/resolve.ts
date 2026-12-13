@@ -154,9 +154,10 @@ export function literalRepos(p: Policy): string[] {
 
 // For each repo an entry names that no checkout in `found` is, the items an agent's entries turn on or off there
 // differently from a repo no entry names: the per-repo writes that would make the difference happen only in checkouts.
-export function namedElsewhere(p: Policy, found: Iterable<string | null>, on: (repo: string) => string[]): { repo: string; items: string[] }[] {
+// `loaded` is what the agent already has in a repo no entry names, when that differs from what the entries ask there.
+export function namedElsewhere(p: Policy, found: Iterable<string | null>, on: (repo: string) => string[], loaded?: string[]): { repo: string; items: string[] }[] {
   const seen = new Set(found);
-  const base = new Set(on(UNDISCOVERED));
+  const base = new Set(loaded ?? on(UNDISCOVERED));
   return literalRepos(p).filter((r) => !seen.has(r)).flatMap((repo) => {
     const there = new Set(on(repo));
     const items = [...new Set([...there, ...base])].filter((n) => there.has(n) !== base.has(n)).sort();

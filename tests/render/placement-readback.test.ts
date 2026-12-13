@@ -581,6 +581,20 @@ describe("delivery gaps the run reports", () => {
     });
   }
 
+  // Skills of an agent with no lever are demoted out of user scope because repo a excludes them, so a repo outside
+  // search_roots gets none of them, which is what an entry excluding z asks for.
+  it("everywhere except repos a and z: reports no skill gap in z for an agent that never loads the skill there", async () => {
+    trust(a);
+    trust(b);
+    trust(OUTSIDE());
+    mkOutside();
+    const view = await render(entries(OFF, `repos = { except = ["github.com/o/a", "github.com/o/z"] }`));
+    for (const agent of NO_LEVER) {
+      expect(loads(agent, home, { dir: OUTSIDE(), checkout: OUTSIDE() }).skills.has("x")).toBe(false);
+      expect(gapped(view, agent, "skill:x", "github.com/o/z")).toBe(false);
+    }
+  });
+
   it("names no repo outside search_roots once a checkout of it is discovered", async () => {
     trust(a);
     trust(b);

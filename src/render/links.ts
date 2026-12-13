@@ -346,13 +346,6 @@ export async function planLinks(
   const skillIds = (names: Iterable<string>) => [...names].sort().map((s) => `skill:${s}`);
   const gap = (agent: string, scope: string, names: Iterable<string>, reason: string) =>
     plan.unchanged.push({ items: skillIds(names), reason_code: "reach_gap", reason, agent, scope });
-  if (scope === "all") {
-    for (const a of agents) {
-      for (const { repo, items } of namedElsewhere(policy, checkouts.map((co) => co.identity), (r) => visibleFor(a, r))) {
-        gap(a, `repo:${repo}`, items, `${agentLabel(a)} does not follow the entries of ${skillIds(items).join(", ")} in ${repo}, because this device has no checkout of it under search_roots and ${NAME} writes per-repo links and settings only in the checkouts it finds. If it is cloned here, add its folder to search_roots`);
-      }
-    }
-  }
   for (const a of agents) {
     // --here moves no user-scope link, so one the repo's entry now excludes stays until a full sync. A lever hides it
     // there only while the skill is still on at user scope, or when the link is a fallback its user settings turn off.
@@ -396,6 +389,16 @@ export async function planLinks(
       gap(a, OUTSIDE_SCOPE, hidden, `${agentLabel(a)} has no per-repo off switch for skills, so ${NAME} links ${skillIds(hidden).join(", ")} only into the discovered repos that turn them on; ${agentLabel(a)} does not load them in a folder outside git or a repo outside search_roots`);
     }
     placed[a] = userSkills[a]!.filter((s) => !hidden.has(s));
+  }
+  // The baseline is what the agent is left with in a repo no checkout covers, after the demotion above.
+  if (scope === "all") {
+    for (const a of agents) {
+      const byPlugin = delivered(a, null);
+      const only = (names: string[]) => names.filter((s) => !byPlugin.has(s));
+      for (const { repo, items } of namedElsewhere(policy, checkouts.map((co) => co.identity), (r) => only(visibleFor(a, r)), only(placed[a]!))) {
+        gap(a, `repo:${repo}`, items, `${agentLabel(a)} does not follow the entries of ${skillIds(items).join(", ")} in ${repo}, because this device has no checkout of it under search_roots and ${NAME} writes per-repo links and settings only in the checkouts it finds. If it is cloned here, add its folder to search_roots`);
+      }
+    }
   }
 
   const add = (root: string, skill: string, seers: string[], scopeId: string, repo: string | null, fallback = false) => {
