@@ -58,9 +58,9 @@ export interface Proposal {
 
 const isWorkspace = (w: Workspace | Result): w is Workspace => "policy" in w;
 
-export const busy = () =>
+export const busy = (unchanged = `${POLICY_FILE} and harness files`) =>
   refused("sync_busy", {
-    effectNote: "None. Another run holds the lock.", unchanged: `${POLICY_FILE} and harness files. Another ${NAME} run holds the lock`,
+    effectNote: "None. Another run holds the lock.", unchanged: `${unchanged}. Another ${NAME} run holds the lock`,
     needs: "Wait for it to finish", next: "Retry in a moment",
   });
 

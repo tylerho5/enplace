@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node
 import { dirname, join } from "node:path";
 import { configDir } from "./device.js";
 import { storeBlock } from "./fsedit.js";
+import { NAME } from "./name.js";
 import type { NeedsYou } from "./output.js";
 
 export interface State {
@@ -12,6 +13,11 @@ export interface State {
 }
 
 export const stateFile = () => join(configDir(), "owned.json");
+
+// The lock wait ran out before the step's callback ran, so nothing was changed.
+export const stateBusy = (what: string): NeedsYou => ({
+  reason_code: "sync_busy", action: `Another ${NAME} run held the lock, so ${NAME} did not ${what}; run the command again.`,
+});
 
 export function loadState(file = stateFile()): State {
   let raw: Partial<State> = {};

@@ -11,8 +11,8 @@ import { normalizeRemote } from "../identity.js";
 import { DEVICE_FILE, NAME } from "../name.js";
 import type { Change, Effect, NeedsYou, Result } from "../output.js";
 import { redactUrl } from "../redact.js";
-import { remoteReasonLine } from "../repo.js";
-import { loadState, saveState } from "../state.js";
+import { remoteReasonLine, withCommandLock } from "../repo.js";
+import { loadState, saveState, stateBusy } from "../state.js";
 import { centralUrl } from "./central.js";
 import { hasUserinfo, loadMemoryConfig, parseMemoryConfig, type MemoryConfig } from "./config.js";
 import { DEFAULT_CLAUDE_RESOLVER } from "./resolver.js";
@@ -174,12 +174,17 @@ export async function memoryInstall(req: MemoryInstallRequest, deps: MemoryInsta
   if (!triggers.watch || state.keys[key] === undefined) {
     needsYou.push(needs("memory_watcher_not_installed", `The ${NAME} watcher is not on, so memory syncs only when you run ${NAME} sync or ${NAME} memory sync; run ${NAME} install <repo-url> --watch to sync it in the background`));
   } else {
-    delete state.keys[key];
-    const svc = await installServices(deps.launch ?? installedLaunch(), { run: deps.run ?? runCommand, state, platform, uid: deps.uid, env, triggers });
-    changed.push(...svc.changed);
-    needsYou.push(...svc.needsYou);
-    const blocked = saveState(state);
-    if (blocked) needsYou.push(blocked);
+    // owned.json is loaded, changed and saved under the sync lock, as a sync does, so neither drops the other's keys.
+    const done = await withCommandLock(async () => {
+      const locked = loadState();
+      delete locked.keys[key];
+      const svc = await installServices(deps.launch ?? installedLaunch(), { run: deps.run ?? runCommand, state: locked, platform, uid: deps.uid, env, triggers });
+      changed.push(...svc.changed);
+      needsYou.push(...svc.needsYou);
+      const blocked = saveState(locked);
+      if (blocked) needsYou.push(blocked);
+    }, deps.lockWaitMs);
+    if (done === "busy") needsYou.push(stateBusy("restart the watcher"));
   }
 
   return result(changed.length ? "applied" : "no_change", {

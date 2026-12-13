@@ -1,5 +1,8 @@
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { run } from "../src/cli.js";
+import { NAME } from "../src/name.js";
 import { SecretLocked } from "../src/secrets.js";
 import { BASE_POLICY, setupCli, type Fixture } from "./helpers/cli-fixture.js";
 
@@ -108,5 +111,15 @@ describe("secret set", () => {
     expect(out.json.needs_you[0].reason_code).toBe("secret_store_failed");
     expect(out.stdout).not.toContain(VALUE);
   });
-});
 
+  // Sync's capture stores credentials under the lock; a store written outside it can drop the other writer's key.
+  it("waits for the sync lock before storing", async () => {
+    fx = setupCli(POLICY);
+    const s = store();
+    writeFileSync(join(fx.home, ".config", NAME, "sync.lock"), JSON.stringify({ pid: 1, host: "x", at: Date.now(), owner: "other" }));
+    const out = await run(["secret", "set", "WEATHER_TOKEN", "--json"], { ...fx.deps, ...s.deps, stdin: VALUE, lockWaitMs: 300 });
+    expect(s.vault.has("WEATHER_TOKEN")).toBe(false);
+    expect(JSON.parse(out.stdout).needs_you[0].reason_code).toBe("sync_busy");
+    expect(JSON.stringify(JSON.parse(out.stdout).unchanged)).toContain("The credential was not stored");
+  });
+});
