@@ -590,6 +590,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
         return [];
       }
     })();
+    if (text !== original) policyChangedOnDisk();
     const policyWritten = text !== original && !handEdited;
     const wrote = [...(policyWritten ? [POLICY_FILE] : []), ...adopted, ...ignore, ...written];
     if (wrote.length) {

@@ -742,4 +742,28 @@ describe("sync policy hand edit", () => {
     expect(git(a.clone, "diff", "--name-only", `${head}..HEAD`).split("\n")).not.toContain("enplace.toml");
     expect(git(bare, "show", "main:enplace.toml")).not.toContain("hand edit");
   }, 180_000);
+
+  it("leaves a hand edit made after the last policy write out of the sync commit and skips rendering", async () => {
+    const bare = remote("# policy\n");
+    const a = device("a", bare);
+    a.use();
+    skillFolder(join(a.home, ".claude/skills"), "demo-skill");
+    const policyFile = join(a.clone, "enplace.toml");
+    const edited = "# policy\n# hand edit\n";
+    // Adoption is the only policy write; the edit lands in a later stage that writes nothing to the policy.
+    let edits = 0;
+    const run: Runner = async () => {
+      if (++edits === 1) writeFileSync(policyFile, edited);
+      return { status: 0, stdout: "", stderr: "" };
+    };
+    const head = git(a.clone, "rev-parse", "HEAD");
+    const r = await sync({ scope: "all", quiet: false }, a.deps({ run }));
+
+    expect(edits).toBeGreaterThan(0);
+    expect(readFileSync(policyFile, "utf8")).toBe(edited);
+    expect(r.needsYou.map((n) => n.reason_code)).toContain("policy_changed_during_sync");
+    expect(r.stages.render).toBe("not_run");
+    expect(git(a.clone, "diff", "--name-only", `${head}..HEAD`).split("\n")).not.toContain("enplace.toml");
+    expect(git(bare, "show", "main:enplace.toml")).not.toContain("hand edit");
+  }, 180_000);
 });
