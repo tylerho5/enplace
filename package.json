@@ -31,6 +31,7 @@
     "package": "node scripts/pack.mjs",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
+    "verify:delivery": "vitest run --config vitest.verify.config.ts",
     "verify:formal": "node scripts/verify-formal.mjs"
   },
   "dependencies": {
