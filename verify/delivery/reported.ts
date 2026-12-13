@@ -3,7 +3,7 @@ import type { NeedsYou, Unchanged } from "../../src/output.js";
 // The notes that tell the user an item may not reach an agent the way its entry says: a Needs-you naming a missing
 // lever, or an Unchanged note about a path enplace is not allowed to touch.
 export const REPORTED = new Set([
-  "tracked_path", "tracked_config", "tracked_check_failed", "tracked_settings", "cannot_enforce", "no_local_lever",
+  "tracked_path", "tracked_config", "tracked_check_failed", "tracked_settings", "cannot_enforce", "reach_gap", "no_local_lever",
   "pi_untrusted", "codex_untrusted", "skill_missing", "no_agent_root",
   "personal_copy_unreachable", "policy_invalid",
 ]);
@@ -19,7 +19,7 @@ const FOLDER_WIDE: Record<string, string[]> = { pi_untrusted: ["skills", "mcp"],
 
 export interface Notes {
   needsYou: Pick<NeedsYou, "reason_code" | "action" | "agent" | "scope">[];
-  unchanged: Pick<Unchanged, "reason_code" | "items">[];
+  unchanged: Pick<Unchanged, "reason_code" | "items" | "agent" | "scope">[];
 }
 
 // The cell a note may also cover without naming the item: the agent, the repo it runs in (null outside a repo) and
@@ -34,13 +34,13 @@ export interface Cell {
 export function reportsOf(run: Notes, name: string, all = false, cell?: Cell): string[] {
   const keep = (code: string) => all || REPORTED.has(code);
   // A note that names an agent or a repo scope speaks only to that agent and repo; one that names neither speaks to all.
-  const reaches = (n: Notes["needsYou"][number]) =>
+  const reaches = (n: { agent?: string; scope?: string }) =>
     !cell || ((!n.agent || n.agent === cell.agent) && (!n.scope?.startsWith("repo:") || n.scope === `repo:${cell.repo}`));
   const about = (n: Notes["needsYou"][number]) =>
     reaches(n) && (names(n.action, name) || (!!cell && !!FOLDER_WIDE[n.reason_code]?.includes(cell.kind) && n.agent === cell.agent && cell.repo !== null && n.scope === `repo:${cell.repo}`));
   const codes = [
     ...run.needsYou.filter((n) => keep(n.reason_code) && about(n)).map((n) => n.reason_code),
-    ...run.unchanged.filter((u) => keep(u.reason_code) && u.items.some((i) => names(i, name))).map((u) => u.reason_code),
+    ...run.unchanged.filter((u) => keep(u.reason_code) && reaches(u) && u.items.some((i) => names(i, name))).map((u) => u.reason_code),
   ];
   return [...new Set(codes)].sort();
 }

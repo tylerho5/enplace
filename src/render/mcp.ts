@@ -18,7 +18,7 @@ import { NAME } from "../name.js";
 import { agentLabel, type Change, type NeedsYou, type Unchanged } from "../output.js";
 import { blobText } from "../gitindex.js";
 import { OverlayBusyError, OverlayHandEditedError, overlayGate, overlayWriter, parkedReason } from "../overlay.js";
-import { effective, explain, repoChoice } from "../policy/resolve.js";
+import { effective, explain, repoChoice, UNDISCOVERED } from "../policy/resolve.js";
 import type { McpDef, Policy } from "../policy/types.js";
 import { getSecret, secretsInBothStores, SecretLocked, UNLOCK_ADVICE, type DoubleStored } from "../secrets.js";
 import { saveState, type State } from "../state.js";
@@ -359,6 +359,13 @@ export async function planMcp(
     } else if (def.mcp.project) {
       const bases = fmt.project === "checkout" ? [co.path] : co.worktrees;
       for (const b of bases) spots.push({ action: { kind: fmt.kind, file: join(b, def.mcp.project), scope: scopeOf(co), desired: {}, agent }, base: b, checkout: co });
+    } else {
+      // The agent lacks the file altogether, so this is a reach gap, not a cell a change command could fix.
+      plan.unchanged.push({
+        items: defined.map((n) => `mcp:${n}`), reason_code: "reach_gap", agent, scope: scopeOf(co),
+        reason: `${agentLabel(agent)} has no per-repo server file, so it does not get ${defined.map((n) => `mcp:${n}`).join(", ")} in ${co.identity ?? co.path}, where their entries turn them on only per repo`,
+      });
+      return;
     }
     for (const s of spots) {
       const t = target(s);
@@ -416,6 +423,19 @@ export async function planMcp(
       reason_code: "cannot_enforce", agent: a,
       action: `${agentLabel(a)} has no per-repo off switch, so ${NAME} keeps ${[...hidden].sort().map((n) => `mcp:${n}`).join(", ")} in its user config and cannot turn it off in ${[...repos].sort().join(", ")}, which its entry excludes. Give that repo back in the entry, or turn the server off in that repo by hand.`,
     });
+  }
+
+  // An agent with a per-repo off switch writes it only in discovered checkouts, so a repo this device never scanned
+  // keeps the user entry; like links.ts, that is a standing reach gap, not a task.
+  if (scope === "all") {
+    for (const a of agents.filter((x) => registry[x]!.mcpHide)) {
+      const off = userNames[a]!.filter((n) => !wanted(a, UNDISCOVERED).includes(n)).map((n) => `mcp:${n}`);
+      if (!off.length) continue;
+      plan.unchanged.push({
+        items: off, reason_code: "reach_gap", agent: a,
+        reason: `${agentLabel(a)} still loads ${off.join(", ")} in a repo outside search_roots that their entries exclude, because ${NAME} turns them off only in the repos it discovers`,
+      });
+    }
   }
 
   if (scope === "all") for (const a of agents) await place(a, userNames[a]!, null);

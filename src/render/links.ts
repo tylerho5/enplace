@@ -8,7 +8,7 @@ import { mergeExclude } from "../gitexclude.js";
 import { trackedStatus } from "../fsedit.js";
 import { NAME } from "../name.js";
 import { agentLabel, type Change, type NeedsYou, type Unchanged } from "../output.js";
-import { effective, explain, repoChoice, sourceMode, sourceReaches, sourcesOf } from "../policy/resolve.js";
+import { effective, explain, repoChoice, sourceMode, sourceReaches, sourcesOf, UNDISCOVERED } from "../policy/resolve.js";
 import type { Policy } from "../policy/types.js";
 import { sourceRoot } from "../sources/cache.js";
 import { sourceCatalog } from "../sources/catalog.js";
@@ -341,8 +341,32 @@ export async function planLinks(
   // A name visible at user scope but not in some checkout needs a per-checkout hide. An agent with a verified
   // lever keeps its user-scope placement and hides the copy there; one without a lever is demoted to the checkout.
   const placed = Object.fromEntries(agents.map((a) => [a, userSkills[a]!])) as Record<string, string[]>;
+  // A reach gap is a standing fact about where the agent runs, not a task: it goes under Unchanged, so it neither
+  // marks the sync unclean nor refuses a change command the way cannot_enforce does.
+  const skillIds = (names: Iterable<string>) => [...names].sort().map((s) => `skill:${s}`);
+  const gap = (agent: string, scope: string | undefined, names: Iterable<string>, reason: string) =>
+    plan.unchanged.push({ items: skillIds(names), reason_code: "reach_gap", reason, agent, ...(scope ? { scope } : {}) });
   for (const a of agents) {
-    if (registry[a]!.skillHide) continue;
+    // --here moves no user-scope link, so one the repo's entry now excludes stays until a full sync. A lever hides it
+    // there only while the skill is still on at user scope.
+    if (scope !== "all") {
+      const roots = registry[a]!.skillRoots.user.map((r) => realish(expandHome(r.path)));
+      const linked = new Set(Object.keys(state.links).filter((p) => roots.includes(dirname(p))).map((p) => basename(p)));
+      const hides = new Set(registry[a]!.skillHide ? userSkills[a] : []);
+      for (const co of checkouts) {
+        const kept = [...linked].filter((s) => !visibleFor(a, co.identity).includes(s) && !hides.has(s));
+        if (!kept.length) continue;
+        gap(a, `repo:${co.identity ?? co.path}`, kept, `${agentLabel(a)} keeps ${skillIds(kept).join(", ")} in ${co.identity ?? co.path}, which their entries exclude, until a full ${NAME} sync: a --here sync does not move user-scope links`);
+      }
+    }
+    if (registry[a]!.skillHide) {
+      // The lever is written only in discovered checkouts, so a repo this device never scanned keeps the user link.
+      const off = scope === "all" ? userSkills[a]!.filter((s) => !skillsFor(a, UNDISCOVERED).includes(s)) : [];
+      if (off.length) {
+        gap(a, undefined, off, `${agentLabel(a)} still loads ${skillIds(off).join(", ")} in a repo outside search_roots that their entries exclude, because ${NAME} turns them off only in the repos it discovers`);
+      }
+      continue;
+    }
     const user = new Set(userSkills[a]);
     const hidden = new Set<string>();
     // Demotion is a user-scope change, so it needs every checkout this device knows: with --here, one repo's
@@ -359,6 +383,9 @@ export async function planLinks(
         action: `${a} has no per-checkout skill folder, so it cannot hide ${[...hidden].sort().join(", ")} in the repo their entries exclude. Give that repo back in the entries or link the skills there by hand.`,
       });
       continue;
+    }
+    if (hidden.size) {
+      gap(a, undefined, hidden, `${agentLabel(a)} has no per-repo off switch for skills, so ${NAME} links ${skillIds(hidden).join(", ")} only into the discovered repos that turn them on; ${agentLabel(a)} does not load them in a folder outside git or a repo outside search_roots`);
     }
     placed[a] = userSkills[a]!.filter((s) => !hidden.has(s));
   }
