@@ -1,12 +1,12 @@
 import { existsSync, readFileSync, rmdirSync, rmSync } from "node:fs";
 import { hostname } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { activeAgents, builtinAgents, DEFAULT_ACTIVE, loadRegistry, type AgentDef } from "./agents/registry.js";
 import { parkChanges } from "./commands/park.js";
 import { busy } from "./commands/change.js";
 import { needs, note, result } from "./commands/common.js";
 import { secretNames } from "./commands/secret.js";
-import { configDir, loadDevice, type Checkout, type Device } from "./device.js";
+import { configDir, expandHome, loadDevice, type Checkout, type Device } from "./device.js";
 import { runCommand, type Runner } from "./exec.js";
 import { installedGitHooks, removeGitHooks } from "./hooks/git.js";
 import { addStep, emptyStep, installedLaunch, type Launch, type Step } from "./hooks/launch.js";
@@ -17,6 +17,7 @@ import type { Change, Effect, NeedsYou, Result, Unchanged } from "./output.js";
 import { overlayFiles, parkOverlays, readOverlay, handBack, conflictNeeds, reopenFlagged, type Overlay } from "./overlay.js";
 import { emptyPolicy, type Policy } from "./policy/types.js";
 import { applyLinks, inside, planLinks } from "./render/links.js";
+import { listedManifests, renderSkillManifests } from "./render/skill-manifest.js";
 import { applyMcp, planMcp } from "./render/mcp.js";
 import { applyOverrides, planOverrides, planUserOverrides } from "./render/overrides.js";
 import { pluginStates, type PluginStates } from "./render/plugin-state.js";
@@ -178,6 +179,27 @@ const ARTIFACTS: Artifact[] = [
       const plan = await planLinks(c.emptied, device, "all", c.state, c.env, c.plugins());
       const res = await applyLinks(plan.actions.filter((a) => a.kind !== "link"), c.state, { prefer: device.linkKind });
       return asStep({ ...res, needsYou: [...plan.needsYou, ...res.needsYou] });
+    },
+  },
+  {
+    id: "skill-manifests", layer: "config", purge: true,
+    detect: (c) => {
+      const files = listedManifests(c.registry);
+      return files.length ? `the skill folder entry in ${files.join(", ")}` : null;
+    },
+    remove: async (c) => {
+      const res = await renderSkillManifests(c.registry, c.agents, c.state);
+      // the links are gone by now, so the folder enplace made for them goes too, unless something else is in it
+      for (const r of Object.values(c.registry).flatMap((d) => d.skillRoots.user).filter((x) => x.manifest)) {
+        for (const dir of [expandHome(r.path), dirname(expandHome(r.path))]) {
+          try {
+            rmdirSync(dir);
+          } catch {
+            break;
+          }
+        }
+      }
+      return asStep(res);
     },
   },
   {

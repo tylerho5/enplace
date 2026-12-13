@@ -4,7 +4,9 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Device } from "../../src/device.js";
 import { parsePolicy } from "../../src/policy/parse.js";
+import { builtinAgents } from "../../src/agents/registry.js";
 import { applyLinks, createDirLink, planLinks, type LinkScope } from "../../src/render/links.js";
+import { renderSkillManifests } from "../../src/render/skill-manifest.js";
 import { loadState } from "../../src/state.js";
 import { git, tempDir } from "../helpers/git.js";
 
@@ -84,8 +86,9 @@ describe("skill links", () => {
     expect(symlinksUnder(home)).toEqual({
       ".claude/skills/pr": join(lib, "pr"),
       ".agents/skills/pr": join(lib, "pr"),
+      ".config/enplace/antigravity/skills/pr": join(lib, "pr"),
     });
-    expect(result.changed.map((c) => [c.operation, c.item])).toEqual([["link", "skill:pr"], ["link", "skill:pr"]]);
+    expect(result.changed.map((c) => [c.operation, c.item])).toEqual([["link", "skill:pr"], ["link", "skill:pr"], ["link", "skill:pr"]]);
   });
 
   it("releases an owned link that the repo starts tracking instead of deleting it", async () => {
@@ -163,7 +166,7 @@ describe("skill links", () => {
     const { result, needsYou, unchanged } = await sync(everywhere(["pr"]));
     const after = lstatSync(path).isSymbolicLink() ? readlinkSync(path) : readFileSync(join(path, "SKILL.md"), "utf8");
     expect(after).toBe(before);
-    expect(result.changed.map((c) => c.summary)).toEqual([expect.stringContaining(".agents"), expect.stringContaining(".gemini")]);
+    expect(result.changed.map((c) => c.summary)).toEqual([expect.stringContaining(".agents"), expect.stringContaining(".config/enplace/antigravity")]);
     const reported = [...needsYou.map((n) => n.reason_code), ...unchanged.map((u) => u.reason_code)];
     expect(reported).toEqual([code]);
   });
@@ -188,7 +191,7 @@ describe("skill links", () => {
     symlinkSync(elsewhere, moved);
     const { result } = await sync(everywhere([]));
     expect(symlinksUnder(home)).toEqual({ ".claude/skills/hu": elsewhere });
-    expect(result.changed.map((c) => c.operation)).toEqual(["unlink", "unlink", "unlink"]);
+    expect(result.changed.map((c) => c.operation)).toEqual(["unlink", "unlink", "unlink", "unlink", "unlink"]);
     expect(loadState().links).toEqual({});
   });
 
@@ -281,6 +284,7 @@ c  = { agents = ["codex"], repos = ["github.com/o/beta"] }
     expect(symlinksUnder(home)).toEqual({
       ".claude/skills/pr": L("pr"),
       ".agents/skills/pr": L("pr"),
+      ".config/enplace/antigravity/skills/pr": L("pr"),
       ".pi/agent/skills/p": L("p"),
       "code/alpha/.claude/skills/a": L("a"),
       "code/alpha/.agents/skills/a": L("a"),
@@ -313,6 +317,7 @@ describe("a skill an enabled plugin delivers", () => {
     expect(symlinksUnder(home)).toEqual({
       ".claude/skills/brainstorming": join(lib, "brainstorming"),
       ".pi/agent/skills/brainstorming": join(lib, "brainstorming"),
+      ".config/enplace/antigravity/skills/brainstorming": join(lib, "brainstorming"),
     });
     const notes = unchanged.filter((u) => u.reason_code === "duplicate_skipped");
     expect(notes).toHaveLength(1);
@@ -410,5 +415,50 @@ describe("createDirLink", () => {
     expect(out.kind).toBe("failed");
     expect(readFileSync(join(link, "SKILL.md"), "utf8")).toBe("mine");
     expect(readdirSync(base).sort()).toEqual(["new", "x"]);
+  });
+});
+
+// Antigravity's file tools refuse paths under ~/.gemini/config, so its skills live outside it and skills.json names the folder.
+describe("antigravity skill folder", () => {
+  const manifest = () => join(home, ".gemini/config/skills.json");
+  const render = async (text: string) => {
+    await sync(text);
+    return renderSkillManifests(builtinAgents(process.env), ["antigravity", "claude", "codex", "pi"], loadState());
+  };
+
+  it("is listed in skills.json while it holds a link, beside the user's own entries", async () => {
+    library(["pr"]);
+    write(manifest(), `{\n  "entries": [{ "path": "~/team-skills" }],\n  "exclude": ["old"]\n}\n`);
+    await render(everywhere(["pr"]));
+    expect(readlinkSync(join(home, ".config/enplace/antigravity/skills/pr"))).toBe(join(lib, "pr"));
+    expect(JSON.parse(readFileSync(manifest(), "utf8"))).toEqual({
+      entries: [{ path: "~/team-skills" }, { path: "~/.config/enplace/antigravity/skills" }], exclude: ["old"],
+    });
+    expect((await render(everywhere(["pr"]))).changed).toEqual([]);
+    await render(everywhere([]));
+    expect(JSON.parse(readFileSync(manifest(), "utf8"))).toEqual({ entries: [{ path: "~/team-skills" }], exclude: ["old"] });
+  });
+
+  it("writes no skills.json when nothing is linked there, and removes one only enplace wrote", async () => {
+    library(["pr"]);
+    await render(everywhere([]));
+    expect(existsSync(manifest())).toBe(false);
+    await render(everywhere(["pr"]));
+    expect(existsSync(manifest())).toBe(true);
+    await render(everywhere([]));
+    expect(existsSync(manifest())).toBe(false);
+  });
+
+  it("takes back a link an earlier build made in ~/.gemini/config/skills", async () => {
+    library(["pr"]);
+    const old = join(home, ".gemini/config/skills/pr");
+    mkdirSync(dirname(old), { recursive: true });
+    symlinkSync(join(lib, "pr"), old);
+    const state = loadState();
+    state.links[old] = join(lib, "pr");
+    await applyLinks([], state);
+    await sync(everywhere(["pr"]));
+    expect(existsSync(old)).toBe(false);
+    expect(loadState().links[old]).toBeUndefined();
   });
 });

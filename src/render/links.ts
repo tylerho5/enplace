@@ -604,7 +604,7 @@ export async function planLinks(
   }
 
   // A checkout that still exists but was not scanned this run (git refused it, or it left the search roots) keeps its links.
-  const userRoots = new Set(Object.values(registry).flatMap((d) => d.skillRoots.user.map((r) => realish(expandHome(r.path)))));
+  const userRoots = new Set(Object.values(registry).flatMap((d) => [...d.skillRoots.user.map((r) => r.path), ...(d.retiredUserRoots ?? [])].map((p) => realish(expandHome(p)))));
   const unscanned = (p: string) => !covered.some((w) => inside(w, p)) && !userRoots.has(realish(dirname(p))) && existsSync(dirname(p));
   // A source whose pinned tree is not fetched has no skills to plan, so its installed links keep serving until the tree arrives.
   const unfetched = Object.values(catalog).filter((c) => c.tree === null).map((c) => sourceRoot(c.alias));
