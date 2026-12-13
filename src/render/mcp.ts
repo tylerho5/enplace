@@ -17,7 +17,7 @@ import { setPath } from "../jsonedit.js";
 import { NAME } from "../name.js";
 import { agentLabel, type Change, type NeedsYou, type Unchanged } from "../output.js";
 import { blobText } from "../gitindex.js";
-import { OverlayBusyError, overlayGate, overlayWriter, parkedReason } from "../overlay.js";
+import { OverlayBusyError, OverlayHandEditedError, overlayGate, overlayWriter, parkedReason } from "../overlay.js";
 import { effective, explain, repoChoice } from "../policy/resolve.js";
 import type { McpDef, Policy } from "../policy/types.js";
 import { getSecret, secretsInBothStores, SecretLocked, UNLOCK_ADVICE, type DoubleStored } from "../secrets.js";
@@ -818,6 +818,11 @@ export async function applyMcp(actions: McpAction[], state: State, opts: McpAppl
       out.unchanged.push({ items: [], reason_code: "index_busy", reason: `git's index was busy, so ${NAME} wrote nothing to ${path}; the next sync tries again` });
       return;
     }
+    if (e instanceof OverlayHandEditedError) {
+      out.needsYou.push({ reason_code: "overlay_hand_edited", action: e.message });
+      out.outcomes.push({ item, agent, scope, layer: "config", before: "unchanged", after: "unchanged", state: "failed", reason_code: "overlay_hand_edited", file: path });
+      return;
+    }
     const code = e instanceof TrackedCheckError ? "tracked_check_failed" : e instanceof TrackedPathError ? "tracked_config"
       : e instanceof EditConflictError ? "write_conflict"
       : e instanceof CodexRegionError ? "managed_field_changed"
@@ -853,7 +858,7 @@ export async function applyMcp(actions: McpAction[], state: State, opts: McpAppl
           out.changed.push(...r.changed);
           out.needsYou.push(...r.needsYou);
         } catch (e) {
-          fail(a.file, e);
+          fail(a.file, e, "claude", "user");
         }
         continue;
       }
@@ -972,7 +977,7 @@ export async function applyMcp(actions: McpAction[], state: State, opts: McpAppl
           out.outcomes.push({ item: `mcp:${n}`, agent: agentOf(a), scope: a.scope, layer: "config", before: "disabled", after: "enabled", state: "applied", file: a.file });
         }
       } catch (e) {
-        fail(a.file, e);
+        fail(a.file, e, agentOf(a), a.scope);
       }
     }
   } finally {

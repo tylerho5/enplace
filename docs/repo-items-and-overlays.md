@@ -67,7 +67,7 @@ stateDiagram-v2
 | `tracked_file_dirty` | The file already has uncommitted local changes |
 | `sparse_checkout` | The worktree uses git sparse checkout |
 | `skip_worktree_foreign` | Something other than `enplace` set the `skip-worktree` flag |
-| `overlay_hand_edited` | You edited the file after `enplace` applied its overlay |
+| `overlay_hand_edited` | You edited the file after `enplace` applied its overlay, or while a sync was writing it |
 
 `enplace` never overwrites your own edits.
 

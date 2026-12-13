@@ -168,8 +168,12 @@ export async function assertWritableStore(path: string): Promise<void> {
 }
 
 async function readOrNull(path: string, encoding: BufferEncoding): Promise<string | null> {
+  return (await readRawOrNull(path))?.toString(encoding) ?? null;
+}
+
+async function readRawOrNull(path: string): Promise<Buffer | null> {
   try {
-    return await readFile(path, encoding);
+    return await readFile(path);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw e;
@@ -192,7 +196,8 @@ export interface EditOptions {
   // For tests and callers that resolve git themselves.
   gitBin?: string;
   // Lets a tracked path through: runs after the re-read, before the rename, and must set the skip-worktree flag or throw.
-  overlay?: (next: string) => Promise<void>;
+  // `current` is the content the rename replaces and `currentRaw` its undecoded bytes.
+  overlay?: (next: string, current: string | null, currentRaw: Buffer | null) => Promise<void>;
 }
 
 // undefined keeps the file, null deletes it. Re-reads before replacing and retries once if the file moved underneath.
@@ -205,7 +210,8 @@ export async function editFile(given: string, transform: Transform, opts: EditOp
   if (status === "unknown") throw new TrackedCheckError(given, "git is unavailable or failed");
   const encoding = opts.encoding ?? "utf8";
   for (let attempt = 0; attempt < 2; attempt++) {
-    const current = await readOrNull(path, encoding);
+    const currentRaw = await readRawOrNull(path);
+    const current = currentRaw?.toString(encoding) ?? null;
     const next = transform(current);
     if (next === undefined || next === current) return false;
     if (next === null) {
@@ -226,7 +232,7 @@ export async function editFile(given: string, transform: Transform, opts: EditOp
         await rm(tmp, { force: true });
         continue;
       }
-      await overlay?.(next);
+      await overlay?.(next, current, currentRaw);
       await rename(tmp, path);
     } catch (e) {
       // A failed write must not leave the new content beside the destination.

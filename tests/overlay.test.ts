@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -5,7 +6,7 @@ import { checkoutAt, type Device } from "../src/device.js";
 import { editFile } from "../src/fsedit.js";
 import { gitHook } from "../src/hooks/git.js";
 import { readJournal } from "../src/journal.js";
-import { inspectOverlays, OverlayBusyError, overlayWriter, parkOverlays, preflightOverlays, readOverlay, settleOverlays } from "../src/overlay.js";
+import { inspectOverlays, OverlayBusyError, OverlayHandEditedError, overlayGate, overlayWriter, parkOverlays, preflightOverlays, readOverlay, settleOverlays } from "../src/overlay.js";
 import { unreadOverlay } from "../src/overlay-readers.js";
 import { parsePolicy } from "../src/policy/parse.js";
 import { activeAgents, loadRegistry } from "../src/agents/registry.js";
@@ -474,6 +475,24 @@ repos = ["github.com/o/app"]
       return renderMcp();
     };
 
+    it("reports a hand edit made between plan and apply as needing you, and keeps it", async () => {
+      writeDevice();
+      write(join(lib, "enplace.toml"), MCP_POLICY);
+      up.commit({ ".pi/mcp-adapter.json": TEAM });
+      git(repo, "pull", "-q");
+      const { policy } = parsePolicy(MCP_POLICY, readdirSync(lib));
+      const state = loadState();
+      await preflightOverlays(state, () => true);
+      const plan = await planMcp(policy, device(), repo, state);
+      const mine = `{\n  "mcpServers": { "ctx": { "command": "mine" } }\n}\n`;
+      write(mcpFile(), mine);
+      const res = await applyMcp(plan.actions, state);
+      expect(codes(res.needsYou)).toEqual(["overlay_hand_edited"]);
+      expect(res.outcomes).toContainEqual(expect.objectContaining({ reason_code: "overlay_hand_edited", agent: "pi", scope: "repo:github.com/o/app" }));
+      expect(read(mcpFile())).toBe(mine);
+      expect(git(repo, "ls-files", "-v", "--", ".pi/mcp-adapter.json").startsWith("S ")).toBe(false);
+    });
+
     it("says an upstream-parked MCP file waits for the upstream change", async () => {
       const plan = await parkUpstream();
       expect(plan.unchanged.find((u) => u.reason_code === "overlay_parked")!.reason).toContain("until you pull or merge the upstream change");
@@ -599,10 +618,95 @@ describe("editFile with an overlay", () => {
   it("writes nothing when git's index is locked", async () => {
     writeFileSync(join(repo, ".git/index.lock"), "");
     const state = loadState();
-    const write = overlayWriter(state, piFile(), { worktree: repo, rel: ".pi/settings.json", base: "x" });
+    const write = overlayWriter(state, piFile(), { worktree: repo, rel: ".pi/settings.json", base: git(repo, "rev-parse", ":.pi/settings.json") });
     await expect(editFile(piFile(), () => "{}\n", { overlay: write })).rejects.toBeInstanceOf(OverlayBusyError);
     expect(read(piFile())).toBe(BASE);
     expect(readOverlay(state, piFile())).toBeNull();
     expect(readdirSync(join(repo, ".pi"))).toEqual(["settings.json"]);
+  });
+
+  it("does not refuse a file enplace wrote whose bytes are not valid UTF-8", async () => {
+    const state = loadState();
+    const raw = Buffer.from([0x7b, 0x22, 0x61, 0x22, 0x3a, 0x22, 0xff, 0x22, 0x7d, 0x0a]);
+    writeFileSync(piFile(), raw);
+    state.keys[`overlay:${piFile()}`] = JSON.stringify({ worktree: repo, rel: ".pi/settings.json", base: "x", wrote: createHash("sha256").update(raw).digest("hex") });
+    const write = overlayWriter(state, piFile(), { worktree: repo, rel: ".pi/settings.json", base: "x" });
+    await expect(editFile(piFile(), () => "{}\n", { overlay: write })).resolves.toBe(true);
+    expect(read(piFile())).toBe("{}\n");
+  });
+
+  it("refuses a hand edit made after the gate checked the file", async () => {
+    const state = loadState();
+    const gate = await overlayGate(repo, piFile(), state);
+    if (gate.kind !== "overlay") throw new Error(`expected an overlay gate, got ${gate.kind}`);
+    const mine = `{\n  "theme": "light"\n}\n`;
+    write(piFile(), mine);
+    const edit = editFile(piFile(), (cur) => cur!.replace("}", `, "skills": ["!pr"]}`), { overlay: overlayWriter(state, piFile(), gate) });
+    await expect(edit).rejects.toBeInstanceOf(OverlayHandEditedError);
+    expect(read(piFile())).toBe(mine);
+    expect(flagged()).toBe(false);
+    expect(readOverlay(state, piFile())).toBeNull();
+    expect(readdirSync(join(repo, ".pi"))).toEqual(["settings.json"]);
+  });
+
+  it("tells a first-time hand edit to commit or discard it, since park has no record to act on", async () => {
+    const state = loadState();
+    const gate = await overlayGate(repo, piFile(), state);
+    if (gate.kind !== "overlay") throw new Error(`expected an overlay gate, got ${gate.kind}`);
+    write(piFile(), `{\n  "theme": "light"\n}\n`);
+    const err = await editFile(piFile(), () => "{}\n", { overlay: overlayWriter(state, piFile(), gate) }).catch((e) => e);
+    expect(err).toBeInstanceOf(OverlayHandEditedError);
+    expect(err.message).toContain("Commit or discard the change, then sync again.");
+    expect(err.message).not.toContain("park");
+  });
+
+  it("tells a hand edit over an existing overlay to commit, discard or park it", async () => {
+    const state = loadState();
+    const wrote = createHash("sha256").update("old\n").digest("hex");
+    state.keys[`overlay:${piFile()}`] = JSON.stringify({ worktree: repo, rel: ".pi/settings.json", base: "x", wrote });
+    write(piFile(), `{\n  "theme": "light"\n}\n`);
+    const write2 = overlayWriter(state, piFile(), { worktree: repo, rel: ".pi/settings.json", base: "x" });
+    const err = await editFile(piFile(), () => "{}\n", { overlay: write2 }).catch((e) => e);
+    expect(err).toBeInstanceOf(OverlayHandEditedError);
+    expect(err.message).toContain("park");
+  });
+
+  it("does not claim where git's version came from when the file matches the index", async () => {
+    const state = loadState();
+    const gate = await overlayGate(repo, piFile(), state);
+    if (gate.kind !== "overlay") throw new Error(`expected an overlay gate, got ${gate.kind}`);
+    write(piFile(), `{\n  "theme": "light"\n}\n`);
+    git(repo, "add", "--", ".pi/settings.json");
+    const err = await editFile(piFile(), () => "{}\n", { overlay: overlayWriter(state, piFile(), gate) }).catch((e) => e);
+    expect(err).toBeInstanceOf(OverlayHandEditedError);
+    expect(err.message).toContain("now matches git's version, which changed while");
+    expect(err.message).not.toContain("from the repo");
+    expect(flagged()).toBe(false);
+  });
+
+  it("reports a file deleted between plan and apply as needing you, with no flag set", async () => {
+    const { policy } = parsePolicy(POLICY, readdirSync(lib));
+    const state = loadState();
+    const plan = await planOverrides(policy, device(), await checkoutAt(repo), state);
+    rmSync(piFile());
+    const res = await applyOverrides(plan.actions, state);
+    expect(codes(res.needsYou)).toEqual(["overlay_hand_edited"]);
+    expect(res.outcomes).toContainEqual(expect.objectContaining({ reason_code: "overlay_hand_edited", agent: "pi", scope: "repo:github.com/o/app" }));
+    expect(flagged()).toBe(false);
+    expect(readOverlay(state, piFile())).toBeNull();
+  });
+
+  it("reports a hand edit made between plan and apply as needing you, and keeps it", async () => {
+    const { policy } = parsePolicy(POLICY, readdirSync(lib));
+    const state = loadState();
+    const plan = await planOverrides(policy, device(), await checkoutAt(repo), state);
+    const mine = `{\n  "theme": "light"\n}\n`;
+    write(piFile(), mine);
+    const res = await applyOverrides(plan.actions, state);
+    expect(codes(res.needsYou)).toEqual(["overlay_hand_edited"]);
+    expect(res.outcomes).toContainEqual(expect.objectContaining({ reason_code: "overlay_hand_edited", agent: "pi", scope: "repo:github.com/o/app" }));
+    expect(read(piFile())).toBe(mine);
+    expect(flagged()).toBe(false);
+    expect(readOverlay(state, piFile())).toBeNull();
   });
 });
