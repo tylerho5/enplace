@@ -179,7 +179,7 @@ const toml: Format = {
       if (empty(was) && empty(now)) continue;
       if (was && now && isDeepStrictEqual(was.value, now.value)) continue;
       const path = (was ?? now)!.path;
-      // A table holds or sits in one of enplace's entries: the whole table is enplace's.
+      // A table that is one of enplace's entries, or sits inside one, is enplace's.
       if (owned.some((o) => path.length > o.at.length && overlaps([...o.at, o.entry], path))) continue;
       out.push({ path, was: was?.value, now: now?.value, ...(now ? { text: now.text } : {}) });
     }
