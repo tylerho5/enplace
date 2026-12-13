@@ -476,3 +476,33 @@ describe("delivery gaps the run reports", () => {
     expect(gaps(view, "mcp", "ctx", ["antigravity"], [A(), place(join(home, "wt-a"), "github.com/o/a")])).toEqual([]);
   });
 });
+
+// it.fails: finding F. A skillOverrides "off" the repo commits hides a skill the policy turns on, and the run says
+// nothing. When the off is enplace's own, the render removes it through an overlay, its owned entry empties, and
+// settleOverlays puts the repo's bytes back.
+describe("a committed claude skill hide after settle", () => {
+  it.fails("enplace's own hide, committed, then the entry gives the skill back", async () => {
+    trust(a);
+    trust(b);
+    await render(entries(OFF, NOT_A));
+    git(a, "add", "-f", ".claude/settings.local.json");
+    git(a, "commit", "-q", "-m", "track the override");
+    const view = await render(entries(OFF, ""));
+    const notes = { needsYou: view.needsYou, unchanged: view.untouched };
+    expect(nativeSkills("claude", a).has("x") || reportsOf(notes, "x", false, { agent: "claude", repo: "github.com/o/a", kind: "skills" }).length > 0).toBe(true);
+  });
+
+  for (const file of ["settings.local.json", "settings.json"]) {
+    it.fails(`a hand-written off in a committed .claude/${file}`, async () => {
+      trust(a);
+      trust(b);
+      write(join(a, ".claude", file), `${JSON.stringify({ skillOverrides: { x: "off" } }, null, 2)}\n`);
+      git(a, "add", "-f", join(".claude", file));
+      git(a, "commit", "-q", "-m", "team settings");
+      const view = await render(entries(OFF, ""));
+      const notes = { needsYou: view.needsYou, unchanged: view.untouched };
+      expect(nativeSkills("claude", a).has("x") || reportsOf(notes, "x", false, { agent: "claude", repo: "github.com/o/a", kind: "skills" }).length > 0).toBe(true);
+    });
+  }
+});
+
