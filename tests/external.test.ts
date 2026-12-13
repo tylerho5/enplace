@@ -205,6 +205,13 @@ describe("discoverExternal", () => {
     expect(ok["connector:Gmail"]).toBeDefined();
   });
 
+  it("reads a .mcp.json marked both skip-worktree and assume-unchanged as committed", async () => {
+    git(repoPath, "update-index", "--skip-worktree", ".mcp.json");
+    git(repoPath, "update-index", "--assume-unchanged", ".mcp.json");
+    put(join(repoPath, ".mcp.json"), JSON.stringify({ mcpServers: { db: { command: "db" }, mine: { command: "m" } } }));
+    expect((await discover())["repo-mcp:github.com/acme/app"]?.provides).toEqual(["mcp:db"]);
+  });
+
   it("ignores a repo .mcp.json without mcpServers", async () => {
     put(join(repoPath, ".mcp.json"), JSON.stringify({ version: 1 }));
     expect((await discover())["repo-mcp:github.com/acme/app"]).toBeUndefined();

@@ -422,8 +422,8 @@ async function skipWorktree(dir: string, file: string): Promise<boolean | undefi
   const at = await indexView(dir);
   const key = at && indexKey(at, file, true);
   const e = at && key !== null ? at.view.entries.get(key) : undefined;
-  if (e) return e.tag === "S";
-  return (await runGit(dir, ["ls-files", "-v", "--", file]).catch(() => null))?.stdout.startsWith("S ");
+  if (e) return e.tag.toUpperCase() === "S";
+  return (await runGit(dir, ["ls-files", "-v", "--", file]).catch(() => null))?.stdout.toUpperCase().startsWith("S ");
 }
 
 async function committedText(dir: string, file: string): Promise<string | null> {
