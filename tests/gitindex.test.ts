@@ -99,6 +99,20 @@ describe("index view", () => {
     expect(await trackedStatus(b)).toBe("tracked");
   });
 
+  it("answers as git does in a repo where nothing was ever added, and sees the first add", async () => {
+    const repo = tempDir();
+    git(repo, "init", "-q", "-b", "main");
+    write(join(repo, "sub", "b.txt"), "b\n");
+    const b = join(repo, "sub", "b.txt");
+    for (const path of [b, join(repo, "sub")]) {
+      expect({ path, ...(await viewed(repo, path)) }).toEqual({ path, ...direct(repo, path) });
+      expect(trackedStatusSync(path)).toBe("untracked");
+    }
+    git(repo, "add", "sub/b.txt");
+    expect({ path: b, ...(await viewed(repo, b)) }).toEqual({ path: b, ...direct(repo, b) });
+    expect(await trackedPaths(repo, [b])).toEqual(new Set([b]));
+  });
+
   it("gives no view over the size cap, and callers still get git's answer", async () => {
     const { repo } = fixture();
     expect(await indexView(repo, { maxBytes: 16 })).toBeNull();
