@@ -26,6 +26,9 @@ export const REACH_FORMS: ReachForm[] = [
   { name: "off", slug: "off", keys: "agents = []" },
   { name: "only repo a", slug: "only-a", keys: `repos = ["${REPO_A}"]` },
   { name: "everywhere except repo a", slug: "not-a", keys: NOT_A },
+  // repo c is cloned outside search_roots, so the device never discovers the repo these entries name
+  { name: "only repo c", slug: "only-c", keys: `repos = ["${REPO_C}"]` },
+  { name: "everywhere except repo c", slug: "not-c", keys: `repos = { except = ["${REPO_C}"] }` },
   ...AGENTS.map((a) => ({ name: `only ${a}`, slug: `only-${a}`, keys: `agents = ["${a}"]` })),
   ...AGENTS.map((a) => ({ name: `everywhere except ${a}`, slug: `not-${a}`, keys: `agents = { except = ["${a}"] }` })),
   ...AGENTS.map((a) => ({ name: `${a} denied in repo a`, slug: `${a}-denied-in-a`, keys: `on = [{ agents = { except = ["${a}"] } }, { agents = ["${a}"], ${NOT_A} }]` })),

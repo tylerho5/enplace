@@ -18,7 +18,7 @@ import { NAME } from "../name.js";
 import { agentLabel, UNDISCOVERED_SCOPE, type Change, type NeedsYou, type Unchanged } from "../output.js";
 import { blobText } from "../gitindex.js";
 import { OverlayBusyError, OverlayHandEditedError, overlayGate, overlayWriter, parkedReason } from "../overlay.js";
-import { effective, explain, repoChoice, UNDISCOVERED } from "../policy/resolve.js";
+import { effective, explain, namedElsewhere, repoChoice, UNDISCOVERED } from "../policy/resolve.js";
 import type { McpDef, Policy } from "../policy/types.js";
 import { getSecret, secretsInBothStores, SecretLocked, UNLOCK_ADVICE, type DoubleStored } from "../secrets.js";
 import { saveState, type State } from "../state.js";
@@ -444,6 +444,15 @@ export async function planMcp(
         items: off, reason_code: "reach_gap", agent: a, scope: UNDISCOVERED_SCOPE,
         reason: `${agentLabel(a)} still loads ${off.join(", ")} in a repo outside search_roots that their entries exclude, because ${NAME} turns them off only in the repos it discovers`,
       });
+    }
+    for (const a of agents) {
+      for (const { repo, items } of namedElsewhere(policy, checkouts.map((co) => co.identity), (r) => wanted(a, r))) {
+        const ids = items.map((n) => `mcp:${n}`);
+        plan.unchanged.push({
+          items: ids, reason_code: "reach_gap", agent: a, scope: `repo:${repo}`,
+          reason: `${agentLabel(a)} does not follow the entries of ${ids.join(", ")} in ${repo}, because this device has no checkout of it under search_roots and ${NAME} writes per-repo server settings only in the checkouts it finds. If it is cloned here, add its folder to search_roots`,
+        });
+      }
     }
   }
 

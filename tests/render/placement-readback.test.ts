@@ -559,6 +559,35 @@ describe("delivery gaps the run reports", () => {
     expect(gaps(view, "mcp", "ctx", ["antigravity"], [A(), place(join(home, "wt-a"), "github.com/o/a")])).toEqual([]);
   });
 
+  // Per-repo links, files and off switches are written only in discovered checkouts, so a clone of a repo an entry
+  // names does not follow that entry when it is outside search_roots.
+  const namedOutside: Record<string, string> = {
+    "only repo z": `repos = ["github.com/o/z"]`,
+    "everywhere except repo z": `repos = { except = ["github.com/o/z"] }`,
+  };
+  for (const [form, reach] of Object.entries(namedOutside)) {
+    it(`${form}: reports what every agent does not follow in the named repo outside search_roots`, async () => {
+      trust(a);
+      trust(b);
+      trust(OUTSIDE());
+      mkOutside();
+      const view = await render(both(reach));
+      for (const agent of AGENT_IDS) {
+        expect(gapped(view, agent, "skill:x", "github.com/o/z")).toBe(true);
+        expect(gapped(view, agent, "mcp:ctx", "github.com/o/z")).toBe(true);
+      }
+      expect(gaps(view, "skills", "x", AGENT_IDS, places())).toEqual([]);
+      expect(gaps(view, "mcp", "ctx", AGENT_IDS, places())).toEqual([]);
+    });
+  }
+
+  it("names no repo outside search_roots once a checkout of it is discovered", async () => {
+    trust(a);
+    trust(b);
+    const view = await render(both(`repos = ["github.com/o/a"]`));
+    expect(view.untouched.filter((u) => u.reason_code === "reach_gap" && u.scope === "repo:github.com/o/a" && u.reason?.includes("search_roots"))).toEqual([]);
+  });
+
   // Pi and Codex turn a user server off per repo, written only in discovered checkouts.
   it("user scope only server: reports the server pi and codex still load in a repo outside search_roots", async () => {
     trust(a);

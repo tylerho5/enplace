@@ -8,7 +8,7 @@ import { mergeExclude } from "../gitexclude.js";
 import { trackedStatus } from "../fsedit.js";
 import { NAME } from "../name.js";
 import { agentLabel, OUTSIDE_SCOPE, UNDISCOVERED_SCOPE, type Change, type NeedsYou, type Unchanged } from "../output.js";
-import { effective, explain, repoChoice, sourceMode, sourceReaches, sourcesOf, UNDISCOVERED } from "../policy/resolve.js";
+import { effective, explain, namedElsewhere, repoChoice, sourceMode, sourceReaches, sourcesOf, UNDISCOVERED } from "../policy/resolve.js";
 import type { Policy } from "../policy/types.js";
 import { sourceRoot } from "../sources/cache.js";
 import { sourceCatalog } from "../sources/catalog.js";
@@ -346,6 +346,13 @@ export async function planLinks(
   const skillIds = (names: Iterable<string>) => [...names].sort().map((s) => `skill:${s}`);
   const gap = (agent: string, scope: string, names: Iterable<string>, reason: string) =>
     plan.unchanged.push({ items: skillIds(names), reason_code: "reach_gap", reason, agent, scope });
+  if (scope === "all") {
+    for (const a of agents) {
+      for (const { repo, items } of namedElsewhere(policy, checkouts.map((co) => co.identity), (r) => visibleFor(a, r))) {
+        gap(a, `repo:${repo}`, items, `${agentLabel(a)} does not follow the entries of ${skillIds(items).join(", ")} in ${repo}, because this device has no checkout of it under search_roots and ${NAME} writes per-repo links and settings only in the checkouts it finds. If it is cloned here, add its folder to search_roots`);
+      }
+    }
+  }
   for (const a of agents) {
     // --here moves no user-scope link, so one the repo's entry now excludes stays until a full sync. A lever hides it
     // there only while the skill is still on at user scope, or when the link is a fallback its user settings turn off.

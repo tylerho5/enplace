@@ -47,6 +47,7 @@ Some placements cannot follow an entry everywhere. Sync lists these under `Uncha
 
 - An agent with no per-repo skill switch (Pi, Codex, Antigravity) gets a skill linked only into the discovered repos that turn it on when its entry excludes some repo. Outside git and in repos outside `search_roots` it does not load the skill.
 - Per-repo off switches (Claude's for skills, Pi's and Codex's for servers) are written only in discovered repos, so a "user scope only" item still loads in a repo outside `search_roots`.
+- An entry that names a repo takes effect in that repo only where a checkout of it is under `search_roots`. A clone outside them gets what a repo no entry names gets.
 - `sync --here` moves no user-scope link and changes no user-scope server config, so a skill or server an entry now excludes stays in that repo until a full sync.
 - Antigravity cannot turn off a repo's own skill copy, and has no per-repo server file, so it does not get a server an entry turns on only in some repos.
 
