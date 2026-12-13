@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
@@ -62,12 +63,47 @@ export function gitBin(platform: NodeJS.Platform = process.platform, path = proc
   return bin;
 }
 
+// Answers git gave once in a run, so repeated reads of the same repo start no new process. Only a run scope holds them.
+const memos = new AsyncLocalStorage<Map<string, Promise<unknown>>>();
+
+export function withGitMemo<T>(fn: () => Promise<T>): Promise<T> {
+  return memos.getStore() ? fn() : memos.run(new Map(), fn);
+}
+
+export function memoGit<T>(key: string, compute: () => Promise<T>): Promise<T> {
+  const store = memos.getStore();
+  if (!store) return compute();
+  let hit = store.get(key) as Promise<T> | undefined;
+  if (!hit) {
+    hit = compute();
+    store.set(key, hit);
+    hit.catch(() => store.get(key) === hit && store.delete(key));
+  }
+  return hit;
+}
+
+// Commands that change what a memo read: remotes, worktrees, config, and clones of new repos.
+function invalidates(args: string[]): boolean {
+  const i = args.findIndex((a, n) => !a.startsWith("-") && args[n - 1] !== "-c" && args[n - 1] !== "-C");
+  const [cmd, sub] = [args[i], args[i + 1]];
+  if (cmd === "clone") return true;
+  if (cmd === "worktree") return sub !== "list";
+  if (cmd === "remote") return sub !== undefined && !["get-url", "show", "-v"].includes(sub);
+  if (cmd === "config") return !args.some((a) => a === "--get" || a === "--get-all" || a === "--list" || a === "-l" || a === "--get-regexp");
+  return false;
+}
+
+async function userSshCommand(cwd: string, bin: string): Promise<boolean> {
+  const cfg = await run(cwd, ["config", "--get", "core.sshCommand"], bin, 5_000, gitEnv(process.env, false)).catch(() => null);
+  return cfg?.status === 0 && !!cfg.stdout;
+}
+
 export async function runGit(cwd: string, args: string[], opts: GitOptions = {}): Promise<GitResult> {
   const bin = !opts.bin || opts.bin === "git" ? gitBin() : opts.bin;
+  if (invalidates(args)) memos.getStore()?.clear();
   let batchSsh = true;
   if (NETWORK.has(args[0] ?? "") && !process.env.GIT_SSH_COMMAND) {
-    const cfg = await run(cwd, ["config", "--get", "core.sshCommand"], bin, 5_000, gitEnv(process.env, false)).catch(() => null);
-    if (cfg?.status === 0 && cfg.stdout) batchSsh = false;
+    batchSsh = !(await memoGit(`ssh\0${bin}\0${cwd}`, () => userSshCommand(cwd, bin)));
   }
   const ssh = opts.env?.GIT_SSH_COMMAND;
   const extra = ssh && batchSsh ? { ...opts.env, GIT_SSH_COMMAND: `${ssh} -o BatchMode=yes` } : opts.env;

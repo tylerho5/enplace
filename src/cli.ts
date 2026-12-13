@@ -32,6 +32,7 @@ import { memorySync } from "./memory/sync.js";
 import { NAME } from "./name.js";
 import { exitCode, renderJson, renderText, type Result } from "./output.js";
 import { pinDeviceHomes } from "./device.js";
+import { withGitMemo } from "./git.js";
 import { sync, type SyncDeps } from "./sync.js";
 import { packageVersion } from "./version.js";
 
@@ -467,7 +468,7 @@ async function execute(argv: string[], deps: SyncDeps, approval?: Approval): Pro
       const inv: Invocation = { argv, flags: { json: !!opts.json, dryRun: !!opts.dryRun, yes: !!opts.yes }, deps, ...(approval ? { approval } : {}) };
       let out: Result | Printed;
       try {
-        out = await spec.handler(inv, args, opts);
+        out = await withGitMemo(() => spec.handler!(inv, args, opts));
       } catch (e) {
         out = failed(e);
       }

@@ -1,7 +1,7 @@
 import { mkdirSync, utimesSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { classifyRemote, commitAndPush, pull, remoteMoved, remoteReasonLine, withLock } from "../src/repo.js";
+import { branchState, classifyRemote, commitAndPush, pull, remoteMoved, remoteReasonLine, withLock } from "../src/repo.js";
 import { NAME } from "../src/name.js";
 import { denyPublickey, git, tempDir } from "./helpers/git.js";
 
@@ -292,5 +292,33 @@ describe("classifyRemote", () => {
   ])("%s", (_name, reason, kind) => {
     expect(classifyRemote(reason)).toBe(kind);
     expect(remoteReasonLine(reason)).not.toContain("\n");
+  });
+});
+
+describe("branchState", () => {
+  it("reads head, upstream and ahead/behind from a configured upstream", async () => {
+    const { a, b } = setup();
+    write(a, "x.md", "x\n");
+    git(a, "add", "-A");
+    git(a, "commit", "-q", "-m", "x");
+    git(a, "push", "-q");
+    git(b, "fetch", "-q");
+    git(b, "commit", "-q", "--allow-empty", "-m", "local");
+    expect(await branchState(b)).toEqual({ head: git(b, "rev-parse", "HEAD"), upstream: "origin/main", ahead: 1, behind: 1, hasUpstream: true });
+  });
+
+  it("guesses origin/<branch> when none is configured, and says push has no upstream", async () => {
+    const { b } = setup();
+    git(b, "branch", "--unset-upstream");
+    git(b, "commit", "-q", "--allow-empty", "-m", "local");
+    expect(await branchState(b)).toMatchObject({ upstream: "origin/main", ahead: 1, behind: 0, hasUpstream: false });
+  });
+
+  it("reads an upstream whose remote branch is gone as none", async () => {
+    const { b } = setup();
+    git(b, "checkout", "-q", "-b", "topic");
+    git(b, "push", "-q", "-u", "origin", "topic");
+    git(b, "push", "-q", "origin", "--delete", "topic");
+    expect(await branchState(b)).toMatchObject({ upstream: null, ahead: 0, behind: 0, hasUpstream: false });
   });
 });
