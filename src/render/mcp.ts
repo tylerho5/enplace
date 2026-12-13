@@ -342,6 +342,14 @@ export async function planMcp(
   const claudeAction = (agent: string, cwd: string | null, scopeId: string): ClaudeMcpAction =>
     ({ kind: "claude", claudeScope: cwd ? "local" : "user", cwd, config: claudeConfig(agent), scope: scopeId, desired: {} });
   const scopeOf = (co: Checkout | null | undefined) => (co ? `repo:${co.identity ?? co.path}` : "user");
+  // The agent's user-scope destination, or null where it has none.
+  const userAction = (agent: string): Located | null => {
+    const def = registry[agent]!;
+    const fmt = MCP_FORMATS[def.mcp.format];
+    if (!fmt) return null;
+    if (fmt.kind === "claude") return claudeAction(agent, null, "user");
+    return def.mcp.user ? { kind: fmt.kind, file: expandHome(def.mcp.user), scope: "user", desired: {}, agent } : null;
+  };
 
   const place = async (agent: string, defined: string[], co: Checkout | null) => {
     const def = registry[agent]!;
@@ -355,7 +363,8 @@ export async function planMcp(
     if (fmt.kind === "claude") {
       spots.push({ action: claudeAction(agent, co?.path ?? null, scopeOf(co)), base: co?.path ?? null, checkout: co });
     } else if (!co) {
-      if (def.mcp.user) spots.push({ action: { kind: fmt.kind, file: expandHome(def.mcp.user), scope: "user", desired: {}, agent }, base: null, checkout: null });
+      const action = userAction(agent);
+      if (action) spots.push({ action, base: null, checkout: null });
     } else if (def.mcp.project) {
       const bases = fmt.project === "checkout" ? [co.path] : co.worktrees;
       for (const b of bases) spots.push({ action: { kind: fmt.kind, file: join(b, def.mcp.project), scope: scopeOf(co), desired: {}, agent }, base: b, checkout: co });
@@ -435,6 +444,24 @@ export async function planMcp(
         items: off, reason_code: "reach_gap", agent: a,
         reason: `${agentLabel(a)} still loads ${off.join(", ")} in a repo outside search_roots that their entries exclude, because ${NAME} turns them off only in the repos it discovers`,
       });
+    }
+  }
+
+  // --here writes no user-scope config, so a server placed there that the entry now turns off at user scope stays,
+  // and no per-repo off switch is written for it: like links.ts, a reach gap until a full sync.
+  if (scope !== "all") {
+    for (const a of agents) {
+      const at = userAction(a);
+      if (!at) continue;
+      const placedAtUser = Object.keys(ownedAt(state, locOf(at))).filter((n) => !ignored(a).includes(n) && !userNames[a]!.includes(n));
+      for (const co of checkouts) {
+        const kept = placedAtUser.filter((n) => !repoNames[co.path]![a]!.includes(n) && !subscribed(a, co.identity, n)).sort().map((n) => `mcp:${n}`);
+        if (!kept.length) continue;
+        plan.unchanged.push({
+          items: kept, reason_code: "reach_gap", agent: a, scope: scopeOf(co),
+          reason: `${agentLabel(a)} keeps ${kept.join(", ")} in ${co.identity ?? co.path}, which their entries exclude, until a full ${NAME} sync: a --here sync does not change user-scope server config`,
+        });
+      }
     }
   }
 

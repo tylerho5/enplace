@@ -494,6 +494,32 @@ describe("delivery gaps the run reports", () => {
     for (const agent of NO_LEVER) expect(gapped(view, agent, "skill:x")).toBe(false);
   });
 
+  // --here writes no user-scope server config either, so a server the entry now turns off there too stays in the repo.
+  const serverOffAtUser: Record<string, string> = { off: entries(OFF, OFF), "only repo b": entries(`repos = ["github.com/o/b"]`, OFF) };
+  for (const [form, text] of Object.entries(serverOffAtUser)) {
+    it(`[D] --here after a full sync, then "${form}": reports the user server every agent keeps in the repo`, async () => {
+      trust(a);
+      trust(b);
+      await render(entries("", OFF));
+      const view = await render(text, a);
+      for (const agent of AGENT_IDS) {
+        expect(nativeMcp(agent, await checkoutAt(a)).has("ctx")).toBe(true);
+        expect(gapped(view, agent, "mcp:ctx", "github.com/o/a")).toBe(true);
+      }
+      expect(gaps(view, "mcp", "ctx", AGENT_IDS, [A()])).toEqual([]);
+    });
+  }
+
+  it("[D] --here reports no server once a full sync has taken it out of user scope", async () => {
+    trust(a);
+    trust(b);
+    const text = entries(OFF, OFF);
+    await render(entries("", OFF));
+    await render(text);
+    const view = await render(text, a);
+    for (const agent of AGENT_IDS) expect(gapped(view, agent, "mcp:ctx")).toBe(false);
+  });
+
   // [E] Antigravity has no project MCP file, so a server on only in repo a is written nowhere for it.
   it("[E] reports a server antigravity cannot get in the one repo that turns it on", async () => {
     trust(a);

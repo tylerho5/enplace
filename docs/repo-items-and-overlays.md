@@ -47,7 +47,7 @@ Some placements cannot follow an entry everywhere. Sync lists these under `Uncha
 
 - An agent with no per-repo skill switch (Pi, Codex, Antigravity) gets a skill linked only into the discovered repos that turn it on when its entry excludes some repo. Outside git and in repos outside `search_roots` it does not load the skill.
 - Per-repo off switches (Claude's for skills, Pi's and Codex's for servers) are written only in discovered repos, so a "user scope only" item still loads in a repo outside `search_roots`.
-- `sync --here` moves no user-scope link, so a skill an entry now excludes stays in that repo until a full sync.
+- `sync --here` moves no user-scope link and changes no user-scope server config, so a skill or server an entry now excludes stays in that repo until a full sync.
 - Antigravity cannot turn off a repo's own skill copy, and has no per-repo server file, so it does not get a server an entry turns on only in some repos.
 
 When a repo commits a Claude `skillOverrides` `"off"` for a skill an entry turns on there, `enplace` writes `"on"` in `.claude/settings.local.json`, which Claude reads after the repo's `.claude/settings.json`. If the `"off"` is in a tracked `.claude/settings.local.json` that `enplace` did not write, it reports `tracked_settings` and leaves the value.
