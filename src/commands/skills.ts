@@ -33,6 +33,7 @@ export function newSkill(inv: Invocation, name: string, f: TargetFlags): Promise
     const t = await resolveTarget(ws, f);
     if (!isResolved(t)) return t;
     const item = `skill:${name}`;
+    let created = false;
     return {
       op: "new", summary: `Created ${item} in the library. Gave ${item} to ${t.label}`, items: [item], targets: [t.target],
       targetAgents: t.target.agents ?? undefined, ask: { verb: "give", items: [item] }, libraryExtra: [name], skipPlan: true, paths: [name],
@@ -40,9 +41,12 @@ export function newSkill(inv: Invocation, name: string, f: TargetFlags): Promise
       edit: (text) => setReach(text, item, give(undefined, t.target)),
       beforeWrite: () => {
         mkdirSync(dir);
+        created = true;
         writeFileSync(join(dir, "SKILL.md"), `---\nname: ${name}\ndescription: Describe what this skill does and when an agent should use it.\n---\n`);
       },
-      undo: () => rmSync(dir, { recursive: true, force: true }),
+      undo: () => {
+        if (created) rmSync(dir, { recursive: true, force: true });
+      },
       decorate: (r) => ({
         ...r,
         changed: [
