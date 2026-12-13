@@ -362,7 +362,7 @@ export async function planMcp(
     } else {
       // The agent lacks the file altogether, so this is a reach gap, not a cell a change command could fix.
       plan.unchanged.push({
-        items: defined.map((n) => `mcp:${n}`), reason_code: "reach_gap",
+        items: defined.map((n) => `mcp:${n}`), reason_code: "reach_gap", agent, scope: scopeOf(co),
         reason: `${agentLabel(agent)} has no per-repo server file, so it does not get ${defined.map((n) => `mcp:${n}`).join(", ")} in ${co.identity ?? co.path}, where their entries turn them on only per repo`,
       });
       return;
@@ -432,7 +432,7 @@ export async function planMcp(
       const off = userNames[a]!.filter((n) => !wanted(a, UNDISCOVERED).includes(n)).map((n) => `mcp:${n}`);
       if (!off.length) continue;
       plan.unchanged.push({
-        items: off, reason_code: "reach_gap",
+        items: off, reason_code: "reach_gap", agent: a,
         reason: `${agentLabel(a)} still loads ${off.join(", ")} in a repo outside search_roots that their entries exclude, because ${NAME} turns them off only in the repos it discovers`,
       });
     }

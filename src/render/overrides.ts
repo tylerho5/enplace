@@ -278,7 +278,7 @@ export async function planOverrides(
         // The agent has no switch at all, so this is a reach gap, not a cell a change command could fix.
         if (off.length) {
           plan.unchanged.push({
-            items: off.map((f) => `skill:${f}`), reason_code: "reach_gap",
+            items: off.map((f) => `skill:${f}`), reason_code: "reach_gap", agent: a, scope: scopeId,
             reason: `${agentLabel(a)} loads the repo's own copy of ${off.map((f) => `skill:${f}`).join(", ")} in ${wt}, which their entries turn off there, because ${agentLabel(a)} has no switch to turn off one skill of a repo`,
           });
         }

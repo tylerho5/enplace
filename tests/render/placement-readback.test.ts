@@ -86,7 +86,7 @@ interface Rendered {
   policy: Policy;
   changed: { operation: string; item: string; summary: string }[];
   needsYou: { reason_code: string; action: string; agent?: string; scope?: string }[];
-  untouched: { items: string[]; reason_code: string; reason?: string }[];
+  untouched: { items: string[]; reason_code: string; reason?: string; agent?: string; scope?: string }[];
   outcomes: { item: string; agent: string; scope: string; before: string; after: string; state: string; file?: string }[];
 }
 
@@ -385,7 +385,7 @@ describe("delivery gaps the run reports", () => {
   const gapped = (view: Rendered, agent: AgentId, item: string, where = "") => {
     expect(view.needsYou.filter((n) => ["reach_gap", "cannot_enforce"].includes(n.reason_code) && n.agent === agent)).toEqual([]);
     const label = { claude: "Claude", codex: "Codex", pi: "Pi", antigravity: "Antigravity" }[agent];
-    return view.untouched.some((u) => u.reason_code === "reach_gap" && u.items.includes(item) && !!u.reason?.startsWith(`${label} `) && u.reason.includes(where));
+    return view.untouched.some((u) => u.reason_code === "reach_gap" && u.agent === agent && u.items.includes(item) && !!u.reason?.startsWith(`${label} `) && u.reason.includes(where));
   };
 
   const NO_LEVER: AgentId[] = ["pi", "codex", "antigravity"];
