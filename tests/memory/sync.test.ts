@@ -13,6 +13,7 @@ import { resetProjectCache } from "../../src/memory/strategies.js";
 import { memoryStatus } from "../../src/memory/status.js";
 import { memorySync, type MemorySyncDeps } from "../../src/memory/sync.js";
 import { git, tempDir } from "../helpers/git.js";
+import { gitBin } from "../../src/git.js";
 
 const PI_SPEC = `
 [stores.pi]
@@ -47,7 +48,7 @@ const put = (file: string, text: string) => {
 };
 const read = (file: string) => (existsSync(file) ? readFileSync(file, "utf8") : null);
 const g = (cwd: string, ...args: string[]) =>
-  execFileSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } }).trim();
+  execFileSync(gitBin(), args, { cwd, encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } }).trim();
 
 function bareRepo(name: string, toml?: string): string {
   const bare = join(root, `${name}.git`);

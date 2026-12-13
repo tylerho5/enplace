@@ -17,6 +17,7 @@ import { loadMemoryState, type MemoryState } from "../../src/memory/state.js";
 import { resetProjectCache } from "../../src/memory/strategies.js";
 import { memorySync, type MemorySyncDeps } from "../../src/memory/sync.js";
 import { fromTemplate, git, tempDir } from "../helpers/git.js";
+import { gitBin } from "../../src/git.js";
 
 const mirrorFault = vi.hoisted(() => ({ on: false }));
 vi.mock("../../src/memory/merge.js", async (importOriginal) => {
@@ -42,7 +43,7 @@ const read = (file: string) => (existsSync(file) ? readFileSync(file, "utf8") : 
 const tomlStr = (s: string) => JSON.stringify(s.replace(/\\/g, "/"));
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const g = (cwd: string, ...args: string[]) =>
-  execFileSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } }).trim();
+  execFileSync(gitBin(), args, { cwd, encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } }).trim();
 const fact = (body: string) => `---\nname: x\ndescription: d\n---\n${body}\n`;
 const MERGED = fact("merged");
 
