@@ -20,6 +20,12 @@ export const DEBOUNCE_MS = 5_000;
 export const BUILD_CHECK_MS = 60_000;
 export const REMOTE_POLL_MS = 30_000;
 export const MAX_POLL_MS = 10 * 60_000;
+export const STOP_GRACE_MS = 10_000;
+
+// Work still running at stop gets ms to finish, then the process exits: the launcher starts the new build, and a dead pid's locks are free.
+export function exitWithin(ms = STOP_GRACE_MS, exit: () => void = () => process.exit(0)): void {
+  setTimeout(exit, ms).unref();
+}
 
 export interface WatchTarget {
   path: string;
@@ -293,7 +299,7 @@ export async function watchMain(deps: SyncDeps = {}): Promise<void> {
   const ready = memoryReady();
   const m = isReady(ready) ? startMemoryDaemon({ cfg: ready.cfg, reload: () => { const r = memoryReady(); return isReady(r) ? r.cfg : null; }, env, sync: () => { pinDeviceHomes(process.env, env); return memorySync(deps); } }) : undefined;
   await new Promise<void>((resolve) => {
-    // The launcher (launchd, systemd or the Windows loop) restarts the watcher on the new build after this clean exit.
+    // The launcher (launchd, systemd or the Windows loop) restarts the watcher on the new build once this process exits.
     const build = watchBuild({ onStale: () => stop() });
     const stop = () => {
       build.close();
@@ -305,4 +311,5 @@ export async function watchMain(deps: SyncDeps = {}): Promise<void> {
     process.once("SIGINT", stop);
     process.once("SIGTERM", stop);
   });
+  exitWithin();
 }
