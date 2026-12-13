@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { parse } from "smol-toml";
 import type { Runner } from "../../src/exec.js";
 
@@ -18,9 +18,9 @@ import type { Runner } from "../../src/exec.js";
 // - Linked worktrees: Claude keys local-scope servers and Codex keys project trust and .codex/config.toml by the
 //   main checkout (the "checkout" MCP formats in src/surfaces.ts). That is enplace's assumption, taken here as given.
 // - Antigravity: agy 1.5.30's bundled docs: user skills in ~/.gemini/config/skills and one level into each folder the
-//   `entries` of ~/.gemini/config/skills.json name ("~/" is HOME); project skills in .agents/skills. From enplace's
-//   registry only: servers in ~/.gemini/config/mcp_config.json, no project server file, no trust gate and no
-//   per-folder off switch.
+//   `entries` of ~/.gemini/config/skills.json name, by absolute path or "~/" for HOME (agy on Windows does not expand
+//   "~/"); project skills in .agents/skills. From enplace's registry only: servers in ~/.gemini/config/mcp_config.json,
+//   no project server file, no trust gate and no per-folder off switch.
 // - Same-named copies: an agent that finds the name in any root it reads loads the skill once.
 // - Project roots are read in the start folder only. Parent folders up to HOME hold no skill folders in the fixture,
 //   and HOME's own .agents/skills is the user root.
@@ -144,7 +144,7 @@ export function loads(agent: AgentId, home: string, start: Start): Loaded {
   const listed = m.skills.manifest ? ((json(join(home, m.skills.manifest)).entries ?? []) as { path?: unknown }[]) : [];
   const userDirs = [
     ...m.skills.user.map((r) => join(home, r)),
-    ...listed.flatMap((e) => (typeof e.path === "string" && e.path.startsWith("~/") ? [join(home, e.path.slice(2))] : [])),
+    ...listed.flatMap((e) => (typeof e.path !== "string" ? [] : e.path.startsWith("~/") ? [join(home, e.path.slice(2))] : isAbsolute(e.path) ? [e.path] : [])),
   ];
   const all = [
     ...userDirs.flatMap((d) => copies(d, false)),
