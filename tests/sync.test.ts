@@ -851,4 +851,21 @@ describe("sync policy hand edit", () => {
       hooks.afterRefresh = undefined;
     }
   }, 180_000);
+
+  it("says the policy could not be read, not that it changed, when the file is gone mid-sync", async () => {
+    const bare = remote("# policy\n# 4 \u00b7 External\n");
+    const a = device("a", bare);
+    a.use();
+    const policyFile = join(a.clone, "enplace.toml");
+    let runs = 0;
+    const run: Runner = async () => {
+      if (++runs === 1) rmSync(policyFile);
+      return { status: 0, stdout: "", stderr: "" };
+    };
+    const r = await sync({ scope: "all", quiet: false }, a.deps({ run }));
+
+    expect(runs).toBeGreaterThan(0);
+    const note = r.needsYou.find((n) => n.reason_code === "policy_changed_during_sync");
+    expect(note?.action).toContain("could not be read");
+  }, 180_000);
 });

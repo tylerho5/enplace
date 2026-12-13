@@ -464,7 +464,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       if (onDisk === text) return false;
       handEdited = true;
       if (!out.needsYou.some((n) => n.reason_code === "policy_changed_during_sync")) {
-        out.needsYou.push({ reason_code: "policy_changed_during_sync", action: `${POLICY_FILE} changed while ${NAME} was syncing; ${NAME} did not write its edits over yours and skipped rendering, which would use the policy it read earlier. Sync again.` });
+        out.needsYou.push({ reason_code: "policy_changed_during_sync", action: `${POLICY_FILE} ${onDisk === undefined ? "changed or could not be read" : "changed"} while ${NAME} was syncing; ${NAME} did not write its edits over yours and skipped rendering, which would use the policy it read earlier. Sync again.` });
       }
       return true;
     };
