@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, s
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { configDir } from "./device.js";
-import { failure, GitError, memoGitState, runGit, type GitOptions, type GitResult } from "./git.js";
+import { failure, gitObjects, GitError, memoGitState, runGit, type GitObjects, type GitOptions, type GitResult } from "./git.js";
 import { mergeExclude } from "./gitexclude.js";
 import { NAME, POLICY_FILE } from "./name.js";
 import { defineItem, setExport, setGroup, setReach, setRepoCopy, writeSource } from "./policy/edit.js";
@@ -391,11 +391,6 @@ function applyOp(text: string, op: ReplayOp, start: Policy, library: string[], s
   }
 }
 
-const show = async (repo: string, spec: string): Promise<string | null> => {
-  const r = await runGit(repo, ["show", spec]).catch(() => null);
-  return r?.status === 0 ? r.stdout : null;
-};
-
 const changedIn = async (repo: string, range: string): Promise<string[]> =>
   (await must(repo, ["diff", "--name-only", "-z", "--no-renames", range])).stdout.split("\0").filter(Boolean);
 
@@ -410,12 +405,12 @@ async function libraryAt(repo: string, ref: string): Promise<string[]> {
 }
 
 // Skills some device records as committed to a repo at ref, so an entry for one still parses.
-async function repoSkillsAt(repo: string, ref: string): Promise<string[]> {
+async function repoSkillsAt(repo: string, ref: string, objects: GitObjects): Promise<string[]> {
   const files = (await must(repo, ["ls-tree", "--name-only", ref, `${DEVICES_DIR}/`])).stdout.split("\n").filter((p) => p.endsWith(".toml"));
   const invs: Record<string, ReturnType<typeof parseInventory>> = {};
   for (const p of files) {
     const device = p.slice(DEVICES_DIR.length + 1, -".toml".length);
-    const text = await show(repo, `${ref}:${p}`);
+    const text = await objects.read(`${ref}:${p}`);
     try {
       if (text !== null) invs[device] = parseInventory(device, text);
     } catch {
@@ -435,27 +430,37 @@ interface Replay {
 
 // Reads only git objects, so nothing here races an edit in the working tree. null refuses the replay.
 async function planReplay(repo: string, ref: string, original: string): Promise<Replay | null> {
+  // One process serves every file this replay reads, and closes even where the replay is refused.
+  const objects = gitObjects(repo);
+  try {
+    return await replayPlan(repo, ref, original, objects);
+  } finally {
+    objects.close();
+  }
+}
+
+async function replayPlan(repo: string, ref: string, original: string, objects: GitObjects): Promise<Replay | null> {
   const mb = (await runGit(repo, ["merge-base", original, ref])).stdout.trim();
   if (!mb) return null;
   const [local, remote] = await Promise.all([changedIn(repo, `${mb}..${original}`), changedIn(repo, `${mb}..${ref}`)]);
   for (const p of local) {
     if (p === POLICY_FILE || !remote.includes(p)) continue;
-    const [mine, theirs] = await Promise.all([show(repo, `${original}:${p}`), show(repo, `${ref}:${p}`)]);
+    const [mine, theirs] = await Promise.all([objects.read(`${original}:${p}`), objects.read(`${ref}:${p}`)]);
     if (mine !== theirs) return null;
   }
   const commits = await localCommits(repo, ref);
   if (!commits.length) return null;
-  const remoteText = await show(repo, `${ref}:${POLICY_FILE}`);
+  const remoteText = await objects.read(`${ref}:${POLICY_FILE}`);
   if (remoteText === null) return null;
 
   const library = [...new Set([...(await libraryAt(repo, original)), ...(await libraryAt(repo, ref))])];
-  const shipped = [...new Set([...(await repoSkillsAt(repo, original)), ...(await repoSkillsAt(repo, ref))])];
+  const shipped = [...new Set([...(await repoSkillsAt(repo, original, objects)), ...(await repoSkillsAt(repo, ref, objects))])];
   const parse = (t: string) => parsePolicy(t, library, sourceSkillNames(t), undefined, shipped);
   let text = remoteText;
   const kept: FollowMove[] = [];
   for (const { sha: c, moves } of commits) {
-    const before = (await show(repo, `${c}^:${POLICY_FILE}`)) ?? "# policy\n";
-    const after = await show(repo, `${c}:${POLICY_FILE}`);
+    const before = (await objects.read(`${c}^:${POLICY_FILE}`)) ?? "# policy\n";
+    const after = await objects.read(`${c}:${POLICY_FILE}`);
     if (after === null) return null;
     const pa = parse(after);
     if (pa.errors.length) return null;

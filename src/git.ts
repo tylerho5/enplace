@@ -1,7 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { execFile } from "node:child_process";
+import { execFile, spawn, type ChildProcessByStdio } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import type { Readable, Writable } from "node:stream";
 
 export class GitError extends Error {
   constructor(message: string, readonly cause_?: unknown) {
@@ -61,6 +62,114 @@ export function gitBin(platform: NodeJS.Platform = process.platform, path = proc
   const bin = dirs.flatMap((d) => [".com", ".exe"].map((x) => join(d, `git${x}`))).find((f) => existsSync(f)) ?? "git";
   found = { path, bin };
   return bin;
+}
+
+// A blob larger than this is not a policy file or an inventory, and buffering it would cost more than the read.
+const MAX_OBJECT_BYTES = 16 * 1024 * 1024;
+
+export interface GitObjects {
+  read(spec: string): Promise<string | null>;
+  close(): void;
+}
+
+// File contents at a ref, served from one `git cat-file --batch` process, so a walk over many files starts one
+// process instead of one per file. The process starts on the first read, and the caller closes it when done.
+// read answers the blob's text, trimmed the way runGit trims stdout, or null: no such spec, no blob at it, or a
+// blob over the size cap.
+export function gitObjects(repo: string, opts: { bin?: string } = {}): GitObjects {
+  const bin = !opts.bin || opts.bin === "git" ? gitBin() : opts.bin;
+  let child: ChildProcessByStdio<Writable, Readable, null> | null = null;
+  let dead = false;
+  let buf: Buffer = Buffer.alloc(0);
+  let owed = -1; // header mode while -1, else the body bytes still to come
+  let serve = false;
+  let waiter: ((text: string | null) => void) | null = null;
+  let tail: Promise<unknown> = Promise.resolve();
+
+  const settle = (text: string | null) => {
+    const w = waiter;
+    waiter = null;
+    w?.(text);
+  };
+  const stop = () => {
+    dead = true;
+    buf = Buffer.alloc(0);
+    owed = -1;
+    settle(null);
+  };
+  const drain = () => {
+    while (waiter !== null) {
+      if (owed < 0) {
+        const end = buf.indexOf(10);
+        if (end < 0) return;
+        const header = buf.subarray(0, end).toString("latin1");
+        buf = buf.subarray(end + 1);
+        const m = / ([a-z]+) (\d+)$/.exec(header);
+        if (m === null) {
+          settle(null);
+          continue;
+        }
+        owed = Number(m[2]);
+        serve = m[1] === "blob" && owed <= MAX_OBJECT_BYTES;
+        continue;
+      }
+      if (buf.length < owed + 1) return;
+      const body = buf.subarray(0, owed);
+      buf = buf.subarray(owed + 1);
+      owed = -1;
+      const text = serve ? body.toString("utf8").trim() : null;
+      serve = false;
+      settle(text);
+    }
+  };
+  const start = (): boolean => {
+    if (child !== null) return true;
+    try {
+      child = spawn(bin, ["cat-file", "--batch"], { cwd: repo, env: gitEnv(), stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+    } catch {
+      dead = true;
+      return false;
+    }
+    child.stdout.on("data", (chunk: Buffer) => {
+      buf = buf.length === 0 ? Buffer.from(chunk) : Buffer.concat([buf, chunk]);
+      drain();
+    });
+    child.stdout.on("error", stop);
+    child.stdin.on("error", stop);
+    child.on("error", stop);
+    child.on("close", stop);
+    return true;
+  };
+  const ask = (spec: string) =>
+    new Promise<string | null>((resolve) => {
+      if (dead || !start()) return resolve(null);
+      waiter = resolve;
+      owed = -1;
+      try {
+        child!.stdin.write(`${spec}\n`);
+      } catch {
+        stop();
+      }
+    });
+
+  return {
+    // One read at a time, so a reply cannot land in another read's frame.
+    read: (spec) => {
+      const next = tail.then(() => ask(spec));
+      tail = next.catch(() => undefined);
+      return next;
+    },
+    close: () => {
+      const c = child;
+      dead = true;
+      child = null;
+      settle(null);
+      buf = Buffer.alloc(0);
+      if (c === null) return;
+      c.stdin.destroy();
+      c.kill();
+    },
+  };
 }
 
 // Answers git gave once in a run, so repeated reads of the same repo start no new process. Only a run scope holds them.

@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { listLibrary } from "../device.js";
 import { repoSkillNames } from "../inventory.js";
-import { runGit } from "../git.js";
+import { gitObjects, runGit } from "../git.js";
 import { NAME, POLICY_FILE } from "../name.js";
 import type { NeedsYou, Unchanged } from "../output.js";
 import { writeSource } from "../policy/edit.js";
@@ -110,22 +110,25 @@ export async function refreshSources(text: string, opts: { follow?: boolean } = 
 export async function droppedFollows(repo: string, since: string, until = "HEAD"): Promise<NeedsYou[]> {
   const log = await runGit(repo, ["log", "--format=%H", `${since}..${until}`, "--", POLICY_FILE]);
   if (log.status !== 0) return [];
-  const sourcesAt = async (spec: string) => {
-    const r = await runGit(repo, ["show", spec]);
-    return r.status === 0 ? parsePolicy(r.stdout, []).policy.sources : {};
-  };
+  const sourcesAt = (spec: string) => objects.read(spec).then((text) => (text === null ? {} : parsePolicy(text, []).policy.sources));
   const settings = ({ pin: _p, follow: _f, skills: _s, ...rest }: SourceDef) => JSON.stringify(rest);
   const out: NeedsYou[] = [];
-  for (const sha of log.stdout.split("\n").filter(Boolean)) {
-    const [before, after] = await Promise.all([sourcesAt(`${sha}^:${POLICY_FILE}`), sourcesAt(`${sha}:${POLICY_FILE}`)]);
-    for (const [alias, was] of Object.entries(before)) {
-      const now = after[alias];
-      if (!was.follow || !now || now.follow || settings(was) === settings(now)) continue;
-      out.push({
-        reason_code: "source_follow_dropped",
-        action: `source:${alias} stopped following ${was.ref} in commit ${sha.slice(0, 7)}, which also rewrote its other settings, as an ${NAME} build without follow support does. Upgrade ${NAME} on every device, then run ${NAME} source update ${alias} --follow.`,
-      });
+  // One process serves both reads of every commit in the range, and closes even where a read throws.
+  const objects = gitObjects(repo);
+  try {
+    for (const sha of log.stdout.split("\n").filter(Boolean)) {
+      const [before, after] = await Promise.all([sourcesAt(`${sha}^:${POLICY_FILE}`), sourcesAt(`${sha}:${POLICY_FILE}`)]);
+      for (const [alias, was] of Object.entries(before)) {
+        const now = after[alias];
+        if (!was.follow || !now || now.follow || settings(was) === settings(now)) continue;
+        out.push({
+          reason_code: "source_follow_dropped",
+          action: `source:${alias} stopped following ${was.ref} in commit ${sha.slice(0, 7)}, which also rewrote its other settings, as an ${NAME} build without follow support does. Upgrade ${NAME} on every device, then run ${NAME} source update ${alias} --follow.`,
+        });
+      }
     }
+  } finally {
+    objects.close();
   }
   return out;
 }
