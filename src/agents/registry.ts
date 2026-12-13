@@ -19,7 +19,8 @@ export type ManualOnlyMarker =
 // A verified per-checkout way to hide an item that is otherwise visible at user scope.
 // An agent without one for a kind is demoted to per-checkout rendering for that kind instead.
 // `user` holds the user-scope settings that hide a skill linked only for some checkouts everywhere else.
-export type SkillHideLever = { kind: "claude-skill-overrides"; file: string; key: string; user: string };
+// shared: the repo's own settings file, read for a committed "off" but never written.
+export type SkillHideLever = { kind: "claude-skill-overrides"; file: string; key: string; user: string; shared: string };
 // Turns off, in one checkout, a server the repo's own .mcp.json defines.
 export type McpjsonHideLever = { kind: "claude-mcpjson-disabled"; file: string; key: string; source: string };
 export type McpHideLever =

@@ -8,7 +8,7 @@ import { mergeExclude } from "../gitexclude.js";
 import { trackedStatus } from "../fsedit.js";
 import { NAME } from "../name.js";
 import { agentLabel, type Change, type NeedsYou, type Unchanged } from "../output.js";
-import { effective, explain, repoChoice, sourceMode, sourceReaches, sourcesOf } from "../policy/resolve.js";
+import { effective, explain, repoChoice, sourceMode, sourceReaches, sourcesOf, UNDISCOVERED } from "../policy/resolve.js";
 import type { Policy } from "../policy/types.js";
 import { sourceRoot } from "../sources/cache.js";
 import { sourceCatalog } from "../sources/catalog.js";
@@ -197,9 +197,6 @@ const markerAction = (dir: string, m: ManualOnlyMarker) =>
     ? `Set ${m.key}: ${m.value} in ${join(dir, m.file)}.`
     : `Add "${m.key}: ${m.value}" to the frontmatter of ${join(dir, "SKILL.md")}.`;
 
-// Stands for a repo this device never discovered: an entry's "*" takes it in, a named repo or narrower pattern does not.
-const ELSEWHERE = "\0undiscovered";
-
 export async function planLinks(
   policy: Policy, device: Device, scope: LinkScope, state: State, env: Env = process.env,
   plugins: PluginStates = pluginStates(policy, device, state, env),
@@ -344,17 +341,17 @@ export async function planLinks(
   // A name visible at user scope but not in some checkout needs a per-checkout hide. An agent with a verified
   // lever keeps its user-scope placement and hides the copy there; one without a lever is demoted to the checkout.
   const placed = Object.fromEntries(agents.map((a) => [a, userSkills[a]!])) as Record<string, string[]>;
-  // reach_gap, not cannot_enforce: the entry still holds in every discovered repo, so a change command is not refused for it.
-  const skillList = (names: Iterable<string>) => [...names].sort().map((s) => `skill:${s}`).join(", ");
+  // A reach gap is a standing fact about where the agent runs, not a task: it goes under Unchanged, so it neither
+  // marks the sync unclean nor refuses a change command the way cannot_enforce does.
+  const skillIds = (names: Iterable<string>) => [...names].sort().map((s) => `skill:${s}`);
+  const gap = (names: Iterable<string>, reason: string) =>
+    plan.unchanged.push({ items: skillIds(names), reason_code: "reach_gap", reason });
   for (const a of agents) {
     if (registry[a]!.skillHide) {
       // The lever is written only in discovered checkouts, so a repo this device never scanned keeps the user link.
-      const off = scope === "all" ? userSkills[a]!.filter((s) => !skillsFor(a, ELSEWHERE).includes(s)) : [];
+      const off = scope === "all" ? userSkills[a]!.filter((s) => !skillsFor(a, UNDISCOVERED).includes(s)) : [];
       if (off.length) {
-        plan.needsYou.push({
-          reason_code: "reach_gap", agent: a,
-          action: `${agentLabel(a)} still loads ${skillList(off)} in a repo outside search_roots, which their entries exclude: ${NAME} turns them off only in the repos it discovers. Add that repo's folder to search_roots and sync again.`,
-        });
+        gap(off, `${agentLabel(a)} still loads ${skillIds(off).join(", ")} in a repo outside search_roots, which their entries exclude, because ${NAME} turns them off only in the repos it discovers`);
       }
       continue;
     }
@@ -374,10 +371,7 @@ export async function planLinks(
         const here = new Set(skillsFor(a, co.identity));
         const kept = [...user].filter((s) => !here.has(s) && linked.has(s));
         if (!kept.length) continue;
-        plan.needsYou.push({
-          reason_code: "reach_gap", agent: a, scope: `repo:${co.identity ?? co.path}`,
-          action: `${agentLabel(a)} keeps ${skillList(kept)} in ${co.identity ?? co.path}, which their entries exclude: a --here sync does not move user-scope links. Run ${NAME} sync to take them out.`,
-        });
+        gap(kept, `${agentLabel(a)} keeps ${skillIds(kept).join(", ")} in ${co.identity ?? co.path}, which their entries exclude, until a full ${NAME} sync: a --here sync does not move user-scope links`);
       }
     }
     if (hidden.size && !registry[a]!.skillRoots.project.length) {
@@ -388,10 +382,7 @@ export async function planLinks(
       continue;
     }
     if (hidden.size) {
-      plan.needsYou.push({
-        reason_code: "reach_gap", agent: a,
-        action: `${agentLabel(a)} has no per-repo off switch for skills, so ${NAME} links ${skillList(hidden)} only into the discovered repos that turn them on. Wherever their entries turn them on in a folder outside git or in a repo outside search_roots, ${agentLabel(a)} does not load them.`,
-      });
+      gap(hidden, `${agentLabel(a)} has no per-repo off switch for skills, so ${NAME} links ${skillIds(hidden).join(", ")} only into the discovered repos that turn them on; ${agentLabel(a)} does not load them in a folder outside git or a repo outside search_roots`);
     }
     placed[a] = userSkills[a]!.filter((s) => !hidden.has(s));
   }

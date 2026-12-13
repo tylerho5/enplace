@@ -14,7 +14,7 @@ import { NAME } from "../name.js";
 import { agentLabel, type Change, type NeedsYou, type Unchanged } from "../output.js";
 import { effective, repoChoice } from "../policy/resolve.js";
 import type { Policy } from "../policy/types.js";
-import { blobText } from "../gitindex.js";
+import { blobText, indexedText } from "../gitindex.js";
 import { OverlayBusyError, OverlayHandEditedError, overlayGate, overlayWriter, parkedReason } from "../overlay.js";
 import { saveState, type State } from "../state.js";
 import { mcpLocation, ownedAt } from "../surfaces.js";
@@ -298,6 +298,22 @@ export async function planOverrides(
           w.entries.add(n);
           w.on.add(n);
         }
+        // A committed "off" for a skill the entry turns on here: settle would put the repo's bytes back, so the lever holds an owned "on".
+        const on = new Set(effective(policy, a, co.identity).skills);
+        const owned = readOwned(state, w.file, w.key);
+        for (const rel of [def.skillHide.file, def.skillHide.shared]) {
+          for (const n of committedOff(await indexedText(wt, rel), w.key).filter((x) => on.has(x) && !w.hide.has(x))) {
+            if (rel === def.skillHide.shared || owned.includes(n)) {
+              w.entries.add(n);
+              w.on.add(n);
+              continue;
+            }
+            plan.needsYou.push({
+              reason_code: "tracked_settings", agent: a, scope: scopeId,
+              action: `${join(wt, rel)} is tracked and turns skill:${n} off, which its entry turns on for ${agentLabel(a)} here, and ${NAME} does not overwrite a value it did not write. Remove it from the repo, or turn ${n} off in the entry.`,
+            });
+          }
+        }
         // skillOverrides is keyed by name: "off" turns every copy off, and nothing prefers the repo's copy over yours.
         for (const r of def.skillRoots.project) {
           for (const f of repoSkillFolders(join(wt, r.path))) {
@@ -388,6 +404,16 @@ function jsonEntries(text: string, key: string, value?: (e: string) => string): 
   const has = (x: unknown, k: string) => (value ? x === value(k) : x === "off" || x === "on");
   return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string")
     : typeof v === "object" && v !== null ? Object.keys(v).filter((k) => has((v as Record<string, unknown>)[k], k)) : [];
+}
+
+// The names a committed settings file turns "off"; none where the file is untracked or not JSON.
+function committedOff(text: string | null | undefined, key: string): string[] {
+  if (!text) return [];
+  try {
+    return jsonEntries(text, key, () => "off");
+  } catch {
+    return [];
+  }
 }
 
 const readEntries = async (file: string, key: string): Promise<string[] | null> => {

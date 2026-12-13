@@ -86,7 +86,7 @@ interface Rendered {
   policy: Policy;
   changed: { operation: string; item: string; summary: string }[];
   needsYou: { reason_code: string; action: string; agent?: string; scope?: string }[];
-  untouched: { items: string[]; reason_code: string }[];
+  untouched: { items: string[]; reason_code: string; reason?: string }[];
   outcomes: { item: string; agent: string; scope: string; before: string; after: string; state: string; file?: string }[];
 }
 
@@ -200,8 +200,8 @@ describe("resolved visibility matches the native files", () => {
       expect(unreported(view, await mismatches(view.policy, await discoverCheckouts(device())))).toEqual([]);
       const again = await render(text);
       expect(again.changed).toEqual([]);
-      // A missing manual marker, a repo exclusion an agent cannot enforce and a reach gap are standing conditions, reported every run.
-      expect(again.needsYou.filter((n) => !["manual_marker_missing", "cannot_enforce", "reach_gap"].includes(n.reason_code))).toEqual([]);
+      // A missing manual marker and a repo exclusion an agent cannot enforce are standing conditions, reported every run.
+      expect(again.needsYou.filter((n) => !["manual_marker_missing", "cannot_enforce"].includes(n.reason_code))).toEqual([]);
     });
   }
 
@@ -381,7 +381,13 @@ describe("delivery gaps the run reports", () => {
     }
     return found;
   }
-  const noted = (view: Rendered, agent: string, code = "reach_gap") => view.needsYou.filter((n) => n.reason_code === code && n.agent === agent);
+  const noted = (view: Rendered, agent: string) => view.needsYou.filter((n) => n.reason_code === "cannot_enforce" && n.agent === agent);
+  // A reach gap is an Unchanged note, never a Needs-you, so it does not mark the sync unclean.
+  const gapped = (view: Rendered, agent: AgentId, item: string, where = "") => {
+    expect(view.needsYou.filter((n) => n.reason_code === "reach_gap")).toEqual([]);
+    const label = { claude: "Claude", codex: "Codex", pi: "Pi", antigravity: "Antigravity" }[agent];
+    return view.untouched.some((u) => u.reason_code === "reach_gap" && u.items.includes(item) && !!u.reason?.startsWith(`${label} `) && u.reason.includes(where));
+  };
 
   const NO_LEVER: AgentId[] = ["pi", "codex", "antigravity"];
   const demoted: Record<string, string> = {
@@ -400,7 +406,7 @@ describe("delivery gaps the run reports", () => {
       const view = await render(text);
       for (const agent of NO_LEVER) {
         expect(nativeSkills(agent, PLAIN(), null).has("x")).toBe(false);
-        expect(noted(view, agent).some((n) => n.scope === undefined && /\bx\b/.test(n.action))).toBe(true);
+        expect(gapped(view, agent, "skill:x")).toBe(true);
       }
       expect(gaps(view, "skills", "x", NO_LEVER, places())).toEqual([]);
     });
@@ -414,7 +420,7 @@ describe("delivery gaps the run reports", () => {
     const view = await render(entries(OFF, `repos = ["user"]`));
     expect(nativeSkills("claude", a).has("x")).toBe(false);
     expect(nativeSkills("claude", OUTSIDE()).has("x")).toBe(true);
-    expect(noted(view, "claude").some((n) => n.scope === undefined && /\bx\b/.test(n.action))).toBe(true);
+    expect(gapped(view, "claude", "skill:x")).toBe(true);
     expect(gaps(view, "skills", "x", ["claude"], places())).toEqual([]);
   });
 
@@ -436,7 +442,7 @@ describe("delivery gaps the run reports", () => {
       git(a, "commit", "-q", "-m", "team skill");
       const view = await render(text);
       expect(nativeSkills("antigravity", a).has("x")).toBe(true);
-      expect(noted(view, "antigravity", "cannot_enforce").some((n) => n.scope === "repo:github.com/o/a" && /\bx\b/.test(n.action))).toBe(true);
+      expect(noted(view, "antigravity").some((n) => n.scope === "repo:github.com/o/a" && /\bx\b/.test(n.action))).toBe(true);
       expect(gaps(view, "skills", "x", ["antigravity"], [A()])).toEqual([]);
     });
   }
@@ -450,7 +456,7 @@ describe("delivery gaps the run reports", () => {
       const view = await render(text, a);
       for (const agent of NO_LEVER) {
         expect(nativeSkills(agent, a).has("x")).toBe(true);
-        expect(noted(view, agent).some((n) => n.scope === "repo:github.com/o/a" && /\bx\b/.test(n.action))).toBe(true);
+        expect(gapped(view, agent, "skill:x", "github.com/o/a")).toBe(true);
       }
       expect(gaps(view, "skills", "x", NO_LEVER, [A()])).toEqual([]);
     });
@@ -462,7 +468,7 @@ describe("delivery gaps the run reports", () => {
     const text = entries(OFF, NOT_A);
     await render(text);
     const view = await render(text, a);
-    for (const agent of NO_LEVER) expect(noted(view, agent)).toEqual([]);
+    for (const agent of NO_LEVER) expect(gapped(view, agent, "skill:x")).toBe(false);
   });
 
   // [E] Antigravity has no project MCP file, so a server on only in repo a is written nowhere for it.
@@ -472,37 +478,68 @@ describe("delivery gaps the run reports", () => {
     git(a, "worktree", "add", "-q", "-b", "wt", join(home, "wt-a"));
     const view = await render(entries(IN_A, OFF));
     expect(nativeMcp("antigravity", await checkoutAt(a)).has("ctx")).toBe(false);
-    expect(noted(view, "antigravity", "cannot_enforce").some((n) => n.scope === "repo:github.com/o/a" && /mcp:ctx\b/.test(n.action))).toBe(true);
+    expect(noted(view, "antigravity").some((n) => n.scope === "repo:github.com/o/a" && /mcp:ctx\b/.test(n.action))).toBe(true);
     expect(gaps(view, "mcp", "ctx", ["antigravity"], [A(), place(join(home, "wt-a"), "github.com/o/a")])).toEqual([]);
+  });
+
+  // Pi and Codex turn a user server off per repo, written only in discovered checkouts.
+  it("user scope only server: reports the server pi and codex still load in a repo outside search_roots", async () => {
+    trust(a);
+    trust(b);
+    trust(OUTSIDE());
+    mkOutside();
+    const view = await render(entries(`repos = ["user"]`, OFF));
+    for (const agent of ["pi", "codex"] as const) {
+      expect(loads(agent, home, { dir: OUTSIDE(), checkout: OUTSIDE() }).mcp.has("ctx")).toBe(true);
+      expect(gapped(view, agent, "mcp:ctx")).toBe(true);
+    }
+    expect(gaps(view, "mcp", "ctx", ["pi", "codex"], places())).toEqual([]);
   });
 });
 
-// it.fails: finding F. A skillOverrides "off" the repo commits hides a skill the policy turns on, and the run says
-// nothing. When the off is enplace's own, the render removes it through an overlay, its owned entry empties, and
-// settleOverlays puts the repo's bytes back.
-describe("a committed claude skill hide after settle", () => {
-  it.fails("enplace's own hide, committed, then the entry gives the skill back", async () => {
+// A skillOverrides "off" the repo commits must not hide a skill the entry turns on: settle puts the repo's bytes back
+// once enplace owns nothing in the file, so the lever keeps an owned "on" instead.
+describe("a committed claude skill hide", () => {
+
+  it("enplace's own hide, committed, does not come back after settle when the entry gives the skill back", async () => {
     trust(a);
     trust(b);
     await render(entries(OFF, NOT_A));
     git(a, "add", "-f", ".claude/settings.local.json");
     git(a, "commit", "-q", "-m", "track the override");
     const view = await render(entries(OFF, ""));
-    const notes = { needsYou: view.needsYou, unchanged: view.untouched };
-    expect(nativeSkills("claude", a).has("x") || reportsOf(notes, "x", false, { agent: "claude", repo: "github.com/o/a", kind: "skills" }).length > 0).toBe(true);
+    expect(nativeSkills("claude", a).has("x")).toBe(true);
+    expect(json(join(a, ".claude/settings.local.json")).skillOverrides).toEqual({ x: "on" });
+    expect(unreported(view, await mismatches(view.policy, await discoverCheckouts(device())))).toEqual([]);
+    expect((await render(entries(OFF, ""))).changed).toEqual([]);
   });
 
-  for (const file of ["settings.local.json", "settings.json"]) {
-    it.fails(`a hand-written off in a committed .claude/${file}`, async () => {
-      trust(a);
-      trust(b);
-      write(join(a, ".claude", file), `${JSON.stringify({ skillOverrides: { x: "off" } }, null, 2)}\n`);
-      git(a, "add", "-f", join(".claude", file));
-      git(a, "commit", "-q", "-m", "team settings");
-      const view = await render(entries(OFF, ""));
-      const notes = { needsYou: view.needsYou, unchanged: view.untouched };
-      expect(nativeSkills("claude", a).has("x") || reportsOf(notes, "x", false, { agent: "claude", repo: "github.com/o/a", kind: "skills" }).length > 0).toBe(true);
-    });
-  }
-});
+  it("a hand-written off in the committed .claude/settings.json is turned back on in the local settings", async () => {
+    trust(a);
+    trust(b);
+    write(join(a, ".claude/settings.json"), `${JSON.stringify({ skillOverrides: { x: "off" } }, null, 2)}\n`);
+    git(a, "add", ".claude/settings.json");
+    git(a, "commit", "-q", "-m", "team settings");
+    const view = await render(entries(OFF, ""));
+    expect(nativeSkills("claude", a).has("x")).toBe(true);
+    expect(nativeSkills("claude", b).has("x")).toBe(true);
+    expect(unreported(view, await mismatches(view.policy, await discoverCheckouts(device())))).toEqual([]);
 
+    // Once the entry turns x off in a, the "on" goes and the repo's own off stands.
+    await render(entries(OFF, NOT_A));
+    expect(nativeSkills("claude", a).has("x")).toBe(false);
+    expect(existsSync(join(a, ".claude/settings.local.json")) ? json(join(a, ".claude/settings.local.json")).skillOverrides?.x : undefined).not.toBe("on");
+  });
+
+  it("a hand-written off in a committed .claude/settings.local.json is reported, not overwritten", async () => {
+    trust(a);
+    trust(b);
+    write(join(a, ".claude/settings.local.json"), `${JSON.stringify({ skillOverrides: { x: "off" } }, null, 2)}\n`);
+    git(a, "add", "-f", ".claude/settings.local.json");
+    git(a, "commit", "-q", "-m", "team settings");
+    const view = await render(entries(OFF, ""));
+    expect(json(join(a, ".claude/settings.local.json")).skillOverrides).toEqual({ x: "off" });
+    expect(view.needsYou.filter((n) => n.reason_code === "tracked_settings" && n.agent === "claude").map((n) => n.scope)).toEqual(["repo:github.com/o/a"]);
+    expect(unreported(view, await mismatches(view.policy, await discoverCheckouts(device())))).toEqual([]);
+  });
+});

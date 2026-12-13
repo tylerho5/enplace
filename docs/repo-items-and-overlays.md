@@ -43,14 +43,15 @@ A skill or server that only repos ship can still have a policy entry. It stays o
 
 For subscribe, Pi and Codex receive no user link in that repo. Because Claude loads a same-named skill from both user and project scope and `skillOverrides` keys by name, a Claude subscribe where the two copies differ is reported as `cannot_enforce`. Pi applies the same override even when a repo copy matches yours byte for byte, so only your copy loads. Tracked Pi settings files require a trusted checkout and must pass the tracked-file checks below. Plugins support subscribe and disable only.
 
-Some placements cannot follow an entry everywhere, and sync reports each one under `Needs you`:
+Some placements cannot follow an entry everywhere. Sync lists these under `Unchanged` as `reach_gap`. They describe where the agent runs, so they do not make the run unclean and do not refuse a `give`, `deny` or `only`:
 
-- An agent with no per-repo skill switch (Pi, Codex, Antigravity) gets a skill linked only into the discovered repos that turn it on when its entry excludes some repo. Outside git and in repos outside `search_roots` it does not load the skill (`reach_gap`).
-- Claude turns a skill off per repo, so a "user scope only" skill still loads in a repo outside `search_roots` (`reach_gap`).
-- `sync --here` moves no user-scope link, so a skill an entry now excludes stays in that repo until a full sync (`reach_gap`).
-- Antigravity cannot turn off a repo's own skill copy, and has no per-repo server file for a server an entry turns on only in some repos (`cannot_enforce`).
+- An agent with no per-repo skill switch (Pi, Codex, Antigravity) gets a skill linked only into the discovered repos that turn it on when its entry excludes some repo. Outside git and in repos outside `search_roots` it does not load the skill.
+- Per-repo off switches (Claude's for skills, Pi's and Codex's for servers) are written only in discovered repos, so a "user scope only" item still loads in a repo outside `search_roots`.
+- `sync --here` moves no user-scope link, so a skill an entry now excludes stays in that repo until a full sync.
 
-`reach_gap` does not refuse a `give`, `deny` or `only`; `cannot_enforce` refuses a change to the cell it names.
+Antigravity cannot turn off a repo's own skill copy, and has no per-repo server file for a server an entry turns on only in some repos. Sync reports both under `Needs you` as `cannot_enforce`.
+
+When a repo commits a Claude `skillOverrides` `"off"` for a skill an entry turns on there, `enplace` writes `"on"` in `.claude/settings.local.json`, which Claude reads after the repo's `.claude/settings.json`. If the `"off"` is in a tracked `.claude/settings.local.json` that `enplace` did not write, it reports `tracked_settings` and leaves the value.
 
 ## Tracked files `enplace` edits
 

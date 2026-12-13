@@ -1,18 +1,1 @@
-{
-  "no repo copy, trusted, full sync": [
-    "server user scope only: codex in undiscovered repo c: mcp:m-user-only loads but policy says off; nothing reported; no repo copy; trusted; full sync",
-    "server user scope only: pi in undiscovered repo c: mcp:m-user-only loads but policy says off; nothing reported; no repo copy; trusted; full sync"
-  ],
-  "no repo copy, untrusted, full sync": [
-    "server user scope only: codex in undiscovered repo c: mcp:m-user-only loads but policy says off; nothing reported; no repo copy; untrusted; full sync",
-    "server user scope only: pi in undiscovered repo c: mcp:m-user-only loads but policy says off; nothing reported; no repo copy; untrusted; full sync"
-  ],
-  "repo a ships its own copy, trusted, full sync": [
-    "server user scope only: codex in undiscovered repo c: mcp:m-user-only loads but policy says off; nothing reported; repo a ships its own copy; trusted; full sync",
-    "server user scope only: pi in undiscovered repo c: mcp:m-user-only loads but policy says off; nothing reported; repo a ships its own copy; trusted; full sync"
-  ],
-  "repo a ships its own copy, untrusted, full sync": [
-    "server user scope only: codex in undiscovered repo c: mcp:m-user-only loads but policy says off; nothing reported; repo a ships its own copy; untrusted; full sync",
-    "server user scope only: pi in undiscovered repo c: mcp:m-user-only loads but policy says off; nothing reported; repo a ships its own copy; untrusted; full sync"
-  ]
-}
+{}

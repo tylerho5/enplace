@@ -13,7 +13,7 @@ export const claude = (env: Env): AgentDef => ({
   manualOnly: { kind: "frontmatter", key: "disable-model-invocation", value: "true" },
   // skillOverrides keys the skill name; Claude merges it per name across scopes, and a checkout's "on" beats a user "off".
   skillHide: {
-    kind: "claude-skill-overrides", file: ".claude/settings.local.json", key: "skillOverrides",
+    kind: "claude-skill-overrides", file: ".claude/settings.local.json", key: "skillOverrides", shared: ".claude/settings.json",
     user: `${envDir(env, "CLAUDE_CONFIG_DIR", "~/.claude")}/settings.json`,
   },
   // disabledMcpjsonServers in the local settings rejects a .mcp.json server even when the project settings approve it.

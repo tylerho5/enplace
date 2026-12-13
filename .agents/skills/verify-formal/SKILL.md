@@ -73,11 +73,7 @@ Each dimension is a list in `space.ts`, and one code path in `harness.ts` consum
 
 ### Recorded findings (2026-12-13)
 
-Unreported on the code at the sync commit below:
-
-1. Pi and Codex load a "user scope only" server in an undiscovered repo where the policy says off: the hide is written only in discovered checkouts, and the `cannot_enforce` notes for this server name other agents and repos a and b.
-
-Five earlier findings are now reported rather than fixed: a skill demoted out of user scope, Claude's "user scope only" skill outside `search_roots`, and a `--here` that leaves a user link (`reach_gap`); Antigravity's repo skill copy and its repo-only server (`cannot_enforce`).
+None. Six earlier findings are now reported rather than fixed: a skill moved out of user scope, a "user scope only" skill or server outside `search_roots`, and a `--here` that leaves a user link (`reach_gap`, under Unchanged); Antigravity's repo skill copy and its repo-only server (`cannot_enforce`).
 
 ### Coverage record
 
