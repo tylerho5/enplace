@@ -442,6 +442,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   }
   const now = ctx.now();
 
+  let handEdited = false;
   if (writable) {
     const original = text;
     const adopted: string[] = [];
@@ -455,12 +456,27 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       policy = p.policy;
       return true;
     };
+    const policyChangedOnDisk = (): boolean => {
+      let onDisk: string | undefined;
+      try {
+        onDisk = readFileSync(policyFile, "utf8");
+      } catch {}
+      if (onDisk === text) return false;
+      handEdited = true;
+      if (!out.needsYou.some((n) => n.reason_code === "policy_changed_during_sync")) {
+        out.needsYou.push({ reason_code: "policy_changed_during_sync", action: `${POLICY_FILE} ${onDisk === undefined ? "changed or could not be read" : "changed"} while ${NAME} was syncing; ${NAME} did not write its edits over yours and skipped rendering, which would use the policy it read earlier. Sync again.` });
+      }
+      return true;
+    };
+    // A guard that already reported a mid-sync edit would otherwise be echoed by the refusal it caused.
+    const newNeeds = (items: NeedsYou[]) => items.filter((n) => n.reason_code !== "policy_changed_during_sync" || !out.needsYou.some((o) => o.reason_code === n.reason_code));
     const persistPolicy = (next: string): boolean => {
       const p = parsePolicyAt(repo, next);
       if (p.errors.length) {
         out.needsYou.push({ reason_code: "policy_invalid", action: `${NAME} edits would leave ${POLICY_FILE} invalid (${p.errors[0]!.message}); they were not written. Sync again, or fix the file.` });
         return false;
       }
+      if (policyChangedOnDisk()) return false;
       writeAtomic(policyFile, next);
       text = next;
       policy = p.policy;
@@ -482,9 +498,10 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       }
     }
     await stage("intake", async () => {
+      if (policyChangedOnDisk()) return;
       if (pullState !== "fetch_failed") {
-        const bundled = await ensureBundledSkill(repo, text, ctx);
-        out.needsYou.push(...bundled.needsYou);
+        const bundled = await ensureBundledSkill(repo, text, ctx, policyChangedOnDisk);
+        out.needsYou.push(...newNeeds(bundled.needsYou));
         if (bundled.text !== text) {
           text = bundled.text;
           syncPolicy(text);
@@ -501,13 +518,14 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
           if (c.needsYou) out.needsYou.push(c.needsYou);
           continue;
         }
-        const r = await adopt(c, repo, text, { now, state, link: { prefer: device.linkKind } });
+        if (policyChangedOnDisk()) break;
+        const r = await adopt(c, repo, text, { now, state, link: { prefer: device.linkKind }, beforeWrite: policyChangedOnDisk });
         if (r.text !== text) {
           text = r.text;
           syncPolicy(text);
         }
         out.changed.push(...r.changed);
-        out.needsYou.push(...r.needsYou);
+        out.needsYou.push(...newNeeds(r.needsYou));
         if (!r.changed.some((x) => x.operation === "adopt")) continue;
         const dir = listLibrary(repo).get(c.name);
         if (dir) adopted.push(relative(repo, dir).split(sep).join("/"));
@@ -574,10 +592,12 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
         return [];
       }
     })();
-    const wrote = [...(text !== original ? [POLICY_FILE] : []), ...adopted, ...ignore, ...written];
+    if (text !== original) policyChangedOnDisk();
+    const policyWritten = text !== original && !handEdited;
+    const wrote = [...(policyWritten ? [POLICY_FILE] : []), ...adopted, ...ignore, ...written];
     if (wrote.length) {
       try {
-        recordOwnEdits(repo, state, text !== original, adopted, [...ignore, ...written], moved);
+        recordOwnEdits(repo, state, policyWritten, adopted, [...ignore, ...written], moved);
         storeNote(out, saveState(state));
       } catch (e) {
         out.needsYou.push(uncommitted(repo, wrote, e));
@@ -636,6 +656,9 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   } else {
     for (const s of ["intake", "capture", "external", "commit"] as Stage[]) out.stages[s] = "not_run";
   }
+
+  // The render below reads the policy parsed at the start of the run, which predates the hand edit; the next sync renders from the user's file.
+  if (handEdited) return finish(ctx, device, out, notes, pullState, false, "policy_changed_during_sync");
 
   if (triggersOf(device).gitHooks) {
     try {

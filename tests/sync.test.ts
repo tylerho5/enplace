@@ -1,6 +1,7 @@
+import { rename as fsRename } from "node:fs/promises";
 import { chmodSync, cpSync, symlinkSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Runner } from "../src/exec.js";
 import { exitCode, renderJson, renderText } from "../src/output.js";
 import { ensureIgnore, machineId } from "../src/repo.js";
@@ -11,9 +12,60 @@ import { treeHash, withStamp } from "../src/render/exports.js";
 import { status } from "../src/status.js";
 import { sync, type SyncDeps } from "../src/sync.js";
 import { denyPublickey, git, tempDir } from "./helpers/git.js";
+import { makeUpstream } from "./helpers/upstream.js";
 
 const ENV_KEYS = ["HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL"];
 let saved: Record<string, string | undefined>;
+const hooks = vi.hoisted(() => ({
+  afterAdopt: undefined as (() => void) | undefined,
+  duringAdopt: undefined as (() => void) | undefined,
+  afterRefresh: undefined as (() => void) | undefined,
+}));
+
+vi.mock("../src/sources/catalog.js", async (orig) => {
+  const actual = await orig<typeof import("../src/sources/catalog.js")>();
+  return {
+    ...actual,
+    refreshSources: async (...args: Parameters<typeof actual.refreshSources>) => {
+      const r = await actual.refreshSources(...args);
+      const hook = hooks.afterRefresh;
+      if (hook && r.moves.length) {
+        hooks.afterRefresh = undefined;
+        hook();
+      }
+      return r;
+    },
+  };
+});
+
+vi.mock("../src/intake.js", async (orig) => {
+  const actual = await orig<typeof import("../src/intake.js")>();
+  return {
+    ...actual,
+    adopt: async (...args: Parameters<typeof actual.adopt>) => {
+      const [candidate, repo, text, opts = {}] = args;
+      const during = hooks.duringAdopt;
+      // The first move of a user skill into the library is the widest window between sync's check and adopt's write.
+      const rename = during && candidate.kind === "adopt" && candidate.name.endsWith("-skill")
+        ? async (from: string, to: string) => {
+          if (hooks.duringAdopt) {
+            hooks.duringAdopt = undefined;
+            during();
+          }
+          await fsRename(from, to);
+        }
+        : undefined;
+      const r = await actual.adopt(candidate, repo, text, rename ? { ...opts, rename } : opts);
+      const hook = hooks.afterAdopt;
+      // The bundled skill is adopted through the same function; only a user skill triggers the hook.
+      if (hook && r.changed.some((c) => c.operation === "adopt" && c.item.endsWith("-skill"))) {
+        hooks.afterAdopt = undefined;
+        hook();
+      }
+      return r;
+    },
+  };
+});
 let root: string;
 
 beforeEach(() => {
@@ -610,4 +662,210 @@ describe("status and log", () => {
     const journal = readFileSync(join(a.home, ".config/enplace/journal.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
     expect(Object.keys(journal[0]).sort()).toEqual(["after", "agent", "before", "event", "item", "layer", "reason_code", "scope", "timestamp"]);
   });
+});
+
+describe("sync policy hand edit", () => {
+  it("keeps a policy edit made mid-sync after sync read it, and asks the user to sync again", async () => {
+    const stale = "# policy\n# 4 \u00b7 External\n";
+    const bare = remote(stale);
+    const a = device("a", bare);
+    a.use();
+    const policyFile = join(a.clone, "enplace.toml");
+    const edited = "# policy\n# 4 \u00b7 External\n# hand edit\n";
+    // The external stage runs a command before it writes the policy, so the edit lands after the read and before the write.
+    let runs = 0;
+    const run: Runner = async () => {
+      if (++runs === 1) writeFileSync(policyFile, edited);
+      return { status: 0, stdout: "", stderr: "" };
+    };
+    const r = await sync({ scope: "all", quiet: false }, a.deps({ run }));
+
+    expect(runs).toBeGreaterThan(0);
+    expect(readFileSync(policyFile, "utf8")).toBe(edited);
+    expect(r.needsYou.map((n) => n.reason_code)).toContain("policy_changed_during_sync");
+  }, 90_000);
+
+  it("skips the render stage after a hand edit, so nothing is rendered from the earlier policy", async () => {
+    const bare = remote(`${DEMO_EVERYWHERE}# 4 \u00b7 External\n`);
+    const a = device("a", bare);
+    a.use();
+    const policyFile = join(a.clone, "enplace.toml");
+    const edited = `${DEMO_EVERYWHERE}# hand edit\n`;
+    const piFile = join(a.home, ".pi/agent/mcp-adapter.json");
+    // The external stage runs a command before it strips the stale section, so the edit lands between its read and write.
+    let runs = 0;
+    const run: Runner = async () => {
+      if (++runs === 1) writeFileSync(policyFile, edited);
+      return { status: 0, stdout: "", stderr: "" };
+    };
+    const r = await sync({ scope: "all", quiet: false }, a.deps({ run }));
+
+    expect(runs).toBeGreaterThan(0);
+    expect(readFileSync(policyFile, "utf8")).toBe(edited);
+    expect(r.stages.render).toBe("not_run");
+    expect(existsSync(piFile)).toBe(false);
+    expect(r.needsYou.find((n) => n.reason_code === "policy_changed_during_sync")?.action).toContain("skipped rendering");
+  }, 90_000);
+
+  it("keeps a hand edit made while a captured server is about to be written to the policy", async () => {
+    const bare = remote("# policy\n");
+    const a = device("a", bare);
+    a.use();
+    const policyFile = join(a.clone, "enplace.toml");
+    const edited = "# policy\n# hand edit\n";
+    const piFile = join(a.home, ".pi/agent/mcp-adapter.json");
+    mkdirSync(dirname(piFile), { recursive: true });
+    writeFileSync(piFile, JSON.stringify({ mcpServers: { fresh: { command: "npx", args: ["fresh-mcp"], env: { FRESH_TOKEN: "tok_123" } } } }));
+    // Capture stores the literal secret before it writes the policy.
+    let stored = 0;
+    const setSecret = async () => {
+      if (++stored === 1) writeFileSync(policyFile, edited);
+    };
+    const head = git(a.clone, "rev-parse", "HEAD");
+    const r = await sync({ scope: "all", quiet: false }, a.deps({ setSecret }));
+
+    expect(stored).toBeGreaterThan(0);
+    expect(readFileSync(policyFile, "utf8")).toBe(edited);
+    expect(r.needsYou.map((n) => n.reason_code)).toContain("policy_changed_during_sync");
+    expect(r.stages.capture).toBe("done");
+    expect(r.counts.captured_changes).toBe(0);
+    expect(git(a.clone, "diff", "--name-only", `${head}..HEAD`).split("\n")).not.toContain("enplace.toml");
+  }, 90_000);
+
+  it("stops adopting skills once a hand edit lands after an adoption", async () => {
+    const bare = remote("# policy\n");
+    const a = device("a", bare);
+    a.use();
+    const policyFile = join(a.clone, "enplace.toml");
+    const edited = "# policy\n# hand edit\n";
+    const skills = join(a.home, ".claude/skills");
+    skillFolder(skills, "alpha-skill");
+    skillFolder(skills, "beta-skill");
+    hooks.afterAdopt = () => writeFileSync(policyFile, edited);
+    try {
+      const r = await sync({ scope: "all", quiet: false }, a.deps());
+
+      expect(readFileSync(policyFile, "utf8")).toBe(edited);
+      expect(r.changed.filter((c) => c.operation === "adopt" && c.item.endsWith("-skill"))).toHaveLength(1);
+      expect(r.needsYou.map((n) => n.reason_code)).toContain("policy_changed_during_sync");
+      expect(["alpha-skill", "beta-skill"].filter((n) => !lstatSync(join(skills, n)).isSymbolicLink())).toHaveLength(1);
+    } finally {
+      hooks.afterAdopt = undefined;
+    }
+  }, 180_000);
+
+  it("leaves a hand edit made after an earlier policy write out of the sync commit", async () => {
+    const bare = remote("# policy\n# 4 \u00b7 External\n");
+    const a = device("a", bare);
+    a.use();
+    skillFolder(join(a.home, ".claude/skills"), "demo-skill");
+    const policyFile = join(a.clone, "enplace.toml");
+    const edited = "# policy\n# hand edit\n[mcp.half";
+    // Adoption writes the policy in the intake stage; the first command run belongs to a later stage.
+    let runs = 0;
+    const run: Runner = async () => {
+      if (++runs === 1) writeFileSync(policyFile, edited);
+      return { status: 0, stdout: "", stderr: "" };
+    };
+    const head = git(a.clone, "rev-parse", "HEAD");
+    const r = await sync({ scope: "all", quiet: false }, a.deps({ run }));
+
+    expect(runs).toBeGreaterThan(0);
+    expect(readFileSync(policyFile, "utf8")).toBe(edited);
+    expect(r.needsYou.map((n) => n.reason_code)).toContain("policy_changed_during_sync");
+    expect(git(a.clone, "diff", "--name-only", `${head}..HEAD`).split("\n")).not.toContain("enplace.toml");
+    expect(git(bare, "show", "main:enplace.toml")).not.toContain("hand edit");
+  }, 180_000);
+
+  it("leaves a hand edit made after the last policy write out of the sync commit and skips rendering", async () => {
+    const bare = remote("# policy\n");
+    const a = device("a", bare);
+    a.use();
+    skillFolder(join(a.home, ".claude/skills"), "demo-skill");
+    const policyFile = join(a.clone, "enplace.toml");
+    const edited = "# policy\n# hand edit\n";
+    // Adoption is the only policy write; the edit lands in a later stage that writes nothing to the policy.
+    let edits = 0;
+    const run: Runner = async () => {
+      if (++edits === 1) writeFileSync(policyFile, edited);
+      return { status: 0, stdout: "", stderr: "" };
+    };
+    const head = git(a.clone, "rev-parse", "HEAD");
+    const r = await sync({ scope: "all", quiet: false }, a.deps({ run }));
+
+    expect(edits).toBeGreaterThan(0);
+    expect(readFileSync(policyFile, "utf8")).toBe(edited);
+    expect(r.needsYou.map((n) => n.reason_code)).toContain("policy_changed_during_sync");
+    expect(r.stages.render).toBe("not_run");
+    expect(git(a.clone, "diff", "--name-only", `${head}..HEAD`).split("\n")).not.toContain("enplace.toml");
+    expect(git(bare, "show", "main:enplace.toml")).not.toContain("hand edit");
+  }, 180_000);
+
+  it("keeps a hand edit made while an adopted skill is being moved into the library", async () => {
+    const bare = remote("# policy\n");
+    const a = device("a", bare);
+    a.use();
+    const policyFile = join(a.clone, "enplace.toml");
+    const edited = "# policy\n# hand edit\n";
+    const skills = join(a.home, ".claude/skills");
+    skillFolder(skills, "alpha-skill");
+    hooks.duringAdopt = () => writeFileSync(policyFile, edited);
+    const head = git(a.clone, "rev-parse", "HEAD");
+    try {
+      const r = await sync({ scope: "all", quiet: false }, a.deps());
+
+      expect(readFileSync(policyFile, "utf8")).toBe(edited);
+      expect(r.needsYou.map((n) => n.reason_code)).toContain("policy_changed_during_sync");
+      expect(r.changed.some((c) => c.operation === "adopt" && c.item === "skill:alpha-skill")).toBe(false);
+      expect(existsSync(join(skills, "alpha-skill/SKILL.md"))).toBe(true);
+      expect(existsSync(join(a.clone, "alpha-skill"))).toBe(false);
+      expect(r.stages.render).toBe("not_run");
+      expect(git(a.clone, "diff", "--name-only", `${head}..HEAD`).split("\n")).not.toContain("enplace.toml");
+    } finally {
+      hooks.duringAdopt = undefined;
+    }
+  }, 180_000);
+
+  it("keeps a hand edit made after a followed source pin is read and before it is written", async () => {
+    const up = makeUpstream({ "skills/grilling/SKILL.md": "---\nname: grilling\n---\nv1\n" });
+    const pinned = up.head();
+    const source = (pin: string) => `[sources.matt]\nrepo = ${JSON.stringify(up.url)}\nfollow = true\npin = "${pin}"\npick = ["grilling"]\nmodes = { claude = "flat", codex = "flat", pi = "flat" }\n`;
+    const bare = remote(source(pinned));
+    const a = device("a", bare);
+    a.use();
+    await sync({ scope: "all", quiet: true }, a.deps());
+    up.commit({ "skills/grilling/SKILL.md": "---\nname: grilling\n---\nv2\n" });
+    const policyFile = join(a.clone, "enplace.toml");
+    const edited = `${source(pinned)}# hand edit\n`;
+    hooks.afterRefresh = () => writeFileSync(policyFile, edited);
+    const head = git(a.clone, "rev-parse", "HEAD");
+    try {
+      const r = await sync({ scope: "all", quiet: false }, a.deps({ clock: later }));
+
+      expect(hooks.afterRefresh).toBeUndefined();
+      expect(readFileSync(policyFile, "utf8")).toBe(edited);
+      expect(r.needsYou.map((n) => n.reason_code)).toContain("policy_changed_during_sync");
+      expect(r.changed.some((c) => c.operation === "source_follow")).toBe(false);
+      expect(git(a.clone, "diff", "--name-only", `${head}..HEAD`).split("\n")).not.toContain("enplace.toml");
+    } finally {
+      hooks.afterRefresh = undefined;
+    }
+  }, 180_000);
+
+  it("says the policy could not be read, not that it changed, when the file is gone mid-sync", async () => {
+    const bare = remote("# policy\n# 4 \u00b7 External\n");
+    const a = device("a", bare);
+    a.use();
+    const policyFile = join(a.clone, "enplace.toml");
+    let runs = 0;
+    const run: Runner = async () => {
+      if (++runs === 1) rmSync(policyFile);
+      return { status: 0, stdout: "", stderr: "" };
+    };
+    const r = await sync({ scope: "all", quiet: false }, a.deps({ run }));
+
+    expect(runs).toBeGreaterThan(0);
+    const note = r.needsYou.find((n) => n.reason_code === "policy_changed_during_sync");
+    expect(note?.action).toContain("could not be read");
+  }, 180_000);
 });
