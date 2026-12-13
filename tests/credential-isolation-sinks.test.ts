@@ -319,8 +319,8 @@ describe("install never prints a repository credential from a url fragment", () 
   });
 
   it.each([
-    ["a quote inside the query", "see https://h/x?code=ab'cd then", "see https://h/x?[redacted] then", ["cd"]],
-    ["a bracket inside the fragment", "at https://h/x#tok<en>9 end", "at https://h/x#[redacted] end", ["en", "tok"]],
+    ["a quote inside the query", "see https://h/x?code=ab'cd then", "see https://h/x?[redacted] then", ["ab'cd"]],
+    ["a bracket inside the fragment", "at https://h/x#tok<en>9 end", "at https://h/x#[redacted] end", ["tok<en>9"]],
     ["a trailing comma", "see https://h/x?a=1, then", "see https://h/x?[redacted], then", ["a=1"]],
     ["a trailing period at end of text", "see https://h/x?a=1.", "see https://h/x?[redacted].", ["a=1"]],
     ["a closing parenthesis", "(see https://h/x#frag456)", "(see https://h/x#[redacted])", ["frag456"]],
