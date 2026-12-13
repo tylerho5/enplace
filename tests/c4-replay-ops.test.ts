@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { NAME } from "../src/name.js";
-import { defineItem, removeMcp, writeSource } from "../src/policy/edit.js";
+import { defineItem, removeMcp, setExport, writeSource } from "../src/policy/edit.js";
 import { parsePolicy } from "../src/policy/parse.js";
 import { commitAndPush, pull } from "../src/repo.js";
 import { git, tempDir } from "./helpers/git.js";
@@ -26,8 +26,8 @@ afterEach(() => {
 const POLICY = `[mcp.ctx]\ncommand = "ctx"\n`;
 
 // No sync runs: the edits are committed the way a command commits them. b edits offline with a command-shaped commit, a pushes a conflicting text edit, then b pulls.
-async function race(mine: (text: string) => string, theirs: (text: string) => string, seed = POLICY) {
-  const bare = remote(root, seed);
+async function race(mine: (text: string) => string, theirs: (text: string) => string, seed = POLICY, files: Record<string, string> = {}) {
+  const bare = remote(root, seed, files);
   const a = device(root, "a", bare);
   const b = device(root, "b", bare);
   b.use();
@@ -117,5 +117,94 @@ describe("replay of a conflicting local definition edit", () => {
     );
     expect(r.state).not.toBe("diverged");
     expect(r.policy.sources.lib).toBeUndefined();
+  });
+
+  const LIB = { "zeta/SKILL.md": "---\nname: zeta\ndescription: z\n---\n" };
+  const SKILL_POLICY = `${POLICY}\n[skills]\nzeta = { invocation = "auto" }\n`;
+  const EXPORT_POLICY = `${POLICY}\n[exports]\nacme = { alpha = "mirror", beta = "mirror" }\n`;
+
+  slow("refuses a local export edit when the remote changed the same export", async () => {
+    const r = await race(
+      (t) => setExport(t, "acme", { alpha: "mirror", beta: "link" }),
+      (t) => setExport(t, "acme", { alpha: "mirror", beta: "copy" }),
+      EXPORT_POLICY,
+    );
+    expect(r.state).toBe("diverged");
+    expect(r.policy.exports.acme).toEqual({ alpha: "mirror", beta: "link" });
+  });
+
+  slow("replays a local export edit and keeps the remote's other export keys", async () => {
+    const r = await race(
+      (t) => setExport(t, "acme", { alpha: "link", beta: "mirror" }),
+      (t) => setExport(t, "acme", { alpha: "mirror", beta: "mirror", gamma: "copy" }),
+      EXPORT_POLICY,
+    );
+    expect(r.state).not.toBe("diverged");
+    expect(r.policy.exports.acme).toEqual({ alpha: "link", beta: "mirror", gamma: "copy" });
+  });
+
+  slow("replays a local removal of an export key", async () => {
+    const r = await race(
+      (t) => setExport(t, "acme", { alpha: "mirror" }),
+      (t) => setExport(t, "acme", { alpha: "mirror", beta: "mirror", gamma: "copy" }),
+      EXPORT_POLICY,
+    );
+    expect(r.state).not.toBe("diverged");
+    expect(r.policy.exports.acme).toEqual({ alpha: "mirror", gamma: "copy" });
+  });
+
+  slow("refuses a local export key removal when the remote changed that key", async () => {
+    const r = await race(
+      (t) => setExport(t, "acme", { alpha: "mirror" }),
+      (t) => setExport(t, "acme", { alpha: "mirror", beta: "copy" }),
+      EXPORT_POLICY,
+    );
+    expect(r.state).toBe("diverged");
+    expect(r.policy.exports.acme).toEqual({ alpha: "mirror" });
+  });
+
+  slow("refuses a local source_fields edit when the remote changed the same field", async () => {
+    const r = await race(
+      (t) => writeSource(t, "lib", src("https://example.com/o/lib", { skillsPath: "mine" })),
+      (t) => writeSource(t, "lib", src("https://example.com/o/lib", { skillsPath: "theirs" })),
+      SOURCE_POLICY,
+    );
+    expect(r.state).toBe("diverged");
+    expect(r.policy.sources.lib?.skillsPath).toBe("mine");
+  });
+
+  slow("refuses a local skill settings edit when the remote changed the same settings", async () => {
+    const r = await race(
+      (t) => defineItem(t, "skill:zeta", { invocation: "manual" }),
+      (t) => defineItem(t, "skill:zeta", { invocation: "explicit" }),
+      SKILL_POLICY,
+      LIB,
+    );
+    expect(r.state).toBe("diverged");
+    expect(r.policy.skills.zeta).toEqual({ invocation: "manual" });
+  });
+
+  // A retired entry reads as reaching everywhere, so deleting it leaves the reach unchanged and no reach op removes it.
+  slow("replays a local removal of skill settings", async () => {
+    const retired = `${POLICY}\n[skills]\nzeta = { lifecycle = "retired", since = "1.0" }\n`;
+    const r = await race(
+      (t) => t.replace(/\[skills\]\nzeta = .*\n/, ""),
+      (t) => `${t}\n[mcp.dtx]\ncommand = "dtx"\n`,
+      retired,
+    );
+    expect(r.state).not.toBe("diverged");
+    expect(r.policy.mcp.dtx).toBeDefined();
+    expect(r.policy.skills.zeta).toBeUndefined();
+  });
+
+  slow("refuses a local removal of skill settings when the remote changed them", async () => {
+    const retired = `${POLICY}\n[skills]\nzeta = { lifecycle = "retired", since = "1.0" }\n`;
+    const r = await race(
+      (t) => t.replace(/\[skills\]\nzeta = .*\n/, ""),
+      (t) => defineItem(t, "skill:zeta", { lifecycle: "retired", since: "2.0" }),
+      retired,
+    );
+    expect(r.state).toBe("diverged");
+    expect(r.policy.skills.zeta).toBeUndefined();
   });
 });
