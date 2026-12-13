@@ -54,6 +54,7 @@ describe("[hook.<name>] policy entries", () => {
     [{ args: '["--token=abcdef123456"]' }, "contains a credential value"],
     [{ command: '"API_KEY=sk123 srv"' }, "contains a credential value"],
     [{ command: '"srv --token abc123"' }, "contains a credential value"],
+    [{ command: '"sh"', args: '["-c", "srv --token abc123"]' }, "contains a credential value"],
   ])("refuses a bad field: %j", (fields, message) => {
     const base: Record<string, string> = { event: '"after_tool"', command: '"node"' };
     const body = Object.entries({ ...base, ...fields }).map(([k, v]) => `${k} = ${v}`).join("\n");

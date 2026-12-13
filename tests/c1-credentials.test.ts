@@ -110,6 +110,7 @@ const GAPS: [string, Record<string, unknown>, string | null][] = [
   ["a shell string without a secret", { command: "sh", args: ["-c", "server --port 8080"] }, null],
   ["a package name with a token-like prefix", { command: "npx", args: ["-y", "sk-learn-mcp"] }, null],
   ["a command line with a plain flag", { command: "srv --port 8080" }, null],
+  ["a quoted windows command path with spaces", { command: "\"C:\\Program Files\\Example Tools\\srv.exe\" --port 8080" }, null],
 ];
 const LEAKY = GAPS.filter((g): g is [string, Record<string, unknown>, string] => g[2] !== null);
 const CLEAN = GAPS.filter((g) => g[2] === null);
@@ -143,6 +144,15 @@ describe("C1 credentials the classifier used to miss", () => {
     const command = server.command ? `command = ${JSON.stringify(server.command)}\n` : "";
     const { errors } = parsePolicy(`${BASE}[mcp.remote]\n${command}args = [${args}]\n`, []);
     expect(errors.map((e) => e.message)).toEqual([expect.stringMatching(/credential/)]);
+  });
+
+  it("does not read a windows command path with spaces as a credential", async () => {
+    const command = "C:\\Program Files\\Example Tools\\srv.exe";
+    write(piUser(), JSON.stringify({ mcpServers: { remote: { command } } }));
+    const out = await runCapture(BASE);
+    expect(out.needsYou.map((n) => n.reason_code)).toEqual(["capture_absolute_path"]);
+    const { errors } = parsePolicy(`${BASE}[mcp.remote]\ncommand = ${JSON.stringify(command)}\n`, []);
+    expect(errors.map((e) => e.message).join("\n")).not.toMatch(/credential/);
   });
 
   it("names the command field when a hand-edited policy carries a secret there", () => {
