@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isHubUnreachable } from "../../src/memory/central.js";
+import { isHubUnreachable, mirrorDivergedAction } from "../../src/memory/central.js";
 
 describe("isHubUnreachable", () => {
   it.each([
@@ -22,5 +22,18 @@ describe("isHubUnreachable", () => {
     ["", false],
   ])("isHubUnreachable(%j) is %s", (reason, expected) => {
     expect(isHubUnreachable(reason)).toBe(expected);
+  });
+});
+
+describe("mirrorDivergedAction", () => {
+  it("prints a runnable push command when the mirror URL holds nothing to mask", () => {
+    const a = mirrorDivergedAction("git@git.example:team/notes.git", "/hub/memory.git", "unrelated histories");
+    expect(a).toContain("push --force git@git.example:team/notes.git refs/heads/main");
+  });
+
+  it("names the configured mirror instead of printing a masked URL", () => {
+    const a = mirrorDivergedAction("https://bot:s3cr3t@git.example/notes.git?token=abc123", "/hub/memory.git", "unrelated histories");
+    expect(a).not.toMatch(/s3cr3t|abc123/);
+    expect(a).toContain("push --force <the mirror URL from memory.toml> refs/heads/main");
   });
 });

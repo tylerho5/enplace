@@ -358,7 +358,7 @@ describe("memory mirror fallback", { timeout: 60_000 }, () => {
     expect(needsCodes(r)).toEqual(["memory_mirror_diverged"]);
     expect(r.needsYou[0]!.action).toContain("push --force");
     expect(r.needsYou[0]!.action).toContain(mirror);
-    expect(r.needsYou[0]!.action).toContain("push --force <the mirror URL from memory.toml> refs/heads/main");
+    expect(r.needsYou[0]!.action).toContain(`push --force ${mirror} refs/heads/main`);
     expect(g(hubBare, "show", "main:claude/home/proj/h.md") + "\n").toBe(fact("h"));
     expect(g(hubBare, "show", "main:claude/home/proj/a.md") + "\n").toBe(fact("a"));
     expect(g(mirror, "rev-parse", "main")).toBe(before);
