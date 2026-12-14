@@ -3,3 +3,5 @@ dist/
 *.tgz
 .lake/
 tla/.verify-*.matrix
+.audit/
+census.jsonl

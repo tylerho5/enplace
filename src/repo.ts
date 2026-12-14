@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, s
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { configDir } from "./device.js";
-import { failure, GitError, runGit, type GitOptions, type GitResult } from "./git.js";
+import { failure, gitObjects, GitError, memoGitState, runGit, type GitObjects, type GitOptions, type GitResult } from "./git.js";
 import { mergeExclude } from "./gitexclude.js";
 import { NAME, POLICY_FILE } from "./name.js";
 import { defineItem, setExport, setGroup, setReach, setRepoCopy, writeSource } from "./policy/edit.js";
@@ -38,18 +38,46 @@ async function must(repo: string, args: string[], opts?: GitOptions): Promise<Gi
   return r;
 }
 
-export async function upstreamRef(repo: string): Promise<string | null> {
-  const up = await runGit(repo, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
-  if (up.status === 0) return up.stdout;
-  const branch = (await must(repo, ["rev-parse", "--abbrev-ref", "HEAD"])).stdout;
-  const guess = `origin/${branch}`;
-  return (await runGit(repo, ["rev-parse", "--verify", "-q", guess])).status === 0 ? guess : null;
+export function upstreamRef(repo: string): Promise<string | null> {
+  return memoGitState(repo, "upstream", async () => {
+    const up = await runGit(repo, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
+    if (up.status === 0) return up.stdout;
+    const branch = (await must(repo, ["rev-parse", "--abbrev-ref", "HEAD"])).stdout;
+    const guess = `origin/${branch}`;
+    return (await runGit(repo, ["rev-parse", "--verify", "-q", guess])).status === 0 ? guess : null;
+  });
 }
 
 async function counts(repo: string, ref: string): Promise<{ ahead: number; behind: number }> {
   const out = (await must(repo, ["rev-list", "--left-right", "--count", `HEAD...${ref}`])).stdout;
   const [ahead, behind] = out.split(/\s+/).map(Number);
   return { ahead: ahead ?? 0, behind: behind ?? 0 };
+}
+
+export interface BranchState {
+  head: string;
+  upstream: string | null;
+  ahead: number;
+  behind: number;
+  // A configured upstream git can resolve; a guessed origin/<branch> does not count.
+  hasUpstream: boolean;
+}
+
+// HEAD, its upstream and the ahead/behind counts from one status read; upstreamRef's origin/<branch> guess covers a branch with none.
+// Only the branch fields are kept, so the answer depends on refs and config, never on the worktree's files.
+export function branchState(repo: string): Promise<BranchState> {
+  return memoGitState(repo, "branch-state", async () => {
+    const lines = (await must(repo, ["--no-optional-locks", "status", "--porcelain=v2", "--branch", "-uno"])).stdout.split(/\r?\n/);
+    const field = (name: string) => lines.find((l) => l.startsWith(`# branch.${name} `))?.slice(`# branch.${name} `.length);
+    const oid = field("oid");
+    const head = oid && oid !== "(initial)" ? oid : "";
+    const configured = field("upstream");
+    const ab = field("ab")?.match(/^\+(\d+) -(\d+)$/);
+    if (configured && ab) return { head, upstream: configured, ahead: Number(ab[1]), behind: Number(ab[2]), hasUpstream: true };
+    const upstream = await upstreamRef(repo);
+    const { ahead, behind } = upstream ? await counts(repo, upstream) : { ahead: 0, behind: 0 };
+    return { head, upstream, ahead, behind, hasUpstream: false };
+  });
 }
 
 // True when the remote branch is at a commit the clone has not fetched; null when the remote cannot be read.
@@ -113,9 +141,8 @@ export async function pull(repo: string, opts: GitOptions = {}): Promise<PullRes
   // The fetch only moves remote-tracking refs, so the freshness check sees the clone caught up.
   if (dirty) return { state: "dirty" };
 
-  const ref = await upstreamRef(repo);
+  const { upstream: ref, ahead, behind } = await branchState(repo);
   if (!ref) return { state: "ahead" };
-  const { ahead, behind } = await counts(repo, ref);
   if (ahead && behind) return (await rebaseOwnCommits(repo, ref)) ? { state: "ahead" } : await notMerged(repo, ref);
   if (behind) {
     const merge = await runGit(repo, ["merge", "--ff-only", ref]);
@@ -425,11 +452,6 @@ function applyOp(text: string, op: ReplayOp, start: Policy, library: string[], s
   }
 }
 
-const show = async (repo: string, spec: string): Promise<string | null> => {
-  const r = await runGit(repo, ["show", spec]).catch(() => null);
-  return r?.status === 0 ? r.stdout : null;
-};
-
 const changedIn = async (repo: string, range: string): Promise<string[]> =>
   (await must(repo, ["diff", "--name-only", "-z", "--no-renames", range])).stdout.split("\0").filter(Boolean);
 
@@ -444,12 +466,12 @@ async function libraryAt(repo: string, ref: string): Promise<string[]> {
 }
 
 // Skills some device records as committed to a repo at ref, so an entry for one still parses.
-async function repoSkillsAt(repo: string, ref: string): Promise<string[]> {
+async function repoSkillsAt(repo: string, ref: string, objects: GitObjects): Promise<string[]> {
   const files = (await must(repo, ["ls-tree", "--name-only", ref, `${DEVICES_DIR}/`])).stdout.split("\n").filter((p) => p.endsWith(".toml"));
   const invs: Record<string, ReturnType<typeof parseInventory>> = {};
   for (const p of files) {
     const device = p.slice(DEVICES_DIR.length + 1, -".toml".length);
-    const text = await show(repo, `${ref}:${p}`);
+    const text = await objects.read(`${ref}:${p}`);
     try {
       if (text !== null) invs[device] = parseInventory(device, text);
     } catch {
@@ -469,27 +491,37 @@ interface Replay {
 
 // Reads only git objects, so nothing here races an edit in the working tree. null refuses the replay.
 async function planReplay(repo: string, ref: string, original: string): Promise<Replay | null> {
+  // One process serves every file this replay reads, and closes even where the replay is refused.
+  const objects = gitObjects(repo);
+  try {
+    return await replayPlan(repo, ref, original, objects);
+  } finally {
+    objects.close();
+  }
+}
+
+async function replayPlan(repo: string, ref: string, original: string, objects: GitObjects): Promise<Replay | null> {
   const mb = (await runGit(repo, ["merge-base", original, ref])).stdout.trim();
   if (!mb) return null;
   const [local, remote] = await Promise.all([changedIn(repo, `${mb}..${original}`), changedIn(repo, `${mb}..${ref}`)]);
   for (const p of local) {
     if (p === POLICY_FILE || !remote.includes(p)) continue;
-    const [mine, theirs] = await Promise.all([show(repo, `${original}:${p}`), show(repo, `${ref}:${p}`)]);
+    const [mine, theirs] = await Promise.all([objects.read(`${original}:${p}`), objects.read(`${ref}:${p}`)]);
     if (mine !== theirs) return null;
   }
   const commits = await localCommits(repo, ref);
   if (!commits.length) return null;
-  const remoteText = await show(repo, `${ref}:${POLICY_FILE}`);
+  const remoteText = await objects.read(`${ref}:${POLICY_FILE}`);
   if (remoteText === null) return null;
 
   const library = [...new Set([...(await libraryAt(repo, original)), ...(await libraryAt(repo, ref))])];
-  const shipped = [...new Set([...(await repoSkillsAt(repo, original)), ...(await repoSkillsAt(repo, ref))])];
+  const shipped = [...new Set([...(await repoSkillsAt(repo, original, objects)), ...(await repoSkillsAt(repo, ref, objects))])];
   const parse = (t: string) => parsePolicy(t, library, sourceSkillNames(t), undefined, shipped);
   let text = remoteText;
   const kept: FollowMove[] = [];
   for (const { sha: c, moves } of commits) {
-    const before = (await show(repo, `${c}^:${POLICY_FILE}`)) ?? "# policy\n";
-    const after = await show(repo, `${c}:${POLICY_FILE}`);
+    const before = (await objects.read(`${c}^:${POLICY_FILE}`)) ?? "# policy\n";
+    const after = await objects.read(`${c}:${POLICY_FILE}`);
     if (after === null) return null;
     const pa = parse(after);
     if (pa.errors.length) return null;
@@ -578,12 +610,11 @@ export function fetchFailureAction(reason: string | undefined, repo: string, ret
   return { reason_code: "fetch_failed", action: `Could not fetch origin for ${repo} (${why}); check the origin URL and access, then ${retry}.` };
 }
 
-async function head(repo: string): Promise<string> {
-  return (await must(repo, ["rev-parse", "HEAD"])).stdout;
+function head(repo: string): Promise<string> {
+  return memoGitState(repo, "head", async () => (await must(repo, ["rev-parse", "HEAD"])).stdout);
 }
 
-async function push(repo: string): Promise<GitResult> {
-  const hasUpstream = (await runGit(repo, ["rev-parse", "--abbrev-ref", "@{u}"])).status === 0;
+async function push(repo: string, hasUpstream: boolean): Promise<GitResult> {
   const args = hasUpstream ? ["push"] : ["push", "-u", "origin", "HEAD"];
   return runGit(repo, args, { timeoutMs: PUSH_TIMEOUT_MS });
 }
@@ -601,12 +632,12 @@ async function localCommitsAreOwn(repo: string): Promise<boolean | null> {
 async function pushWithRetry(repo: string): Promise<{ pushed: boolean; reason?: string; pushedCommits?: number; integrated?: { before: string; onto: string } }> {
   let integrated: { before: string; onto: string } | undefined;
   try {
-    const beforePush = await head(repo);
-    const upBefore = await upstreamRef(repo);
-    const directCount = upBefore
-      ? (await counts(repo, upBefore)).ahead
+    const before = await branchState(repo);
+    const beforePush = before.head;
+    const directCount = before.upstream
+      ? before.ahead
       : Number((await runGit(repo, ["rev-list", "--count", "HEAD"]).catch(() => null))?.stdout ?? 0);
-    let r = await push(repo);
+    let r = await push(repo, before.hasUpstream);
     if (r.status === 0) return { pushed: true, pushedCommits: directCount };
     if (!REJECTED.test(r.stderr)) return { pushed: false, reason: r.stderr.trim() || `push exited ${r.status}` };
 
@@ -616,16 +647,19 @@ async function pushWithRetry(repo: string): Promise<{ pushed: boolean; reason?: 
 
     const fetched = await runGit(repo, ["fetch", "origin"], { timeoutMs: FETCH_TIMEOUT_MS });
     if (fetched.status !== 0) return { pushed: false, reason: fetched.stderr.trim() || `fetch exited ${fetched.status}` };
-    const up = await upstreamRef(repo);
+    const fetchedState = await branchState(repo);
+    const up = fetchedState.upstream;
     if (!up) return { pushed: false, reason: `${remoteReasonLine(r.stderr)}; the branch has no upstream to replay onto` };
-    const onto = (await must(repo, ["rev-parse", up])).stdout;
-    if ((await counts(repo, up)).behind > 0) {
+    let retry = fetchedState;
+    if (fetchedState.behind > 0) {
+      const onto = (await must(repo, ["rev-parse", up])).stdout;
       const done = await integrateOwnCommits(repo, up);
       if (!done.landed) return { pushed: false, reason: `rebase conflict while retrying push: ${done.reason}` };
       integrated = { before: beforePush, onto };
+      retry = await branchState(repo);
     }
-    const retryCount = (await counts(repo, up)).ahead;
-    r = await push(repo);
+    r = await push(repo, retry.hasUpstream);
+    const retryCount = retry.ahead;
     if (r.status === 0) return { pushed: true, pushedCommits: retryCount, ...(integrated ? { integrated } : {}) };
     return { pushed: false, reason: r.stderr.trim() || `push exited ${r.status}`, ...(integrated ? { integrated } : {}) };
   } catch (e) {
@@ -658,8 +692,8 @@ export async function commitLocal(repo: string, message: string, paths?: string[
 
 export async function commitAndPush(repo: string, message: string, paths?: string[]): Promise<PushResult> {
   const { commit: before } = await commitLocal(repo, message, paths);
-  const ref = await upstreamRef(repo);
-  if (ref && (await counts(repo, ref)).ahead === 0) return { commit: before, pushed: true };
+  const state = await branchState(repo);
+  if (state.upstream && state.ahead === 0) return { commit: before, pushed: true };
 
   const { pushed, reason, pushedCommits, integrated } = await pushWithRetry(repo);
   const commit = await head(repo);

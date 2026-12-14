@@ -15,7 +15,7 @@ import { ensureGitHooks } from "./hooks/git.js";
 import { removeSessionHooks } from "./hooks/session.js";
 import { installedLaunch, type Launch } from "./hooks/launch.js";
 import { renderManagedHooks, type HookChange } from "./hooks/managed/render.js";
-import { runGit } from "./git.js";
+import { runGit, withGitMemo } from "./git.js";
 import { clearIndexViews, warmIndexViews } from "./gitindex.js";
 import { adopt, EDIT_SETTLE_MS, scanIntake, settled } from "./intake.js";
 import { BUNDLED_SKILL, ensureBundledSkill } from "./install.js";
@@ -304,7 +304,7 @@ const failed = (quiet: boolean, e: unknown): SyncResult =>
 
 export async function syncLocked(opts: SyncOptions, deps: SyncDeps, device: Device): Promise<SyncResult> {
   try {
-    return await runSync(context(opts, deps), device);
+    return await withGitMemo(() => runSync(context(opts, deps), device));
   } catch (e) {
     return failed(opts.quiet, e);
   } finally {

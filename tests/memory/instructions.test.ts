@@ -8,6 +8,7 @@ import { loadMemoryState } from "../../src/memory/state.js";
 import { resetProjectCache } from "../../src/memory/strategies.js";
 import { memorySync, type MemorySyncDeps } from "../../src/memory/sync.js";
 import { git, tempDir } from "../helpers/git.js";
+import { gitBin } from "../../src/git.js";
 
 const ENV_KEYS = ["HOME", "USERPROFILE", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"];
 let saved: Record<string, string | undefined>;
@@ -20,7 +21,7 @@ const put = (file: string, text: string) => {
 const read = (file: string) => (existsSync(file) ? readFileSync(file, "utf8") : null);
 const tomlStr = (s: string) => JSON.stringify(s.replace(/\\/g, "/"));
 const g = (cwd: string, ...args: string[]) =>
-  execFileSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } }).trim();
+  execFileSync(gitBin(), args, { cwd, encoding: "utf8", windowsHide: true, env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } }).trim();
 
 function bareRepo(name: string, toml: string): string {
   const bare = join(root, `${name}.git`);

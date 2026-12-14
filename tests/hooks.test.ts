@@ -9,6 +9,7 @@ import { installServices } from "../src/hooks/timer.js";
 import { startWatch, watchBuild } from "../src/hooks/watch.js";
 import { loadState } from "../src/state.js";
 import { tempDir } from "./helpers/git.js";
+import { gitBin } from "../src/git.js";
 
 const ENV_KEYS = ["HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "XDG_CONFIG_HOME"];
 const CLI = new URL("../dist/cli.js", import.meta.url).pathname;
@@ -34,7 +35,7 @@ afterEach(() => {
   }
 });
 
-const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", env: process.env, stdio: "pipe" });
+const git = (cwd: string, ...args: string[]) => execFileSync(gitBin(), args, { cwd, encoding: "utf8", env: process.env, stdio: "pipe", windowsHide: true });
 
 function project(name = "proj"): string {
   const dir = join(home, "code", name);
@@ -81,7 +82,7 @@ describe("git post-checkout", () => {
     library();
     const repo = project();
     await installGitHooks([repo], launch(cli(tempDir())));
-    const r = spawnSync("git", ["worktree", "add", "-q", "-b", "feat", join(home, "code", "proj-wt")], { cwd: repo, env: process.env, encoding: "utf8" });
+    const r = spawnSync(gitBin(), ["worktree", "add", "-q", "-b", "feat", join(home, "code", "proj-wt")], { cwd: repo, env: process.env, encoding: "utf8" });
     expect(r.status).toBe(0);
     expect(r.stderr).not.toContain("boom");
   });
@@ -106,7 +107,7 @@ describe("git post-checkout", () => {
     expect((await installGitHooks([repo], launch())).changed).toHaveLength(0);
 
     const wt = join(home, "code", "proj-wt");
-    const r = spawnSync("git", ["worktree", "add", "-q", "-b", "feat", wt], { cwd: repo, env: process.env, encoding: "utf8" });
+    const r = spawnSync(gitBin(), ["worktree", "add", "-q", "-b", "feat", wt], { cwd: repo, env: process.env, encoding: "utf8" });
     expect(r.status).not.toBe(0);
     expect(readFileSync(marker, "utf8").trim()).toBe("1");
     expect(lstatSync(join(wt, ".claude/skills/pr")).isSymbolicLink()).toBe(true);

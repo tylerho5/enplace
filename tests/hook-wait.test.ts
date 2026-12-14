@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { gitHookBounded, installGitHooks } from "../src/hooks/git.js";
 import type { Launch } from "../src/hooks/launch.js";
 import { tempDir } from "./helpers/git.js";
+import { gitBin } from "../src/git.js";
 
 const ENV_KEYS = ["HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "XDG_CONFIG_HOME"];
 const CLI = new URL("../dist/cli.js", import.meta.url).pathname;
@@ -30,7 +31,7 @@ afterEach(() => {
   }
 });
 
-const git = (cwd: string, ...args: string[]) => spawnSync("git", args, { cwd, env: process.env, encoding: "utf8" }).stdout ?? "";
+const git = (cwd: string, ...args: string[]) => spawnSync(gitBin(), args, { cwd, env: process.env, encoding: "utf8", windowsHide: true }).stdout ?? "";
 
 function library(): void {
   const lib = join(home, "skills");
@@ -91,7 +92,7 @@ describe("git hook wait bound", () => {
     library();
     const repo = project();
     await installGitHooks([repo], launch());
-    const r = spawnSync("git", ["worktree", "add", "-q", "-b", "feat", join(home, "code", "proj-wt")], { cwd: repo, env: process.env, encoding: "utf8" });
+    const r = spawnSync(gitBin(), ["worktree", "add", "-q", "-b", "feat", join(home, "code", "proj-wt")], { cwd: repo, env: process.env, encoding: "utf8" });
     expect(r.status).toBe(0);
     expect(existsSync(join(home, "code", "proj-wt", ".claude/skills/pr"))).toBe(true);
     expect(existsSync(join(home, "code", "proj-wt", ".agents/skills/pr"))).toBe(true);

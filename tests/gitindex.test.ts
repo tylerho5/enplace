@@ -6,6 +6,7 @@ import { trackedStatus, trackedStatusSync } from "../src/fsedit.js";
 import { indexKey, indexView } from "../src/gitindex.js";
 import { trackedPaths } from "../src/worktrees.js";
 import { git, tempDir } from "./helpers/git.js";
+import { gitBin } from "../src/git.js";
 
 const write = (path: string, text: string) => {
   mkdirSync(dirname(path), { recursive: true });
@@ -25,7 +26,7 @@ function fixture() {
 }
 
 const rel = (dir: string, path: string) => relative(dir, path).split(sep).join("/");
-const raw = (dir: string, args: string[]) => spawnSync("git", args, { cwd: dir, encoding: "utf8" });
+const raw = (dir: string, args: string[]) => spawnSync(gitBin(), args, { cwd: dir, encoding: "utf8", windowsHide: true });
 
 // What each caller asked git before the view; `entry` is the path's own index line, empty for a folder.
 function direct(dir: string, path: string) {
@@ -96,6 +97,20 @@ describe("index view", () => {
     git(repo, "update-index", "--no-skip-worktree", "sub/b.txt");
     expect((await indexView(repo))!.view.entries.get("sub/b.txt")!.tag).toBe("H");
     expect(await trackedStatus(b)).toBe("tracked");
+  });
+
+  it("answers as git does in a repo where nothing was ever added, and sees the first add", async () => {
+    const repo = tempDir();
+    git(repo, "init", "-q", "-b", "main");
+    write(join(repo, "sub", "b.txt"), "b\n");
+    const b = join(repo, "sub", "b.txt");
+    for (const path of [b, join(repo, "sub")]) {
+      expect({ path, ...(await viewed(repo, path)) }).toEqual({ path, ...direct(repo, path) });
+      expect(trackedStatusSync(path)).toBe("untracked");
+    }
+    git(repo, "add", "sub/b.txt");
+    expect({ path: b, ...(await viewed(repo, b)) }).toEqual({ path: b, ...direct(repo, b) });
+    expect(await trackedPaths(repo, [b])).toEqual(new Set([b]));
   });
 
   it("gives no view over the size cap, and callers still get git's answer", async () => {

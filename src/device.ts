@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "n
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { parse as parseToml } from "smol-toml";
+import { memoGit } from "./git.js";
 import { repoIdentity } from "./identity.js";
 import { CONFIG_DIR_NAME, DEVICE_FILE } from "./name.js";
 import { listWorktrees } from "./worktrees.js";
@@ -183,8 +184,11 @@ export function listHooks(repoDir: string): Map<string, string> {
 const SKIP = (name: string) => name.startsWith(".") || name === "node_modules";
 
 export async function checkoutAt(dir: string): Promise<Checkout> {
-  const worktrees = (await listWorktrees(dir)).map((w) => realpathSync(w));
-  return { path: worktrees[0] ?? realpathSync(dir), identity: await repoIdentity(dir), worktrees };
+  const c = await memoGit(`checkout\0${realpathSync(dir)}`, async () => {
+    const worktrees = (await listWorktrees(dir)).map((w) => realpathSync(w));
+    return { path: worktrees[0] ?? realpathSync(dir), identity: await repoIdentity(dir), worktrees };
+  });
+  return { ...c, worktrees: [...c.worktrees] };
 }
 
 export async function discoverCheckouts(device: Device, depth = 3): Promise<Checkout[]> {

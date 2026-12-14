@@ -3,10 +3,11 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { merge3, mergeFetched, mergeIndex, preferOurs, type ConflictInput, type Resolution } from "../../src/memory/merge.js";
-import { tempDir } from "../helpers/git.js";
+import { fromTemplate, tempDir } from "../helpers/git.js";
+import { gitBin } from "../../src/git.js";
 
 const g = (cwd: string, ...args: string[]) =>
-  execFileSync("git", args, {
+  execFileSync(gitBin(), args, {
     cwd,
     encoding: "utf8",
     env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
@@ -80,22 +81,22 @@ describe("mergeFetched", () => {
   beforeEach(() => {
     never.mockClear();
     root = tempDir();
-    const bare = join(root, "bare.git");
-    g(root, "init", "-q", "--bare", "-b", "main", bare);
-    const seed = join(root, "seed");
-    g(root, "init", "-q", "-b", "main", seed);
-    g(seed, "remote", "add", "origin", bare);
-    g(seed, "config", "user.name", "seed");
-    g(seed, "config", "user.email", "s@e.com");
-    put(seed, `${dir}/fact.md`, "base\n");
-    put(seed, `${dir}/other.md`, "other\n");
-    put(seed, `${dir}/MEMORY.md`, "- [Fact](fact.md)\n- [Other](other.md)\n");
-    commit(seed, "seed", true);
-    for (const [name, path] of [["a", (a = join(root, "a"))], ["b", (b = join(root, "b"))]] as const) {
-      g(root, "clone", "-q", bare, path);
-      g(path, "config", "user.name", name);
-      g(path, "config", "user.email", `${name}@e.com`);
-    }
+    fromTemplate(JSON.stringify(["memory-merge", dir]), root, (d) => {
+      const bare = join(d, "bare.git");
+      g(d, "init", "-q", "--bare", "-b", "main", bare);
+      const seed = join(d, "seed");
+      g(d, "init", "-q", "-b", "main", seed);
+      g(seed, "remote", "add", "origin", bare);
+      g(seed, "config", "user.name", "seed");
+      g(seed, "config", "user.email", "s@e.com");
+      put(seed, `${dir}/fact.md`, "base\n");
+      put(seed, `${dir}/other.md`, "other\n");
+      put(seed, `${dir}/MEMORY.md`, "- [Fact](fact.md)\n- [Other](other.md)\n");
+      commit(seed, "seed", true);
+      for (const name of ["a", "b"]) g(d, "clone", "-q", "-c", `user.name=${name}`, "-c", `user.email=${name}@e.com`, bare, join(d, name));
+    });
+    [a, b] = [join(root, "a"), join(root, "b")];
+    for (const repo of [join(root, "seed"), a, b]) g(repo, "remote", "set-url", "origin", join(root, "bare.git"));
   });
 
   it("sends a fact edited on both sides to the resolver and commits its output", async () => {

@@ -116,11 +116,15 @@ async function load(at: Located, stamp: string, maxBuffer: number): Promise<Inde
 
 const seen = (view: IndexView | null, at: Located): IndexAt | null => (view ? { view, prefix: at.prefix } : null);
 
+// git reads a missing index as an empty one, so a repo where nothing was ever added tracks nothing.
+const unindexed = (at: Located): IndexAt | null => (existsSync(at.index) ? null : { view: { top: at.top, entries: new Map(), dirs: new Set() }, prefix: at.prefix });
+
 // null when there is no worktree, git fails, or the listing is over the size cap; callers then ask git directly.
 export async function indexView(dir: string, opts: { maxBytes?: number } = {}): Promise<IndexAt | null> {
   const at = locate(dir);
-  const stamp = at && stampOf(at.index);
-  if (!at || stamp === null) return null;
+  if (!at) return null;
+  const stamp = stampOf(at.index);
+  if (stamp === null) return unindexed(at);
   const hit = views.get(at.top);
   if (hit?.stamp === stamp) return seen(hit.view, at);
   const id = `${at.top}\0${stamp}`;
@@ -135,8 +139,9 @@ export async function indexView(dir: string, opts: { maxBytes?: number } = {}): 
 // The loaded view, if the index has not changed since; never starts git.
 export function peekIndexView(dir: string): IndexAt | null {
   const at = locate(dir);
-  const stamp = at && stampOf(at.index);
-  if (!at || stamp === null) return null;
+  if (!at) return null;
+  const stamp = stampOf(at.index);
+  if (stamp === null) return unindexed(at);
   const hit = views.get(at.top);
   return hit?.stamp === stamp ? seen(hit.view, at) : null;
 }
