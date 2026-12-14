@@ -2,7 +2,7 @@ import { lstatSync, readdirSync, readFileSync, existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import {
-  CodexRegionError, codexPartHash, codexRawPartHash, disabledOutsideRegion, PLUGINS_PART, pluginsBody, readCodexPlugins, readCodexRegion,
+  CodexRegionError, codexPartHash, codexRawPartHash, disabledOutsideRegion, enabledOutsideRegion, PLUGINS_PART, pluginsBody, readCodexPlugins, readCodexRegion,
   replaceCodexPart, setCodexPluginEnabled, SKILLS_PART, skillsConfigBody,
 } from "../agents/codex.js";
 import { activeAgents, loadRegistry, projectTrusted, type AgentDef, type Env, type PluginToggleLever } from "../agents/registry.js";
@@ -481,7 +481,7 @@ interface JsonEdit {
   prior: Record<string, unknown>;
   flipped: string[];
   kept: string[];
-  wrong: { entry: string; had: unknown; want: unknown }[];
+  wrong: Wrong[];
   // kept entries the policy no longer wants, which the file still holds
   left: string[];
 }
@@ -547,10 +547,11 @@ function editJson(a: JsonOverride, state: State): JsonEdit {
   return edit;
 }
 
-const conflicts = (a: JsonOverride, edit: JsonEdit): NeedsYou[] =>
-  edit.wrong.map(({ entry, had, want }) => ({
+type Wrong = { entry: string; had: unknown; want: unknown };
+const conflicts = (file: string, wrong: Wrong[]): NeedsYou[] =>
+  wrong.map(({ entry, had, want }) => ({
     reason_code: "hand_override_conflict",
-    action: `${a.file} has ${entry} as ${JSON.stringify(had)}, but the policy wants ${JSON.stringify(want)}, and ${NAME} does not overwrite a value it did not write. Set it to ${JSON.stringify(want)} or delete it from ${a.file}, or change the policy to match.`,
+    action: `${file} has ${entry} as ${JSON.stringify(had)}, but the policy wants ${JSON.stringify(want)}, and ${NAME} does not overwrite a value it did not write. Set it to ${JSON.stringify(want)} or delete it from ${file}, or change the policy to match.`,
   }));
 
 const differs = (x: string[], y: string[]) => JSON.stringify([...x].sort()) !== JSON.stringify([...y].sort());
@@ -560,9 +561,79 @@ export function inspectJson(a: JsonOverride, state: State, text: string | null):
   const edit = editJson(a, state);
   try {
     const next = edit.transform(text);
-    return { pending: next !== undefined || differs(edit.owned, edit.was) || differs(edit.kept, edit.wasKept), writes: next !== undefined, needsYou: conflicts(a, edit) };
+    return { pending: next !== undefined || differs(edit.owned, edit.was) || differs(edit.kept, edit.wasKept), writes: next !== undefined, needsYou: conflicts(a.file, edit.wrong) };
   } catch {
     return { pending: true, writes: true, needsYou: [] };
+  }
+}
+
+interface CodexEdit {
+  transform: (cur: string | null) => string | null | undefined;
+  // what the state recorded before: the paths enplace wrote in the region, and the ones it left to the user's outside entries
+  was: string[];
+  wasKept: string[];
+  owned: string[];
+  hand: string[];
+  // set by transform
+  kept: string[];
+  wrong: Wrong[];
+  left: string[];
+  handEdited: boolean;
+}
+
+// The one place that decides what a sync does with the Codex skills-config region. An outside entry for a path stays the user's and gets no second entry from enplace.
+function editCodex(a: CodexOverride, state: State): CodexEdit {
+  const was = readOwned(state, a.file, PART);
+  const wasKept = readOwned(state, a.file, HAND);
+  const inScope = (p: string) => a.scope.some((w) => inside(w, p));
+  const wanted = [...was.filter((p) => !inScope(p)), ...a.entries].sort();
+  const hashKey = `codex:${a.file}:${PART}`;
+  const edit: CodexEdit = { transform: () => undefined, was, wasKept, owned: wanted, hand: wasKept, kept: [], wrong: [], left: [], handEdited: false };
+  edit.transform = (cur) => {
+    const text = cur ?? "";
+    const off = new Set(disabledOutsideRegion(text));
+    const on = new Set(enabledOutsideRegion(text));
+    edit.kept = a.entries.filter((p) => off.has(p) && !on.has(p));
+    edit.wrong = a.entries.filter((p) => on.has(p)).map((entry) => ({ entry, had: true, want: false }));
+    edit.left = wasKept.filter((p) => inScope(p) && !a.entries.includes(p) && off.has(p));
+    edit.owned = wanted.filter((p) => !off.has(p) && !on.has(p));
+    edit.hand = [...wasKept.filter((p) => !inScope(p)), ...edit.kept];
+    const body = readCodexRegion(text)[PART];
+    const stamp = state.hashes[hashKey];
+    edit.handEdited = false;
+    if (body !== undefined && codexPartHash(body) !== stamp && codexRawPartHash(body) !== stamp) {
+      edit.handEdited = body !== skillsConfigBody(edit.owned);
+      return undefined;
+    }
+    return replaceCodexPart(text, PART, skillsConfigBody(edit.owned));
+  };
+  return edit;
+}
+
+const codexAsks = (a: CodexOverride, edit: CodexEdit): NeedsYou[] =>
+  edit.handEdited
+    ? [{ reason_code: "hand_edited", action: `${a.file} has hand edits inside the ${NAME} region (${PART}). Delete that part to let ${NAME} rewrite it, then sync again.` }]
+    : [
+      ...conflicts(a.file, edit.wrong),
+      ...edit.left.map((p) => ({
+        reason_code: "hand_override_left",
+        action: `${a.file} still disables ${p} by hand, but the policy no longer hides that repo copy; remove it by hand from ${a.file}.`,
+      })),
+    ];
+
+const regionAsk = (a: CodexOverride, e: CodexRegionError): NeedsYou => ({
+  reason_code: "hand_edited", action: `${a.file}: ${e.message}. Fix the ${NAME} region by hand or delete it, then sync again.`,
+});
+
+// Status asks the file what a sync would do to it: whether that writes the file or changes what enplace records about it, and what it asks the user.
+export function inspectCodex(a: CodexOverride, state: State, text: string | null): { pending: boolean; needsYou: NeedsYou[] } {
+  const edit = editCodex(a, state);
+  try {
+    const next = edit.transform(text);
+    const pending = (next !== undefined && next !== (text ?? "")) || differs(edit.owned, edit.was) || differs(edit.hand, edit.wasKept);
+    return { pending: !edit.handEdited && pending, needsYou: codexAsks(a, edit) };
+  } catch (e) {
+    return e instanceof CodexRegionError ? { pending: false, needsYou: [regionAsk(a, e)] } : { pending: true, needsYou: [] };
   }
 }
 
@@ -640,7 +711,7 @@ export async function applyOverrides(actions: OverrideAction[], state: State): P
               action: `${a.file} no longer has ${edit.hand.join(", ")} as ${NAME} wrote it; ${NAME} left it. Restore the entry or change the policy, then sync again.`,
             });
           }
-          out.needsYou.push(...conflicts(a, edit));
+          out.needsYou.push(...conflicts(a.file, edit.wrong));
           if (edit.left.length) {
             out.needsYou.push({ reason_code: "hand_override_left", action: `${a.file} still has ${edit.left.join(", ")} by hand, but the policy no longer asks for it; remove it by hand from ${a.file}.` });
           }
@@ -650,51 +721,22 @@ export async function applyOverrides(actions: OverrideAction[], state: State): P
         continue;
       }
       try {
-        const before = readOwned(state, a.file, PART);
-        const handBefore = readOwned(state, a.file, HAND);
-        const inScope = (p: string) => a.scope.some((w) => inside(w, p));
-        const wanted = [...before.filter((p) => !inScope(p)), ...a.entries].sort();
+        const edit = editCodex(a, state);
+        await editFile(a.file, edit.transform);
+        out.needsYou.push(...codexAsks(a, edit));
+        if (edit.handEdited) continue;
+        writeOwned(state, a.file, PART, edit.owned);
+        writeOwned(state, a.file, HAND, edit.hand);
         const hashKey = `codex:${a.file}:${PART}`;
-        let handEdited = false;
-        let outside = new Set<string>();
-        let written: string[] = wanted;
-        await editFile(a.file, (cur) => {
-          outside = new Set(disabledOutsideRegion(cur ?? ""));
-          written = wanted.filter((p) => !outside.has(p));
-          const body = readCodexRegion(cur ?? "")[PART];
-          const stamp = state.hashes[hashKey];
-          if (body !== undefined && codexPartHash(body) !== stamp && codexRawPartHash(body) !== stamp) {
-            if (body === skillsConfigBody(written)) return undefined;
-            handEdited = true;
-            return undefined;
-          }
-          return replaceCodexPart(cur ?? "", PART, skillsConfigBody(written));
-        });
-        if (handEdited) {
-          out.needsYou.push({
-            reason_code: "hand_edited",
-            action: `${a.file} has hand edits inside the ${NAME} region (${PART}). Delete that part to let ${NAME} rewrite it, then sync again.`,
-          });
-          continue;
-        }
-        writeOwned(state, a.file, PART, written);
-        writeOwned(state, a.file, HAND, [...handBefore.filter((p) => !inScope(p)), ...a.entries.filter((p) => outside.has(p))]);
-        if (written.length) state.hashes[hashKey] = codexPartHash(skillsConfigBody(written));
+        if (edit.owned.length) state.hashes[hashKey] = codexPartHash(skillsConfigBody(edit.owned));
         else delete state.hashes[hashKey];
-        report(a.file, "codex", before, written, a.scopeId);
-        for (const p of a.entries.filter((x) => outside.has(x) && !handBefore.includes(x))) {
+        report(a.file, "codex", edit.was, edit.owned, a.scopeId);
+        for (const p of edit.kept.filter((x) => !edit.wasKept.includes(x))) {
           out.unchanged.push({ items: [`skill:${folderOf(p)}`], reason_code: "hand_override", reason: `${p} is already disabled by hand in ${a.file}` });
         }
-        for (const p of handBefore.filter((x) => inScope(x) && !a.entries.includes(x) && outside.has(x))) {
-          out.needsYou.push({
-            reason_code: "hand_override_left",
-            action: `${a.file} still disables ${p} by hand, but the policy no longer hides that repo copy; remove it by hand from ${a.file}.`,
-          });
-        }
       } catch (e) {
-        if (e instanceof CodexRegionError) {
-          out.needsYou.push({ reason_code: "hand_edited", action: `${a.file}: ${e.message}. Fix the ${NAME} region by hand or delete it, then sync again.` });
-        } else fail(a.file, e, "codex", a.scopeId);
+        if (e instanceof CodexRegionError) out.needsYou.push(regionAsk(a, e));
+        else fail(a.file, e, "codex", a.scopeId);
       }
     }
   } finally {
