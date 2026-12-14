@@ -1,0 +1,64 @@
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { run } from "../src/cli.js";
+import { installClaudePlugin, setupCli, type Fixture } from "./helpers/cli-fixture.js";
+import { git } from "./helpers/git.js";
+
+// Status reports what a sync would ask the user, for every settings surface sync writes.
+
+let fx: Fixture;
+afterEach(() => fx?.restore());
+
+type Json = { needs_you: { reason_code: string; action: string }[] };
+const cmd = async (...argv: string[]) => JSON.parse((await run([...argv, "--json"], fx.deps)).stdout) as Json;
+const asks = (out: Json, code: string) => out.needs_you.filter((n) => n.reason_code === code).map((n) => n.action);
+
+const BILLING = "github.com/acme/billing-worker";
+const write = (path: string, text: string) => {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, text);
+};
+const jsonText = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
+
+describe("user-scope skill overrides", () => {
+  it("status asks about a value the file holds that sync would not overwrite", async () => {
+    fx = setupCli(`[skills]\npr = { agents = ["claude"], repos = ["${BILLING}"] }\n`);
+    git(fx.billing, "commit", "-q", "--allow-empty", "-m", "init");
+    // Claude reads the checkout's skills through a folder it shares with other agents, so pr stays linked at user scope and is turned off there.
+    mkdirSync(join(fx.billing, ".agents/skills"), { recursive: true });
+    mkdirSync(join(fx.billing, ".claude"), { recursive: true });
+    symlinkSync("../.agents/skills", join(fx.billing, ".claude/skills"), "junction");
+    const settings = join(fx.home, ".claude/settings.json");
+    const held = jsonText({ skillOverrides: { pr: "on" } });
+    write(settings, held);
+
+    const synced = await cmd("sync");
+    const status = await cmd("status");
+
+    expect(asks(synced, "hand_override_conflict")).toHaveLength(1);
+    expect(asks(synced, "hand_override_conflict")[0]).toContain(settings);
+    expect(asks(status, "hand_override_conflict")).toEqual(asks(synced, "hand_override_conflict"));
+    expect(readFileSync(settings, "utf8")).toBe(held);
+  }, 240_000);
+});
+
+describe("checkout plugin overrides", () => {
+  it("status asks about a plugin entry the file sets by hand, as sync does", async () => {
+    const policy = `[plugins]\nbar = { on = [{ agents = { except = ["claude"] } }, { agents = ["claude"], repos = { except = ["${BILLING}"] } }] }\n`;
+    const inventory = `[[plugins]]\nagent = "claude"\nid = "bar@m1"\nname = "bar"\nmarketplace = "m1"\nscope = "user"\nprojects = []\nenabled = true\nskills = []\nmcp = []\n`;
+    fx = setupCli(policy, { "devices/macbook.toml": inventory });
+    installClaudePlugin(fx.home, "bar@m1", []);
+    const local = join(fx.billing, ".claude/settings.local.json");
+    const held = jsonText({ enabledPlugins: { "bar@m1": true } });
+    write(local, held);
+
+    const synced = await cmd("sync");
+    const status = await cmd("status");
+
+    expect(asks(synced, "hand_edited")).toHaveLength(1);
+    expect(asks(synced, "hand_edited")[0]).toContain(local);
+    expect(asks(status, "hand_edited")).toEqual(asks(synced, "hand_edited"));
+    expect(readFileSync(local, "utf8")).toBe(held);
+  }, 240_000);
+});
