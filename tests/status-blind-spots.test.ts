@@ -131,11 +131,30 @@ describe("user-scope plugin planning", () => {
 
     const before = await cmd("status");
     expect(driftText(before)).not.toContain("needs its plugin entries updated");
-    expect(driftText(before)).toContain("has plugin settings");
+    expect(driftText(before)).toContain("needs only");
+    expect(driftText(before)).toContain("not the file");
 
     await cmd("sync");
     const after = await cmd("status");
     expect(asks(after, "config_drift")).toEqual([]);
     expect(readFileSync(user, "utf8")).toBe(held);
+  }, 240_000);
+});
+
+describe("a plugin the policy stops asking for", () => {
+  it("is named in status with the value a sync restores", async () => {
+    const policy = `[plugins]\nbar = { agents = ["codex"] }\n`;
+    fx = setupCli(policy, { "devices/macbook.toml": CODEX_INVENTORY("codex") });
+    const user = join(fx.home, ".codex/config.toml");
+    write(user, `${codexTrust(fx.billing)}[plugins."bar@m1"]\nenabled = false\n`);
+    await cmd("sync");
+    writeFileSync(join(fx.clone, "enplace.toml"), "[plugins]\n");
+
+    const status = await cmd("status");
+    // status names the item, as an observation of where it is now.
+    expect(status.effect).toContainEqual({ item: "plugin:bar", agent: "codex", scope: "user", layer: "config", before: "outdated", after: "outdated", state: "unchanged" });
+    // the dry run previews the value the sync restores.
+    const dry = await cmd("sync", "--dry-run");
+    expect(dry.effect).toContainEqual({ item: "plugin:bar", agent: "codex", scope: "user", layer: "config", before: "outdated", after: "observed", state: "planned" });
   }, 240_000);
 });
