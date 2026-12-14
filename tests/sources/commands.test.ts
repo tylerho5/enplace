@@ -297,6 +297,7 @@ describe("a source with a narrow reach and its skills", { timeout: 120_000 }, ()
     const withoutClone = (await sh("explain", "skill:grilling", "--agent", "claude")).stdout;
     expect(withoutClone).toContain(`source:matt (${up.url}) at ${up.head().slice(0, 7)}`);
     expect(withoutClone).not.toContain("local checkout");
+    expect(withoutClone).toContain(join("pins", up.head(), "skills", "cat", "grilling"));
 
     const localClone = join(fx.home, "code", "matt");
     git(fx.home, "clone", "-q", up.url, localClone);

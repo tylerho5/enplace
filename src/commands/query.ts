@@ -10,6 +10,7 @@ import { parseItemId, USER_SCOPE } from "../policy/types.js";
 import { redactUrl } from "../redact.js";
 import { checkExport, exportPatch, resolveExport } from "../render/exports.js";
 import { shipsFor } from "../ships.js";
+import { sourceCatalog } from "../sources/catalog.js";
 import { planSync, status } from "../status.js";
 import { sync } from "../sync.js";
 import {
@@ -45,13 +46,21 @@ function reason(ws: Workspace, item: string, agent: string, scope: Scope, e: Exp
   else text = `No entry names ${item}, so nothing selects it for ${where}`;
   if (item.startsWith("hook:") && scope.repo !== null) text += ". A hook is delivered to each agent's user-level hooks, so no repo scope has it";
   if (item.startsWith("skill:")) {
-    for (const alias of sourcesOf(ws.policy, item.slice("skill:".length))) {
+    const name = item.slice("skill:".length);
+    const aliases = sourcesOf(ws.policy, name);
+    for (const alias of aliases) {
       const src = ws.policy.sources[alias]!;
       const origin = sourceOrigin(ws, alias);
-      text += sourceMode(ws.policy, alias, agent) === "native"
-        ? `. ${agentLabel(agent)} loads it through the native install of source:${alias} (${origin})`
-        : `. It comes from source:${alias} (${origin}) at ${src.pin.slice(0, 7)}${src.follow ? `, which follows ${src.ref}` : ""}`;
+      if (sourceMode(ws.policy, alias, agent) === "native") {
+        text += `. ${agentLabel(agent)} loads it through the native install of source:${alias} (${origin})`;
+        continue;
+      }
+      text += `. It comes from source:${alias} (${origin}) at ${src.pin.slice(0, 7)}${src.follow ? `, which follows ${src.ref}` : ""}`;
+      const dir = sourceCatalog(ws.policy)[alias]?.skills.get(name);
+      if (dir) text += `. Its files are in ${dir}`;
     }
+    const dir = aliases.length ? undefined : ws.library.get(name);
+    if (dir) text += `. Its files are in ${dir}`;
   }
   return text + externalNote(ws, item);
 }
