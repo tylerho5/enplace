@@ -556,13 +556,13 @@ const conflicts = (a: JsonOverride, edit: JsonEdit): NeedsYou[] =>
 const differs = (x: string[], y: string[]) => JSON.stringify([...x].sort()) !== JSON.stringify([...y].sort());
 
 // Status asks the file what a sync would do to it: whether that writes the file or changes what enplace records about it, and what it asks the user.
-export function inspectJson(a: JsonOverride, state: State, text: string | null): { pending: boolean; needsYou: NeedsYou[] } {
+export function inspectJson(a: JsonOverride, state: State, text: string | null): { pending: boolean; writes: boolean; needsYou: NeedsYou[] } {
   const edit = editJson(a, state);
   try {
     const next = edit.transform(text);
-    return { pending: next !== undefined || differs(edit.owned, edit.was) || differs(edit.kept, edit.wasKept), needsYou: conflicts(a, edit) };
+    return { pending: next !== undefined || differs(edit.owned, edit.was) || differs(edit.kept, edit.wasKept), writes: next !== undefined, needsYou: conflicts(a, edit) };
   } catch {
-    return { pending: true, needsYou: [] };
+    return { pending: true, writes: true, needsYou: [] };
   }
 }
 

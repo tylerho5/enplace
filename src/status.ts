@@ -61,8 +61,8 @@ async function checkOverride(a: OverrideAction, state: State): Promise<{ wait: b
       // absent: a sync would create it
     }
     if (a.kind === "json") {
-      const { pending, needsYou } = inspectJson(a, state, text);
-      return { wait: pending, writes: pending, needsYou };
+      const { pending, writes, needsYou } = inspectJson(a, state, text);
+      return { wait: pending, writes, needsYou };
     }
     const { pending, writes, needsYou } = await inspectPlugin(a, state, text);
     return { wait: pending, writes, needsYou };
@@ -236,8 +236,13 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
           const [seen, now] = checked(wait, ["outdated", "outdated"], [settled, settled]);
           out.effect.push({ item: w.item, agent: a.agent, scope, layer: "config", before: seen, after: now, state: "unchanged" });
         }
-        // A file whose entries already match still needs a sync when enplace has not recorded them yet.
-        if (wait) drift.push(writes ? `${a.file} needs its plugin entries updated` : `${a.file} has plugin settings ${NAME} has not recorded; run sync`);
+        // A restore puts the value the file had before enplace touched it back.
+        for (const r of a.restore) {
+          const [seen, now] = checked(wait, ["outdated", "outdated"], ["observed", "observed"]);
+          out.effect.push({ item: r.item, agent: a.agent, scope, layer: "config", before: seen, after: now, state: "unchanged" });
+        }
+        // A file whose entries already match still needs a sync when only enplace's record of it changes.
+        if (wait) drift.push(writes ? `${a.file} needs its plugin entries updated` : `${a.file} needs only ${NAME}'s record of it updated, not the file; run sync`);
         continue;
       }
       const agent = a.kind === "codex" ? "codex"
@@ -248,7 +253,7 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
         const [seen, now] = checked(wait, on ? HIDDEN : SHOWN, on ? SHOWN : HIDDEN);
         out.effect.push({ item: `${a.kind === "json" ? a.item ?? "skill" : "skill"}:${entry}`, agent, scope, layer: "config", before: seen, after: now, state: "unchanged" });
       }
-      if (wait) drift.push(`${a.file} needs its overrides updated`);
+      if (wait) drift.push(writes ? `${a.file} needs its overrides updated` : `${a.file} needs only ${NAME}'s record of it updated, not the file; run sync`);
     }
   };
   await checkActions(planUserOverrides(policy, state, ctx.env), "user");
@@ -448,11 +453,12 @@ export async function planSync(deps: SyncDeps, opts: { scope: "here" | "all"; wi
   const checkActions = async (actions: OverrideAction[], scope: string) => {
     for (const a of actions) {
       if (a.kind === "exclude") continue;
-      const { wait, needsYou } = await checkOverride(a, state);
+      const { wait, writes, needsYou } = await checkOverride(a, state);
       out.needsYou.push(...needsYou);
       if (!wait) continue;
       if (a.kind === "plugin") {
-        for (const w of a.want) row(w.item, a.agent, scope, "config", "outdated", w.on ? "enabled" : "disabled");
+        for (const w of a.want) row(w.item, a.agent, scope, "config", "outdated", writes ? (w.on ? "enabled" : "disabled") : "outdated");
+        for (const r of a.restore) row(r.item, a.agent, scope, "config", "outdated", "observed");
         continue;
       }
       const agent = a.kind === "codex" ? "codex"
