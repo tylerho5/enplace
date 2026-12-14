@@ -10,9 +10,11 @@ import { git } from "./helpers/git.js";
 let fx: Fixture;
 afterEach(() => fx?.restore());
 
-type Json = { needs_you: { reason_code: string; action: string }[] };
+type Json = { needs_you: { reason_code: string; action: string }[]; unchanged: { items: string[]; reason_code: string; reason: string }[] };
 const cmd = async (...argv: string[]) => JSON.parse((await run([...argv, "--json"], fx.deps)).stdout) as Json;
 const asks = (out: Json, code: string) => out.needs_you.filter((n) => n.reason_code === code).map((n) => n.action);
+// The files status names as drifted, which is where a pending render says what it would rewrite.
+const driftText = (out: Json) => out.unchanged.filter((u) => u.reason_code === "config_drift").map((u) => u.reason).join("; ");
 
 const BILLING = "github.com/acme/billing-worker";
 const write = (path: string, text: string) => {
@@ -20,6 +22,9 @@ const write = (path: string, text: string) => {
   writeFileSync(path, text);
 };
 const jsonText = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
+const codexTrust = (dir: string) => `[projects.${JSON.stringify(dir)}]\ntrust_level = "trusted"\n`;
+const CODEX_INVENTORY = (agent: string) =>
+  `[[plugins]]\nagent = "${agent}"\nid = "bar@m1"\nname = "bar"\nmarketplace = "m1"\nscope = "user"\nprojects = []\nenabled = true\nskills = []\nmcp = []\n`;
 
 describe("user-scope skill overrides", () => {
   it("status asks about a value the file holds that sync would not overwrite", async () => {
@@ -60,5 +65,45 @@ describe("checkout plugin overrides", () => {
     expect(asks(synced, "hand_edited")[0]).toContain(local);
     expect(asks(status, "hand_edited")).toEqual(asks(synced, "hand_edited"));
     expect(readFileSync(local, "utf8")).toBe(held);
+  }, 240_000);
+});
+
+describe("checkout codex plugin overrides", () => {
+  it("status reports no drift once sync has settled the lever in the checkout", async () => {
+    const policy = `[plugins]\nbar = { on = [{ agents = { except = ["codex"] } }, { agents = ["codex"], repos = { except = ["${BILLING}"] } }] }\n`;
+    fx = setupCli(policy, { "devices/macbook.toml": CODEX_INVENTORY("codex") });
+    write(join(fx.home, ".codex/config.toml"), `${codexTrust(fx.billing)}[plugins."bar@m1"]\nenabled = true\n`);
+
+    await cmd("sync");
+    const file = join(fx.billing, ".codex/config.toml");
+    const settled = readFileSync(file, "utf8");
+    expect(settled).toContain("enabled = false");
+
+    const status = await cmd("status");
+
+    expect(asks(status, "config_drift")).toEqual([]);
+    expect(driftText(status)).not.toContain(file);
+    expect(readFileSync(file, "utf8")).toBe(settled);
+  }, 240_000);
+});
+
+describe("user-scope plugin overrides", () => {
+  it("status asks about a user-scope entry a sync would rewrite", async () => {
+    const policy = `[plugins]\nbar = { agents = ["codex"] }\n`;
+    fx = setupCli(policy, { "devices/macbook.toml": CODEX_INVENTORY("codex") });
+    const user = join(fx.home, ".codex/config.toml");
+    write(user, `${codexTrust(fx.billing)}[plugins."bar@m1"]\nenabled = false\n`);
+
+    const before = await cmd("status");
+    expect(driftText(before)).toContain(user);
+
+    await cmd("sync");
+    const settled = readFileSync(user, "utf8");
+    expect(settled).toContain("enabled = true");
+
+    const after = await cmd("status");
+    expect(asks(after, "config_drift")).toEqual([]);
+    expect(driftText(after)).not.toContain(user);
+    expect(readFileSync(user, "utf8")).toBe(settled);
   }, 240_000);
 });
