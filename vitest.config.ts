@@ -10,7 +10,7 @@ export default defineConfig({
     maxWorkers: 3,
     testTimeout: 20_000,
     hookTimeout: 30_000,
-    globalSetup: ["tests/helpers/build.ts"],
+    globalSetup: ["tests/helpers/build.ts", "tests/helpers/temp-root.ts"],
     setupFiles: ["tests/helpers/isolate-home.ts"],
   },
 });
