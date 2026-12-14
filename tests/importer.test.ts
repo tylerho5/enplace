@@ -79,7 +79,7 @@ function fixture() {
   git(deck(), "commit", "-q", "-m", "team copy");
   link(join(lib(), "datadog-search"), join(deck(), ".pi/skills/datadog-search"));
   write(join(deck(), ".pi/settings.json"), `{\n  "skills": ["!pr"]\n}\n`);
-  write(join(home, ".codex/config.toml"), `model = "m"\n\n[[skills.config]]\npath = "${join(copy, "SKILL.md")}"\nenabled = false\n`);
+  write(join(home, ".codex/config.toml"), `model = "m"\n\n[[skills.config]]\npath = ${JSON.stringify(join(copy, "SKILL.md"))}\nenabled = false\n`);
 
   const exa = { command: "npx", args: ["-y", "exa-mcp", `${home}/exa.json`], env: { EXA_API_KEY: "secret-value" } };
   const projects: Record<string, unknown> = {};

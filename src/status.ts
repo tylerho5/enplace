@@ -15,11 +15,11 @@ import { fmtPolicy } from "./policy/edit.js";
 import { everywhere, sameReach } from "./policy/reach.js";
 import { effective, entryName, entryRef, expandItems, explain, sourceMode } from "./policy/resolve.js";
 import { NATIVE_AGENTS, parseItemId, type Policy } from "./policy/types.js";
-import { inside, planLinks, type Action } from "./render/links.js";
+import { planLinks, type Action } from "./render/links.js";
 import { planExports, type ExportState } from "./render/exports.js";
 import { renderManagedHooks } from "./hooks/managed/render.js";
 import { planMcp, previewMcp } from "./render/mcp.js";
-import { inspectJson, inspectPlugin, planOverrides, planUserOverrides, readOwned, type OverrideAction } from "./render/overrides.js";
+import { inspectCodex, inspectJson, inspectPlugin, planOverrides, planUserOverrides, type OverrideAction } from "./render/overrides.js";
 import { planPlugins } from "./render/plugins.js";
 import { pluginStates } from "./render/plugin-state.js";
 import { dirtyPaths } from "./repo.js";
@@ -53,23 +53,22 @@ function pendingLink(a: Action, state: State): boolean {
 
 async function checkOverride(a: OverrideAction, state: State): Promise<{ wait: boolean; writes: boolean; needsYou: NeedsYou[] }> {
   if (a.kind === "exclude") return { wait: false, writes: false, needsYou: [] };
-  if (a.kind === "json" || a.kind === "plugin") {
-    let text: string | null = null;
-    try {
-      text = readFileSync(a.file, "utf8");
-    } catch {
-      // absent: a sync would create it
-    }
-    if (a.kind === "json") {
-      const { pending, writes, needsYou } = inspectJson(a, state, text);
-      return { wait: pending, writes, needsYou };
-    }
+  let text: string | null = null;
+  try {
+    text = readFileSync(a.file, "utf8");
+  } catch {
+    // absent: a sync would create it
+  }
+  if (a.kind === "json") {
+    const { pending, writes, needsYou } = inspectJson(a, state, text);
+    return { wait: pending, writes, needsYou };
+  }
+  if (a.kind === "plugin") {
     const { pending, writes, needsYou } = await inspectPlugin(a, state, text);
     return { wait: pending, writes, needsYou };
   }
-  const mine = [...readOwned(state, a.file, "skills-config"), ...readOwned(state, a.file, "skills-config-hand")].filter((p) => a.scope.some((w) => inside(w, p)));
-  const wait = JSON.stringify(mine.sort()) !== JSON.stringify([...new Set(a.entries)].sort());
-  return { wait, writes: wait, needsYou: [] };
+  const { pending, needsYou } = inspectCodex(a, state, text);
+  return { wait: pending, writes: pending, needsYou };
 }
 
 // A7: the observed state of a checked location. Status writes nothing, so both ends are the observation.

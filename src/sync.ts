@@ -102,6 +102,8 @@ export interface RenderOutcome {
 const STAGES: Stage[] = ["pull", "intake", "capture", "external", "commit", "render", "journal"];
 const WRITABLE: PullState[] = ["ok", "ahead", "offline", "fetch_failed"];
 const DEDUPED = new Set(["definition_conflict", "managed_field_changed"]);
+// The asks that mean one file's write failed; a hand-entry ask still lets the rest of the render land.
+const WRITE_FAILURES = new Set(["tracked_path", "tracked_check_failed", "override_failed", "overlay_hand_edited", "hand_edited"]);
 
 export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
@@ -827,7 +829,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
           out.changed.push(...res.changed);
           if (res.changed.length) touched.add(a.file);
           const scope = `repo:${co.identity ?? co.path}`;
-          const failed = res.needsYou.find((n) => n.action.includes(a.file));
+          const failed = res.needsYou.find((n) => WRITE_FAILURES.has(n.reason_code));
           if (failed) {
             out.render.push({ destination: a.file, agent, scope, layer: "config", before: "unchanged", after: "unchanged", state: "failed", reason_code: failed.reason_code });
             return;

@@ -111,7 +111,7 @@ describe("personal copy wins", () => {
     library(["pr"]);
     repoCopy("pr");
     commitAll();
-    const hand = `[[skills.config]]\npath = "${join(repo, ".agents/skills/pr/SKILL.md")}"\nenabled = false\n`;
+    const hand = `[[skills.config]]\npath = ${JSON.stringify(join(repo, ".agents/skills/pr/SKILL.md"))}\nenabled = false\n`;
     write(codexFile, hand);
     const codex = (cs: { summary: string }[]) => cs.filter((c) => c.summary.includes(codexFile));
     const added = await run(everywhere(["pr"]));

@@ -239,9 +239,10 @@ export const skillsConfigBody = (skillMdPaths: string[]): string =>
   [...new Set(skillMdPaths)].sort().map((p) => `[[skills.config]]\npath = ${JSON.stringify(p)}\nenabled = false`).join("\n\n");
 
 type SkillsConfig = { skills?: { config?: { path?: unknown; enabled?: unknown }[] } };
-const disabledPaths = (text: string): string[] =>
+const skillPaths = (text: string, enabled: boolean): string[] =>
   ((parseTomlText(text) as SkillsConfig).skills?.config ?? [])
-    .filter((c) => c.enabled === false && typeof c.path === "string").map((c) => c.path as string);
+    .filter((c) => c.enabled === enabled && typeof c.path === "string").map((c) => c.path as string);
+const disabledPaths = (text: string) => skillPaths(text, false);
 
 // [[skills.config]] enabled = false entries written by hand, outside the managed region.
 export function disabledOutsideRegion(text: string): string[] {
@@ -249,6 +250,9 @@ export function disabledOutsideRegion(text: string): string[] {
   const mine = new Set(part ? disabledPaths(part) : []);
   return disabledPaths(text).filter((p) => !mine.has(p));
 }
+
+// Codex applies [[skills.config]] entries in file order and the last for a path wins, so an enabled one outside the region contradicts ours.
+export const enabledOutsideRegion = (text: string): string[] => skillPaths(text, true);
 
 const tomlKey = (k: string) => (/^[A-Za-z0-9_-]+$/.test(k) ? k : JSON.stringify(k));
 const tomlValue = (v: unknown): string => {
