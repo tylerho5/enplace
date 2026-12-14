@@ -51,8 +51,7 @@ describe("a Codex region whose body no longer matches what enplace wrote", () =>
     expect(readFileSync(config(), "utf8")).toBe(edited);
   }, 240_000);
 
-  it("is the same ask when the region's markers are malformed", async () => {
-    setup();
+  it("is the same ask when the region's markers are malformed", async () => {    setup();
     git(fx.billing, "commit", "-q", "--allow-empty", "-m", "init");
     const broken = "# enplace managed region begin\n";
     write(config(), broken);
@@ -65,10 +64,23 @@ describe("a Codex region whose body no longer matches what enplace wrote", () =>
     expect(drift(status)).toEqual([]);
     expect(readFileSync(config(), "utf8")).toBe(broken);
   }, 240_000);
+
+  it("is not what a plugins table codex left inside the region looks like to status", async () => {
+    setup();
+    await cmd("sync");
+    const text = readFileSync(config(), "utf8");
+    const edited = text.replace("# enplace managed region end", `[plugins."x@m"]\nenabled = true\n# enplace managed region end`);
+    expect(edited).not.toBe(text);
+    writeFileSync(config(), edited);
+
+    const status = await cmd("status");
+
+    expect(asks(status, "hand_edited")).toEqual([]);
+    expect(drift(status)).toEqual([]);
+  }, 240_000);
 });
 
-describe("a Codex entry outside the region that enables a skill the policy hides", () => {
-  it("is a hand_override_conflict from both sync and status, with no second entry for the path", async () => {
+describe("a Codex entry outside the region that enables a skill the policy hides", () => {  it("is a hand_override_conflict from both sync and status, with no second entry for the path", async () => {
     setup();
     const held = entry(repoCopy(), true);
     write(config(), held);
@@ -99,5 +111,18 @@ describe("a Codex entry outside the region that enables a skill the policy hides
     expect(drift(status)).toEqual([]);
     expect(holds(repoCopy())).toBe(1);
     expect(readFileSync(config(), "utf8")).toContain(outside);
+  }, 240_000);
+
+  it("does not report the sync that writes the region as a failed render", async () => {
+    setup();
+    await cmd("sync");
+    writeFileSync(config(), `${readFileSync(config(), "utf8")}\n${entry(repoCopy(), true)}`);
+
+    const synced = (await cmd("sync")) as Json & { status: string; effect: { agent: string; state: string }[] };
+
+    expect(asks(synced, "hand_override_conflict")).toHaveLength(1);
+    // The write landed, so the sync still reports what it applied for Codex.
+    expect(synced.effect.filter((e) => e.agent === "codex" && e.state === "applied")).not.toEqual([]);
+    expect(synced.status).not.toBe("failed");
   }, 240_000);
 });
