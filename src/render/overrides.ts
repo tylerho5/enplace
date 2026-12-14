@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import {
   CodexRegionError, codexPartHash, codexRawPartHash, disabledOutsideRegion, enabledOutsideRegion, PLUGINS_PART, pluginsBody, readCodexPlugins, readCodexRegion,
-  replaceCodexPart, setCodexPluginEnabled, SKILLS_PART, skillsConfigBody,
+  repairCodexRegion, replaceCodexPart, setCodexPluginEnabled, SKILLS_PART, skillsConfigBody,
 } from "../agents/codex.js";
 import { activeAgents, loadRegistry, projectTrusted, type AgentDef, type Env, type PluginToggleLever } from "../agents/registry.js";
 import { readMcpJson } from "../agents/pi.js";
@@ -629,8 +629,10 @@ const regionAsk = (a: CodexOverride, e: CodexRegionError): NeedsYou => ({
 export function inspectCodex(a: CodexOverride, state: State, text: string | null): { pending: boolean; needsYou: NeedsYou[] } {
   const edit = editCodex(a, state);
   try {
-    const next = edit.transform(text);
-    const pending = (next !== undefined && next !== (text ?? "")) || differs(edit.owned, edit.was) || differs(edit.hand, edit.wasKept);
+    // sync moves `codex plugin add` tables out of the region in its capture stage, so status judges the file sync would render.
+    const repaired = text === null ? null : repairCodexRegion(text, readOwned(state, a.file, PLUGINS_PART))?.text ?? text;
+    const next = edit.transform(repaired);
+    const pending = (next !== undefined && next !== (repaired ?? "")) || differs(edit.owned, edit.was) || differs(edit.hand, edit.wasKept);
     return { pending: !edit.handEdited && pending, needsYou: codexAsks(a, edit) };
   } catch (e) {
     return e instanceof CodexRegionError ? { pending: false, needsYou: [regionAsk(a, e)] } : { pending: true, needsYou: [] };

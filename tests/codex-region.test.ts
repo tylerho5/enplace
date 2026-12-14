@@ -51,7 +51,8 @@ describe("a Codex region whose body no longer matches what enplace wrote", () =>
     expect(readFileSync(config(), "utf8")).toBe(edited);
   }, 240_000);
 
-  it("is the same ask when the region's markers are malformed", async () => {    setup();
+  it("is the same ask when the region's markers are malformed", async () => {
+    setup();
     git(fx.billing, "commit", "-q", "--allow-empty", "-m", "init");
     const broken = "# enplace managed region begin\n";
     write(config(), broken);
@@ -80,7 +81,8 @@ describe("a Codex region whose body no longer matches what enplace wrote", () =>
   }, 240_000);
 });
 
-describe("a Codex entry outside the region that enables a skill the policy hides", () => {  it("is a hand_override_conflict from both sync and status, with no second entry for the path", async () => {
+describe("a Codex entry outside the region that enables a skill the policy hides", () => {
+  it("is a hand_override_conflict from both sync and status, with no second entry for the path", async () => {
     setup();
     const held = entry(repoCopy(), true);
     write(config(), held);
