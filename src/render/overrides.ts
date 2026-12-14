@@ -848,6 +848,7 @@ async function editPlugin(a: PluginAction, state: State): Promise<PluginEdit> {
         return undefined;
       }
       const next = replaceCodexPart(raw, PLUGINS_PART, body);
+      if (next === (cur ?? "")) return undefined;
       return next.trim() === "" && cur !== null && !a.overlay ? null : next;
     }
     const { base, doc } = objectDoc(cur);
@@ -913,6 +914,16 @@ const pluginAsks = (a: PluginAction, edit: PluginEdit): NeedsYou[] =>
 
 // Status asks the file what a sync would do to it: whether that writes the file or changes what enplace records about it, and what it asks the user.
 export async function inspectPlugin(a: PluginAction, state: State, text: string | null): Promise<{ pending: boolean; needsYou: NeedsYou[] }> {
+  // A user-scope file has no region of enplace's, so userDoc decides it and no checkout overlay is in play.
+  if (!a.checkout) {
+    try {
+      const edit = editPluginUser(a, state, text);
+      // Every prior is a write of what enplace records, because editPluginUser skips the ones already recorded.
+      return { pending: edit.text !== undefined || edit.priors.size > 0, needsYou: [] };
+    } catch {
+      return { pending: true, needsYou: [] };
+    }
+  }
   try {
     const edit = await editPlugin(a, state);
     const next = edit.transform(text);
@@ -1014,49 +1025,59 @@ function userDoc(lever: PluginAction["lever"], cur: string | null): UserDoc {
   };
 }
 
-async function applyPluginUser(a: PluginAction, state: State, out: OverrideResult) {
+interface UserEdit {
+  // what sync writes, undefined for no write
+  text: string | undefined;
+  // what enplace records about each id afterwards: a prior, or null to forget it
+  priors: Map<string, Prior | null>;
+  events: [string, Val, Val][];
+  notes: Unchanged[];
+}
+
+// The one place that decides what a sync does with a user-scope plugin file. Sync writes `text` and records `priors`; status reads the same answer without writing.
+function editPluginUser(a: PluginAction, state: State, cur: string | null): UserEdit {
   const label = agentLabel(a.agent);
   const priors = new Map<string, Prior | null>();
-  let events: [string, Val, Val][] = [];
-  let notes: Unchanged[] = [];
-  await editFile(a.file, (cur) => {
-    priors.clear();
-    events = [];
-    notes = [];
-    const doc = userDoc(a.lever, cur);
-    for (const w of a.want) {
-      const now = doc.get(w.id);
-      if (!now.present) {
-        notes.push({ items: [w.item], reason_code: "not_installed_here", reason: `${w.item} is not in ${a.file}, so ${NAME} left ${label} as it is on this device` });
-        continue;
-      }
-      const prior = readPrior(state, a.agent, w.id);
-      if (now.value !== w.on) {
-        doc.turn(w.id, w.on, prior);
-        events.push([w.id, prior ? prior.wrote : null, w.on]);
-      } else if (prior?.wrote === w.on) continue;
-      priors.set(w.id, { ...(prior ?? { value: now.value, ...(now.entry !== undefined ? { entry: now.entry } : {}) }), wrote: w.on });
+  const events: [string, Val, Val][] = [];
+  const notes: Unchanged[] = [];
+  const doc = userDoc(a.lever, cur);
+  for (const w of a.want) {
+    const now = doc.get(w.id);
+    if (!now.present) {
+      notes.push({ items: [w.item], reason_code: "not_installed_here", reason: `${w.item} is not in ${a.file}, so ${NAME} left ${label} as it is on this device` });
+      continue;
     }
-    for (const r of a.restore) {
-      const prior = readPrior(state, a.agent, r.id);
-      if (!prior) continue;
-      priors.set(r.id, null);
-      const now = doc.get(r.id);
-      if (!now.present || prior.value === prior.wrote) continue;
-      if (now.value === prior.wrote) {
-        doc.restore(r.id, prior);
-        events.push([r.id, prior.wrote, null]);
-      } else {
-        notes.push({ items: [r.item], reason_code: "hand_override", reason: `${r.item} was changed in ${label} after ${NAME} set it, so ${NAME} left it as it is in ${a.file}` });
-      }
+    const prior = readPrior(state, a.agent, w.id);
+    if (now.value !== w.on) {
+      doc.turn(w.id, w.on, prior);
+      events.push([w.id, prior ? prior.wrote : null, w.on]);
+    } else if (prior?.wrote === w.on) continue;
+    priors.set(w.id, { ...(prior ?? { value: now.value, ...(now.entry !== undefined ? { entry: now.entry } : {}) }), wrote: w.on });
+  }
+  for (const r of a.restore) {
+    const prior = readPrior(state, a.agent, r.id);
+    if (!prior) continue;
+    priors.set(r.id, null);
+    const now = doc.get(r.id);
+    if (!now.present || prior.value === prior.wrote) continue;
+    if (now.value === prior.wrote) {
+      doc.restore(r.id, prior);
+      events.push([r.id, prior.wrote, null]);
+    } else {
+      notes.push({ items: [r.item], reason_code: "hand_override", reason: `${r.item} was changed in ${label} after ${NAME} set it, so ${NAME} left it as it is in ${a.file}` });
     }
-    for (const id of a.drop) priors.set(id, null);
-    return doc.text();
-  });
-  for (const [id, p] of priors) {
+  }
+  for (const id of a.drop) priors.set(id, null);
+  return { text: doc.text(), priors, events, notes };
+}
+
+async function applyPluginUser(a: PluginAction, state: State, out: OverrideResult) {
+  let edit: UserEdit = { text: undefined, priors: new Map(), events: [], notes: [] };
+  await editFile(a.file, (cur) => (edit = editPluginUser(a, state, cur)).text);
+  for (const [id, p] of edit.priors) {
     if (p) state.keys[priorKey(a.agent, id)] = JSON.stringify(p);
     else delete state.keys[priorKey(a.agent, id)];
   }
-  for (const [id, before, after] of events) reportPlugin(out, a, id, before, after);
-  out.unchanged.push(...notes);
+  for (const [id, before, after] of edit.events) reportPlugin(out, a, id, before, after);
+  out.unchanged.push(...edit.notes);
 }

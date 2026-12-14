@@ -246,6 +246,13 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
     }
   };
   await checkActions(planUserOverrides(policy, state, ctx.env), "user");
+  // sync plans the user scope's plugin files in the same pass as each checkout's, and status plans only a full sync.
+  if (ctx.opts.scope === "all") {
+    const user = await planPlugins({ policy, inventory: plugins.inventory, registry, agents, state, checkout: null, env: ctx.env });
+    out.needsYou.push(...user.needsYou);
+    out.unchanged.push(...user.unchanged);
+    await checkActions(user.actions, "user");
+  }
   for (const co of checkouts) {
     const ov = await planOverrides(policy, scoped, co, state, ctx.env, plugins);
     const pl = await planPlugins({ policy, inventory: plugins.inventory, registry, agents, state, checkout: co, env: ctx.env });
