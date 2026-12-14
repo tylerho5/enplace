@@ -790,30 +790,41 @@ function reportPlugin(out: OverrideResult, a: PluginAction, id: string, before: 
   out.outcomes.push({ item, agent: a.agent, scope: a.scope, layer: "config", before: onOff(before), after: onOff(after), state: "applied", file: a.file });
 }
 
-async function applyPluginCheckout(a: PluginAction, state: State, out: OverrideResult) {
+interface PluginEdit {
+  transform: (cur: string | null) => string | null | undefined;
+  owned: string[];
+  keep: string[];
+  wanted: Map<string, PluginWant>;
+  hashKey: string;
+  // set by transform
+  before: Map<string, Val>;
+  mine: PluginWant[];
+  hand: PluginWant[];
+  placed: PluginWant[];
+  handEdited: boolean;
+}
+
+// The one place that decides what a sync does with a checkout plugin file. Sync writes what transform returns, and status compares it with the file.
+async function editPlugin(a: PluginAction, state: State): Promise<PluginEdit> {
   const key = PLUGIN_KEY[a.lever];
   const owned = readOwned(state, a.file, key);
   const keep = a.keep.filter((id) => owned.includes(id));
   const wanted = new Map(a.want.map((w) => [w.id, w]));
-  let before = new Map<string, Val>();
-  let mine: PluginWant[] = [];
-  let hand: PluginWant[] = [];
-  let handEdited = false;
   const hashKey = `codex:${a.file}:${PLUGINS_PART}`;
   // Under an overlay an entry the repo's version has is the repo's: enplace may change it, and undo copies it back.
   const baseText = a.overlay ? await blobText(a.overlay.worktree, a.overlay.base) : null;
   if (a.overlay && baseText === null) throw new Error(`could not read the repo's version of ${a.file}`);
-  // codex entries enplace sets in place, outside its region
-  let placed: PluginWant[] = [];
-  // An entry the file already had, and enplace did not write, stays the user's.
-  const claim = (present: boolean, w: PluginWant, equal: boolean, repos = false) => {
-    if (owned.includes(w.id) || !present || repos) mine.push(w);
-    else if (!equal) hand.push(w);
-  };
-  await editFile(a.file, (cur) => {
-    mine = [];
-    hand = [];
-    placed = [];
+  const edit: PluginEdit = { transform: () => undefined, owned, keep, wanted, hashKey, before: new Map(), mine: [], hand: [], placed: [], handEdited: false };
+  edit.transform = (cur) => {
+    // codex entries enplace sets in place, outside its region
+    const mine: PluginWant[] = (edit.mine = []);
+    const hand: PluginWant[] = (edit.hand = []);
+    const placed: PluginWant[] = (edit.placed = []);
+    // An entry the file already had, and enplace did not write, stays the user's.
+    const claim = (present: boolean, w: PluginWant, equal: boolean, repos = false) => {
+      if (owned.includes(w.id) || !present || repos) mine.push(w);
+      else if (!equal) hand.push(w);
+    };
     if (a.lever === "codex-plugins") {
       let raw = cur ?? "";
       const part = readCodexRegion(raw)[PLUGINS_PART];
@@ -821,7 +832,7 @@ async function applyPluginCheckout(a: PluginAction, state: State, out: OverrideR
       const all = readCodexPlugins(raw);
       const baseDoc = baseText === null ? {} : readCodexPlugins(baseText);
       const repos = (id: string) => id in baseDoc && !(id in inPart);
-      before = new Map(owned.map((id) => [id, bool((a.overlay ? all : inPart)[id]?.enabled)]));
+      edit.before = new Map(owned.map((id) => [id, bool((a.overlay ? all : inPart)[id]?.enabled)]));
       for (const w of a.want) {
         const outside = w.id in all && !(w.id in inPart);
         if (!outside) mine.push(w);
@@ -833,7 +844,7 @@ async function applyPluginCheckout(a: PluginAction, state: State, out: OverrideR
       const body = pluginsBody(mine);
       const stamp = state.hashes[hashKey];
       if (part !== undefined && codexPartHash(part) !== stamp && codexRawPartHash(part) !== stamp) {
-        if (codexPartHash(part) !== codexPartHash(body)) handEdited = true;
+        if (codexPartHash(part) !== codexPartHash(body)) edit.handEdited = true;
         return undefined;
       }
       const next = replaceCodexPart(raw, PLUGINS_PART, body);
@@ -847,7 +858,7 @@ async function applyPluginCheckout(a: PluginAction, state: State, out: OverrideR
       if (had !== undefined && !isObj(had)) throw new Error(`${key} is not an object`);
       const map: Record<string, unknown> = { ...(had ?? {}) };
       const repoMap = isObj(baseDoc[key]) ? (baseDoc[key] as Record<string, unknown>) : {};
-      before = new Map(owned.map((id) => [id, bool(map[id])]));
+      edit.before = new Map(owned.map((id) => [id, bool(map[id])]));
       for (const id of owned) {
         if (wanted.has(id) || keep.includes(id)) continue;
         if (id in repoMap) map[id] = repoMap[id];
@@ -863,7 +874,7 @@ async function applyPluginCheckout(a: PluginAction, state: State, out: OverrideR
     let list: unknown[] = [...((had as unknown[] | undefined) ?? [])];
     const repoList = Array.isArray(baseDoc[key]) ? (baseDoc[key] as unknown[]) : [];
     const repoEntry = (id: string) => repoList.find((e) => piSource(e) === id);
-    before = new Map(owned.map((id) => {
+    edit.before = new Map(owned.map((id) => {
       const e = list.find((x) => piSource(x) === id);
       return [id, e === undefined ? null : a.overlay ? !isPiOff(e, id) : false];
     }));
@@ -883,12 +894,44 @@ async function applyPluginCheckout(a: PluginAction, state: State, out: OverrideR
     }
     if (JSON.stringify(had ?? []) === JSON.stringify(list)) return undefined;
     return withMember(cur, base, doc, key, list.length ? list : undefined, mayRemove);
-  }, a.overlay ? { overlay: overlayWriter(state, a.file, a.overlay) } : {});
-  if (handEdited) {
-    out.needsYou.push({
+  };
+  return edit;
+}
+
+const pluginAsks = (a: PluginAction, edit: PluginEdit): NeedsYou[] =>
+  edit.handEdited
+    ? [{
       reason_code: "hand_edited", agent: a.agent, scope: a.scope,
       action: `${a.file} has hand edits inside the ${NAME} region (${PLUGINS_PART}). Delete that part to let ${NAME} rewrite it, then sync again.`,
-    });
+    }]
+    : edit.hand.length
+      ? [{
+        reason_code: "hand_edited", agent: a.agent, scope: a.scope,
+        action: `${a.file} already sets ${edit.hand.map((w) => w.item).join(", ")} by hand, so ${NAME} left it. Remove that entry or change the policy, then sync again.`,
+      }]
+      : [];
+
+// Status asks the file what a sync would do to it: whether that writes the file or changes what enplace records about it, and what it asks the user.
+export async function inspectPlugin(a: PluginAction, state: State, text: string | null): Promise<{ pending: boolean; needsYou: NeedsYou[] }> {
+  try {
+    const edit = await editPlugin(a, state);
+    const next = edit.transform(text);
+    const now = [...edit.mine, ...edit.placed].map((w) => w.id);
+    return { pending: !edit.handEdited && (next !== undefined || differs([...now, ...edit.keep], edit.owned)), needsYou: pluginAsks(a, edit) };
+  } catch {
+    return { pending: true, needsYou: [] };
+  }
+}
+
+async function applyPluginCheckout(a: PluginAction, state: State, out: OverrideResult) {
+  const edit = await editPlugin(a, state);
+  const { owned, keep, wanted, hashKey } = edit;
+  const key = PLUGIN_KEY[a.lever];
+  await editFile(a.file, edit.transform, a.overlay ? { overlay: overlayWriter(state, a.file, a.overlay) } : {});
+  const { mine, placed } = edit;
+  const asks = pluginAsks(a, edit);
+  if (edit.handEdited) {
+    out.needsYou.push(...asks);
     return;
   }
   const region = mine.map((w) => w.id);
@@ -904,14 +947,9 @@ async function applyPluginCheckout(a: PluginAction, state: State, out: OverrideR
   }
   if (!ownsAny(state, a.file)) delete state.keys[`exclude:${a.file}`];
   for (const id of [...new Set([...owned, ...now])].filter((id) => !keep.includes(id)).sort()) {
-    reportPlugin(out, a, id, owned.includes(id) ? before.get(id) ?? null : null, now.includes(id) ? wanted.get(id)!.on : null);
+    reportPlugin(out, a, id, owned.includes(id) ? edit.before.get(id) ?? null : null, now.includes(id) ? wanted.get(id)!.on : null);
   }
-  if (hand.length) {
-    out.needsYou.push({
-      reason_code: "hand_edited", agent: a.agent, scope: a.scope,
-      action: `${a.file} already sets ${hand.map((w) => w.item).join(", ")} by hand, so ${NAME} left it. Remove that entry or change the policy, then sync again.`,
-    });
-  }
+  out.needsYou.push(...asks);
 }
 
 interface UserDoc {

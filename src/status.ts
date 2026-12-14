@@ -19,7 +19,8 @@ import { inside, planLinks, type Action } from "./render/links.js";
 import { planExports, type ExportState } from "./render/exports.js";
 import { renderManagedHooks } from "./hooks/managed/render.js";
 import { planMcp, previewMcp } from "./render/mcp.js";
-import { inspectJson, planOverrides, readOwned, type OverrideAction } from "./render/overrides.js";
+import { inspectJson, inspectPlugin, planOverrides, planUserOverrides, readOwned, type OverrideAction } from "./render/overrides.js";
+import { planPlugins } from "./render/plugins.js";
 import { pluginStates } from "./render/plugin-state.js";
 import { dirtyPaths } from "./repo.js";
 import { loadState, type State } from "./state.js";
@@ -50,16 +51,16 @@ function pendingLink(a: Action, state: State): boolean {
   return state.links[a.path] !== a.target || current !== realOr(a.target);
 }
 
-function checkOverride(a: OverrideAction, state: State): { wait: boolean; needsYou: NeedsYou[] } {
-  if (a.kind === "exclude" || a.kind === "plugin") return { wait: false, needsYou: [] };
-  if (a.kind === "json") {
+async function checkOverride(a: OverrideAction, state: State): Promise<{ wait: boolean; needsYou: NeedsYou[] }> {
+  if (a.kind === "exclude") return { wait: false, needsYou: [] };
+  if (a.kind === "json" || a.kind === "plugin") {
     let text: string | null = null;
     try {
       text = readFileSync(a.file, "utf8");
     } catch {
       // absent: a sync would create it
     }
-    const { pending, needsYou } = inspectJson(a, state, text);
+    const { pending, needsYou } = a.kind === "json" ? inspectJson(a, state, text) : await inspectPlugin(a, state, text);
     return { wait: pending, needsYou };
   }
   const mine = [...readOwned(state, a.file, "skills-config"), ...readOwned(state, a.file, "skills-config-hand")].filter((p) => a.scope.some((w) => inside(w, p)));
@@ -219,22 +220,37 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
     }
     if (wait) drift.push(`${item} needs ${a.kind === "link" ? "a link" : "unlinking"} at ${a.path}`);
   }
-  for (const co of checkouts) {
-    const ov = await planOverrides(policy, scoped, co, state, ctx.env, plugins);
-    out.needsYou.push(...ov.needsYou);
-    for (const a of ov.actions) {
-      if (a.kind === "exclude" || a.kind === "plugin") continue;
-      const { wait, needsYou } = checkOverride(a, state);
+  const checkActions = async (actions: OverrideAction[], scope: string) => {
+    for (const a of actions) {
+      if (a.kind === "exclude") continue;
+      const { wait, needsYou } = await checkOverride(a, state);
       out.needsYou.push(...needsYou);
+      if (a.kind === "plugin") {
+        for (const w of a.want) {
+          const settled = w.on ? "enabled" : "disabled";
+          const [seen, now] = checked(wait, ["outdated", "outdated"], [settled, settled]);
+          out.effect.push({ item: w.item, agent: a.agent, scope, layer: "config", before: seen, after: now, state: "unchanged" });
+        }
+        if (wait) drift.push(`${a.file} needs its plugin entries updated`);
+        continue;
+      }
       const agent = a.kind === "codex" ? "codex"
+        : a.kind === "json" && a.scope === "user" ? a.agent
         : agents.find((id) => [registry[id]!.hideRepoCopy?.file, registry[id]!.skillHide?.file].some((f) => f && a.file.endsWith(`${sep}${f}`))) ?? "all";
       for (const entry of a.entries) {
         const on = a.kind === "json" && a.on?.includes(entry);
         const [seen, now] = checked(wait, on ? HIDDEN : SHOWN, on ? SHOWN : HIDDEN);
-        out.effect.push({ item: `${a.kind === "json" ? a.item ?? "skill" : "skill"}:${entry}`, agent, scope: `repo:${co.identity ?? co.path}`, layer: "config", before: seen, after: now, state: "unchanged" });
+        out.effect.push({ item: `${a.kind === "json" ? a.item ?? "skill" : "skill"}:${entry}`, agent, scope, layer: "config", before: seen, after: now, state: "unchanged" });
       }
       if (wait) drift.push(`${a.file} needs its overrides updated`);
     }
+  };
+  await checkActions(planUserOverrides(policy, state, ctx.env), "user");
+  for (const co of checkouts) {
+    const ov = await planOverrides(policy, scoped, co, state, ctx.env, plugins);
+    const pl = await planPlugins({ policy, inventory: plugins.inventory, registry, agents, state, checkout: co, env: ctx.env });
+    out.needsYou.push(...ov.needsYou, ...pl.needsYou);
+    await checkActions([...ov.actions, ...pl.actions], `repo:${co.identity ?? co.path}`);
   }
   const overlays = await inspectOverlays(state, (wt) => checkouts.some((c) => c.worktrees.includes(wt)));
   out.needsYou.push(...overlays.needsYou);
@@ -417,21 +433,31 @@ export async function planSync(deps: SyncDeps, opts: { scope: "here" | "all"; wi
       for (const agent of readersOf(registry, agents, dirname(a.path))) row(`skill:${a.skill}`, agent, "user", "config", "linked", "absent");
     }
   }
-  for (const co of checkouts) {
-    const ov = await planOverrides(policy, scoped, co, state, ctx.env, plugins);
-    out.needsYou.push(...ov.needsYou);
-    for (const a of ov.actions) {
-      if (a.kind === "exclude" || a.kind === "plugin") continue;
-      const { wait, needsYou } = checkOverride(a, state);
+  const checkActions = async (actions: OverrideAction[], scope: string) => {
+    for (const a of actions) {
+      if (a.kind === "exclude") continue;
+      const { wait, needsYou } = await checkOverride(a, state);
       out.needsYou.push(...needsYou);
       if (!wait) continue;
+      if (a.kind === "plugin") {
+        for (const w of a.want) row(w.item, a.agent, scope, "config", "outdated", w.on ? "enabled" : "disabled");
+        continue;
+      }
       const agent = a.kind === "codex" ? "codex"
+        : a.kind === "json" && a.scope === "user" ? a.agent
         : agents.find((id) => [registry[id]!.hideRepoCopy?.file, registry[id]!.skillHide?.file].some((f) => f && a.file.endsWith(`${sep}${f}`))) ?? "all";
       for (const entry of a.entries) {
         const on = a.kind === "json" && a.on?.includes(entry);
-        row(`skill:${entry}`, agent, `repo:${co.identity ?? co.path}`, "config", on ? "hidden" : "shown", on ? "shown" : "hidden");
+        row(`skill:${entry}`, agent, scope, "config", on ? "hidden" : "shown", on ? "shown" : "hidden");
       }
     }
+  };
+  if (opts.scope === "all") await checkActions(planUserOverrides(policy, state, ctx.env), "user");
+  for (const co of checkouts) {
+    const ov = await planOverrides(policy, scoped, co, state, ctx.env, plugins);
+    const pl = await planPlugins({ policy, inventory: plugins.inventory, registry, agents, state, checkout: co, env: ctx.env });
+    out.needsYou.push(...ov.needsYou, ...pl.needsYou);
+    await checkActions([...ov.actions, ...pl.actions], `repo:${co.identity ?? co.path}`);
   }
   const mcp = await planMcp(policy, scoped, plannerScope, state, { env: ctx.env, getSecret: ctx.getSecret });
   out.needsYou.push(...mcp.needsYou);
