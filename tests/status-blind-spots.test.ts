@@ -10,7 +10,7 @@ import { git } from "./helpers/git.js";
 let fx: Fixture;
 afterEach(() => fx?.restore());
 
-type Json = { needs_you: { reason_code: string; action: string }[]; unchanged: { items: string[]; reason_code: string; reason: string }[] };
+type Json = { needs_you: { reason_code: string; action: string }[]; unchanged: { items: string[]; reason_code: string; reason: string }[]; effect: { item: string; agent: string; scope: string; layer: string; before: string; after: string; state: string }[] };
 const cmd = async (...argv: string[]) => JSON.parse((await run([...argv, "--json"], fx.deps)).stdout) as Json;
 const asks = (out: Json, code: string) => out.needs_you.filter((n) => n.reason_code === code).map((n) => n.action);
 // The files status names as drifted, which is where a pending render says what it would rewrite.
@@ -105,5 +105,37 @@ describe("user-scope plugin overrides", () => {
     expect(asks(after, "config_drift")).toEqual([]);
     expect(driftText(after)).not.toContain(user);
     expect(readFileSync(user, "utf8")).toBe(settled);
+  }, 240_000);
+});
+
+describe("user-scope plugin planning", () => {
+  it("a dry run plans the user-scope plugin file the real sync writes", async () => {
+    const policy = `[plugins]\nbar = { agents = ["codex"] }\n`;
+    fx = setupCli(policy, { "devices/macbook.toml": CODEX_INVENTORY("codex") });
+    const user = join(fx.home, ".codex/config.toml");
+    write(user, `${codexTrust(fx.billing)}[plugins."bar@m1"]\nenabled = false\n`);
+
+    const dry = await cmd("sync", "--dry-run");
+    expect(dry.effect).toContainEqual({ item: "plugin:bar", agent: "codex", scope: "user", layer: "config", before: "outdated", after: "enabled", state: "planned" });
+
+    await cmd("sync");
+    expect(readFileSync(user, "utf8")).toContain("enabled = true");
+  }, 240_000);
+
+  it("status names a missing record, not a file whose entries already match", async () => {
+    const policy = `[plugins]\nbar = { agents = ["codex"] }\n`;
+    fx = setupCli(policy, { "devices/macbook.toml": CODEX_INVENTORY("codex") });
+    const user = join(fx.home, ".codex/config.toml");
+    const held = `${codexTrust(fx.billing)}[plugins."bar@m1"]\nenabled = true\n`;
+    write(user, held);
+
+    const before = await cmd("status");
+    expect(driftText(before)).not.toContain("needs its plugin entries updated");
+    expect(driftText(before)).toContain("has plugin settings");
+
+    await cmd("sync");
+    const after = await cmd("status");
+    expect(asks(after, "config_drift")).toEqual([]);
+    expect(readFileSync(user, "utf8")).toBe(held);
   }, 240_000);
 });
