@@ -19,7 +19,7 @@ import { inside, planLinks, type Action } from "./render/links.js";
 import { planExports, type ExportState } from "./render/exports.js";
 import { renderManagedHooks } from "./hooks/managed/render.js";
 import { planMcp, previewMcp } from "./render/mcp.js";
-import { onKey, planOverrides, readOwned, type OverrideAction } from "./render/overrides.js";
+import { inspectJson, planOverrides, readOwned, type OverrideAction } from "./render/overrides.js";
 import { pluginStates } from "./render/plugin-state.js";
 import { dirtyPaths } from "./repo.js";
 import { loadState, type State } from "./state.js";
@@ -50,29 +50,20 @@ function pendingLink(a: Action, state: State): boolean {
   return state.links[a.path] !== a.target || current !== realOr(a.target);
 }
 
-function pendingOverride(a: OverrideAction, state: State): boolean {
-  if (a.kind === "exclude" || a.kind === "plugin") return false;
-  const keys = a.kind === "json" ? [`override:${a.file}:${a.key}`] : [`override:${a.file}:skills-config`, `override:${a.file}:skills-config-hand`];
-  const owned = keys.flatMap((key) => {
+function checkOverride(a: OverrideAction, state: State): { wait: boolean; needsYou: NeedsYou[] } {
+  if (a.kind === "exclude" || a.kind === "plugin") return { wait: false, needsYou: [] };
+  if (a.kind === "json") {
+    let text: string | null = null;
     try {
-      return JSON.parse(state.keys[key] ?? "[]") as string[];
+      text = readFileSync(a.file, "utf8");
     } catch {
-      return [];
+      // absent: a sync would create it
     }
-  });
-  const mine = a.kind === "json" ? owned : owned.filter((p) => a.scope.some((w) => inside(w, p)));
-  if (JSON.stringify([...mine].sort()) !== JSON.stringify([...new Set(a.entries)].sort())) return true;
-  if (a.kind !== "json" || a.shape !== "map") return false;
-  // An entry that still holds the value enplace wrote, "off" or "on", but should now hold the other one.
-  const wroteOn = readOwned(state, a.file, onKey(a.key));
-  let m: Record<string, unknown>;
-  try {
-    m = (JSON.parse(readFileSync(a.file, "utf8")) as Record<string, Record<string, unknown>>)[a.key] ?? {};
-  } catch {
-    return false;
+    const { pending, needsYou } = inspectJson(a, state, text);
+    return { wait: pending, needsYou };
   }
-  const wrote = (e: string) => (wroteOn.includes(e) ? "on" : "off");
-  return a.entries.some((e) => m[e] === wrote(e) && wrote(e) !== (a.on?.includes(e) ? "on" : "off"));
+  const mine = [...readOwned(state, a.file, "skills-config"), ...readOwned(state, a.file, "skills-config-hand")].filter((p) => a.scope.some((w) => inside(w, p)));
+  return { wait: JSON.stringify(mine.sort()) !== JSON.stringify([...new Set(a.entries)].sort()), needsYou: [] };
 }
 
 // A7: the observed state of a checked location. Status writes nothing, so both ends are the observation.
@@ -233,7 +224,8 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
     out.needsYou.push(...ov.needsYou);
     for (const a of ov.actions) {
       if (a.kind === "exclude" || a.kind === "plugin") continue;
-      const wait = pendingOverride(a, state);
+      const { wait, needsYou } = checkOverride(a, state);
+      out.needsYou.push(...needsYou);
       const agent = a.kind === "codex" ? "codex"
         : agents.find((id) => [registry[id]!.hideRepoCopy?.file, registry[id]!.skillHide?.file].some((f) => f && a.file.endsWith(`${sep}${f}`))) ?? "all";
       for (const entry of a.entries) {
@@ -429,7 +421,10 @@ export async function planSync(deps: SyncDeps, opts: { scope: "here" | "all"; wi
     const ov = await planOverrides(policy, scoped, co, state, ctx.env, plugins);
     out.needsYou.push(...ov.needsYou);
     for (const a of ov.actions) {
-      if (a.kind === "exclude" || a.kind === "plugin" || !pendingOverride(a, state)) continue;
+      if (a.kind === "exclude" || a.kind === "plugin") continue;
+      const { wait, needsYou } = checkOverride(a, state);
+      out.needsYou.push(...needsYou);
+      if (!wait) continue;
       const agent = a.kind === "codex" ? "codex"
         : agents.find((id) => [registry[id]!.hideRepoCopy?.file, registry[id]!.skillHide?.file].some((f) => f && a.file.endsWith(`${sep}${f}`))) ?? "all";
       for (const entry of a.entries) {
