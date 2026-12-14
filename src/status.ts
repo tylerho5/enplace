@@ -51,8 +51,8 @@ function pendingLink(a: Action, state: State): boolean {
   return state.links[a.path] !== a.target || current !== realOr(a.target);
 }
 
-async function checkOverride(a: OverrideAction, state: State): Promise<{ wait: boolean; needsYou: NeedsYou[] }> {
-  if (a.kind === "exclude") return { wait: false, needsYou: [] };
+async function checkOverride(a: OverrideAction, state: State): Promise<{ wait: boolean; writes: boolean; needsYou: NeedsYou[] }> {
+  if (a.kind === "exclude") return { wait: false, writes: false, needsYou: [] };
   if (a.kind === "json" || a.kind === "plugin") {
     let text: string | null = null;
     try {
@@ -60,11 +60,16 @@ async function checkOverride(a: OverrideAction, state: State): Promise<{ wait: b
     } catch {
       // absent: a sync would create it
     }
-    const { pending, needsYou } = a.kind === "json" ? inspectJson(a, state, text) : await inspectPlugin(a, state, text);
-    return { wait: pending, needsYou };
+    if (a.kind === "json") {
+      const { pending, needsYou } = inspectJson(a, state, text);
+      return { wait: pending, writes: pending, needsYou };
+    }
+    const { pending, writes, needsYou } = await inspectPlugin(a, state, text);
+    return { wait: pending, writes, needsYou };
   }
   const mine = [...readOwned(state, a.file, "skills-config"), ...readOwned(state, a.file, "skills-config-hand")].filter((p) => a.scope.some((w) => inside(w, p)));
-  return { wait: JSON.stringify(mine.sort()) !== JSON.stringify([...new Set(a.entries)].sort()), needsYou: [] };
+  const wait = JSON.stringify(mine.sort()) !== JSON.stringify([...new Set(a.entries)].sort());
+  return { wait, writes: wait, needsYou: [] };
 }
 
 // A7: the observed state of a checked location. Status writes nothing, so both ends are the observation.
@@ -223,7 +228,7 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
   const checkActions = async (actions: OverrideAction[], scope: string) => {
     for (const a of actions) {
       if (a.kind === "exclude") continue;
-      const { wait, needsYou } = await checkOverride(a, state);
+      const { wait, writes, needsYou } = await checkOverride(a, state);
       out.needsYou.push(...needsYou);
       if (a.kind === "plugin") {
         for (const w of a.want) {
@@ -231,7 +236,8 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
           const [seen, now] = checked(wait, ["outdated", "outdated"], [settled, settled]);
           out.effect.push({ item: w.item, agent: a.agent, scope, layer: "config", before: seen, after: now, state: "unchanged" });
         }
-        if (wait) drift.push(`${a.file} needs its plugin entries updated`);
+        // A file whose entries already match still needs a sync when enplace has not recorded them yet.
+        if (wait) drift.push(writes ? `${a.file} needs its plugin entries updated` : `${a.file} has plugin settings ${NAME} has not recorded; run sync`);
         continue;
       }
       const agent = a.kind === "codex" ? "codex"
@@ -246,17 +252,16 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
     }
   };
   await checkActions(planUserOverrides(policy, state, ctx.env), "user");
-  // sync plans the user scope's plugin files in the same pass as each checkout's, and status plans only a full sync.
-  if (ctx.opts.scope === "all") {
-    const user = await planPlugins({ policy, inventory: plugins.inventory, registry, agents, state, checkout: null, env: ctx.env });
-    out.needsYou.push(...user.needsYou);
-    out.unchanged.push(...user.unchanged);
-    await checkActions(user.actions, "user");
-  }
+  // sync plans the user scope's plugin files in the same pass as each checkout's, at every scope.
+  const userPlugins = await planPlugins({ policy, inventory: plugins.inventory, registry, agents, state, checkout: null, env: ctx.env });
+  out.needsYou.push(...userPlugins.needsYou);
+  out.unchanged.push(...userPlugins.unchanged);
+  await checkActions(userPlugins.actions, "user");
   for (const co of checkouts) {
     const ov = await planOverrides(policy, scoped, co, state, ctx.env, plugins);
     const pl = await planPlugins({ policy, inventory: plugins.inventory, registry, agents, state, checkout: co, env: ctx.env });
     out.needsYou.push(...ov.needsYou, ...pl.needsYou);
+    out.unchanged.push(...pl.unchanged);
     await checkActions([...ov.actions, ...pl.actions], `repo:${co.identity ?? co.path}`);
   }
   const overlays = await inspectOverlays(state, (wt) => checkouts.some((c) => c.worktrees.includes(wt)));
@@ -460,10 +465,16 @@ export async function planSync(deps: SyncDeps, opts: { scope: "here" | "all"; wi
     }
   };
   if (opts.scope === "all") await checkActions(planUserOverrides(policy, state, ctx.env), "user");
+  // sync plans the user scope's plugin files at every scope, so the dry run does too.
+  const userPlugins = await planPlugins({ policy, inventory: plugins.inventory, registry, agents, state, checkout: null, env: ctx.env });
+  out.needsYou.push(...userPlugins.needsYou);
+  out.unchanged.push(...userPlugins.unchanged);
+  await checkActions(userPlugins.actions, "user");
   for (const co of checkouts) {
     const ov = await planOverrides(policy, scoped, co, state, ctx.env, plugins);
     const pl = await planPlugins({ policy, inventory: plugins.inventory, registry, agents, state, checkout: co, env: ctx.env });
     out.needsYou.push(...ov.needsYou, ...pl.needsYou);
+    out.unchanged.push(...pl.unchanged);
     await checkActions([...ov.actions, ...pl.actions], `repo:${co.identity ?? co.path}`);
   }
   const mcp = await planMcp(policy, scoped, plannerScope, state, { env: ctx.env, getSecret: ctx.getSecret });

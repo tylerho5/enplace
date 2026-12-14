@@ -913,24 +913,24 @@ const pluginAsks = (a: PluginAction, edit: PluginEdit): NeedsYou[] =>
       : [];
 
 // Status asks the file what a sync would do to it: whether that writes the file or changes what enplace records about it, and what it asks the user.
-export async function inspectPlugin(a: PluginAction, state: State, text: string | null): Promise<{ pending: boolean; needsYou: NeedsYou[] }> {
+export async function inspectPlugin(a: PluginAction, state: State, text: string | null): Promise<{ pending: boolean; writes: boolean; needsYou: NeedsYou[] }> {
   // A user-scope file has no region of enplace's, so userDoc decides it and no checkout overlay is in play.
   if (!a.checkout) {
     try {
       const edit = editPluginUser(a, state, text);
       // Every prior is a write of what enplace records, because editPluginUser skips the ones already recorded.
-      return { pending: edit.text !== undefined || edit.priors.size > 0, needsYou: [] };
+      return { pending: edit.text !== undefined || edit.priors.size > 0, writes: edit.text !== undefined, needsYou: [] };
     } catch {
-      return { pending: true, needsYou: [] };
+      return { pending: true, writes: true, needsYou: [] };
     }
   }
   try {
     const edit = await editPlugin(a, state);
     const next = edit.transform(text);
     const now = [...edit.mine, ...edit.placed].map((w) => w.id);
-    return { pending: !edit.handEdited && (next !== undefined || differs([...now, ...edit.keep], edit.owned)), needsYou: pluginAsks(a, edit) };
+    return { pending: !edit.handEdited && (next !== undefined || differs([...now, ...edit.keep], edit.owned)), writes: next !== undefined, needsYou: pluginAsks(a, edit) };
   } catch {
-    return { pending: true, needsYou: [] };
+    return { pending: true, writes: true, needsYou: [] };
   }
 }
 
