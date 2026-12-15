@@ -146,8 +146,8 @@ const CREDENTIAL_TEXT: { what: string; re: RegExp; check?: (m: RegExpExecArray) 
   {
     what: "a credential assignment",
     // The name and value may sit in Markdown marks (**Password:** x, `password`: x, Password: `x`). The value is on the label's
-    // line, or alone on the next one (a login pasted from a password manager), so prose ending "must pass:" is not joined to it.
-    re: /(?<![A-Za-z0-9])["'*_`]{0,2}([A-Za-z0-9_.-]{0,64}(?:token|secret|pass(?:word|wd|phrase)?|pwd|pw|key|credentials?)[A-Za-z0-9_.-]{0,32})["'*_`]{0,2}[ \t]*[:=]["'*_`]{0,2}[ \t]*(?:\r?\n[ \t]*(?=["'`]?[^\s"'`]{7,255}[^\s"'`:]["'`,;]*[ \t]*(?:\r?\n|$)))?(["'`]?)([^\s"'`]{8,256})/gi,
+    // line, or alone (or before a # comment) up to three lines below (a login pasted from a password manager), so prose ending "must pass:" is not joined to it.
+    re: /(?<![A-Za-z0-9])["'*_`]{0,2}([A-Za-z0-9_.-]{0,64}(?:token|secret|pass(?:word|wd|phrase)?|pwd|pw|key|credentials?)[A-Za-z0-9_.-]{0,32})["'*_`]{0,2}[ \t]*[:=]["'*_`]{0,2}[ \t]*(?:(?:\r?\n[ \t]*){1,3}(?=["'`]?[^\s"'`]{7,255}[^\s"'`:]["'`,;]*(?:[ \t]*(?:\r?\n|$)|[ \t]+#)))?(["'`]?)([^\s"'`]{8,256})/gi,
     check: (m) => assignmentLooksSecret(m[1]!, m[3]!, m.input.slice(Math.max(0, m.index - 24), m.index), m[2]!),
   },
   {
