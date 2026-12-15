@@ -52,7 +52,7 @@ const random = (v: string) =>
 const decodesToLogin = (v: string) => /^[^\s:]+:\S+$/.test(Buffer.from(v, "base64").toString("latin1"));
 
 // A name that marks its value a password: any letter and a digit or symbol, 8 characters or more.
-const PASSWORD_NAME = /passw(?:or)?d|passphrase|pwd|(?:^|[_.-])pass(?:$|[_.-])/i;
+const PASSWORD_NAME = /passw(?:or)?d|passphrase|pwd|(?:^|[_.-])(?:pass|pw)(?:$|[_.-])/i;
 // A name that marks its value a secret when the value is long and mixes letters and digits.
 const SECRET_NAME = /tokens?(?![a-z])|secrets?(?![a-z])|api[_-]?key|apikey|access[_-]?key|private[_-]?key|client[_-]?secret|auth[_-]?key|signing[_-]?key|encryption[_-]?key|master[_-]?key|credential/i;
 // Any other name ending in "key" ("key", ANTHROPIC_KEY) only when the value looks generated.
@@ -83,9 +83,15 @@ function isReference(v: string, password: boolean): boolean {
   return parts.length > 1 && !random(v.replace(/[/\\~.:_-]/g, ""));
 }
 
-const looksLikePassword = (v: string) => v.length >= 8 && /[A-Za-z]/.test(v) && /[^A-Za-z]/.test(v);
+// A snake_case name of three or more lowercase words (a test or function name) has no symbol a password needs.
+const looksLikePassword = (v: string) => v.length >= 8 && /[A-Za-z]/.test(v) && /[^A-Za-z]/.test(v) && !/^[a-z]+(?:_[a-z]+){2,}$/.test(v);
 
-function assignmentLooksSecret(name: string, value: string): boolean {
+// A spaced label ("API key:", "Secret key:") reaches the pattern as a bare "key"; the word before it names what the key is.
+const LABEL_WORD = /\b(api|secret|access|private|auth|client|signing|encryption|master)[ \t]+$/i;
+
+function assignmentLooksSecret(name: string, value: string, before = ""): boolean {
+  const word = /^key$/i.test(name) ? LABEL_WORD.exec(before)?.[1] : undefined;
+  if (word !== undefined) name = `${word}_key`;
   const raw = value.replace(/[",;]+$/, "");
   // A closing bracket ends JSON or code ({"password": $DB_PASSWORD}); it is dropped only to recognise a reference.
   const v = raw.replace(/[})\]]+$/, "");
@@ -139,8 +145,9 @@ const CREDENTIAL_TEXT: { what: string; re: RegExp; check?: (m: RegExpExecArray) 
   },
   {
     what: "a credential assignment",
-    re: /(?<![A-Za-z0-9])["']?([A-Za-z0-9_.-]{0,64}(?:token|secret|pass(?:word|wd|phrase)?|pwd|key|credentials?)[A-Za-z0-9_.-]{0,32})["']?\s*[:=]\s*["']?([^\s"'`]{8,256})/gi,
-    check: (m) => assignmentLooksSecret(m[1]!, m[2]!),
+    // The name and value may sit in Markdown marks (**Password:** x, `password`: x, Password: `x`); the value stays on its line.
+    re: /(?<![A-Za-z0-9])["'*_`]{0,2}([A-Za-z0-9_.-]{0,64}(?:token|secret|pass(?:word|wd|phrase)?|pwd|pw|key|credentials?)[A-Za-z0-9_.-]{0,32})["'*_`]{0,2}[ \t]*[:=]["'*_`]{0,2}[ \t]*["'`]?([^\s"'`]{8,256})/gi,
+    check: (m) => assignmentLooksSecret(m[1]!, m[2]!, m.input.slice(Math.max(0, m.index - 24), m.index)),
   },
   {
     what: "a passphrase",

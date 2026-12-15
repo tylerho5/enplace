@@ -137,7 +137,7 @@ describe("personal file credential guard", () => {
     ["git signing keys", "[user]\n\tsigningkey = ~/.ssh/id_ed25519.pub\n\tsigningkey = 3AA5C34371567BD2\n"],
     ["code that reads a secret", 'password = os.environ["DB_PASSWORD"]\npassword = req.body.password;\nDB_PASSWORD = process.env.DB_PASSWORD\npassword_hash = generate_password_hash(pw)\n'],
     ["password sources", "password = getpass.getpass(prompt)\npassword = settings.DB_PASSWORD\npassword = vault.read(path)\npasswordFile=/run/secrets/db_password\npassword: $DB_PASSWORD\npassword: ${DB_PASSWORD}\npassword_reset_url: https://app.example.com/account/reset\n`{\"user\": $API_USER, \"password\": $API_PASSWORD}`\n"],
-    ["prose about passwords", "The password field is required.\nRotate the passphrase yearly.\npassword: see the vault\n"],
+    ["prose about passwords", "The password field is required.\nRotate the passphrase yearly.\npassword: see the vault\nEvery hook must pass:\n.husky/pre-commit runs lint\nThe primary key: id\nThe new tests pass: `test_queue_drains_after_restart`\n"],
     ["names, URLs and paths", "secret_id: prod/rds/analytics-2024\nsecret_arn: arn:aws:secretsmanager:us-east-1:123456789012:secret:prod/db-AbCdEf\ntoken_url: https://auth.example.com/oauth2/v1/token\ncredentials_path: ~/.config/app/credentials2.json\ntokenizer: cl100k_base_tokenizer_v2\npasswordFile=/run/secrets/db_password\n"],
   ])("lets references to secrets through: %s", (_what, text) => {
     expect(held("notes/setup.md", text)).toBeNull();
@@ -174,6 +174,17 @@ describe("personal file credential guard", () => {
 
   it.each([
     "pass: Hunter22!",
+    "**Password:** Hunter2024!",
+    "- **pass**: Coffee#2024",
+    "`password`: Hunter2024!",
+    "Password: `Hunter2024!`",
+    "**Token:** a1b2c3d4e5f6a7b8c9d0e1f2",
+    "pw: Hunter2024!",
+    "PW=Hunter2024!",
+    "root pw: Hunter2024!",
+    "db_pw=Hunter2024!",
+    "API key: 01234567-89ab-cdef-0123-456789abcdef",
+    "Secret key: a1b2c3d4e5f6a7b8c9d0e1f2",
     "pass=hunter2/xyz",
     "pass=correct/horse/battery",
     "pass: Spring.Rain.Day",

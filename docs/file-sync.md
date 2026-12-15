@@ -74,7 +74,7 @@ A file is held when:
   - a token with a known prefix or shape (GitHub, GitLab, Slack, AWS, Google, Stripe, OpenAI-style `sk-`, npm, PyPI, age, Vault, DigitalOcean, Hugging Face, SendGrid, Shopify, Mailgun, Linear, Notion, Telegram and Discord bots, Google `ya29.` access tokens), an Azure SAS signature, or a PuTTY key
   - a JSON web token or a bearer token
   - a password in a URL, including one with no user (`redis://:password@host`)
-  - an assignment to a secret name (`API_KEY=`, `SECRET_KEY=`, `secret_key_base:`, `"token":`) whose value mixes letters and digits, a password (`password:`, `pass:`, `DB_PASS=`) of 8 or more characters with a digit or symbol, a quoted passphrase of three or more words (or an unquoted one under a `passphrase` name), or any other name ending in `key` whose value looks generated
+  - an assignment to a secret name (`API_KEY=`, `API key:`, `SECRET_KEY=`, `secret_key_base:`, `"token":`) whose value mixes letters and digits, a password (`password:`, `pass:`, `pw:`, `DB_PASS=`, also in Markdown marks such as `**Password:**` or `` Password: `x` ``) of 8 or more characters with a digit or symbol, a quoted passphrase of three or more words (or an unquoted one under a `passphrase` name), or any other name ending in `key` whose value looks generated
 - **It is not text**, such as an image, archive or database, since the guard cannot read inside it.
 - **It is larger than 1 MiB.**
 
