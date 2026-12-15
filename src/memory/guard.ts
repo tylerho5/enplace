@@ -51,13 +51,23 @@ const decodesToLogin = (v: string) => /^[^\s:]+:\S+$/.test(Buffer.from(v, "base6
 // A name that marks its value a password: any letter and a digit or symbol, 8 characters or more.
 const PASSWORD_NAME = /passw(?:or)?d|passphrase|pwd|(?:^|[_.-])pass(?:$|[_.-])/i;
 // A name that marks its value a secret when the value is long and mixes letters and digits.
-const SECRET_NAME = /token|secret|api[_-]?key|apikey|access[_-]?key|private[_-]?key|client[_-]?secret|auth[_-]?key|signing[_-]?key|encryption[_-]?key|master[_-]?key|credential/i;
+const SECRET_NAME = /tokens?(?![a-z])|secrets?(?![a-z])|api[_-]?key|apikey|access[_-]?key|private[_-]?key|client[_-]?secret|auth[_-]?key|signing[_-]?key|encryption[_-]?key|master[_-]?key|credential/i;
 // Any other name ending in "key" ("key", ANTHROPIC_KEY) only when the value looks generated.
 const KEY_NAME = /key$/i;
 
+// A value that points at a secret rather than holding one: a path, an ARN, a URL (its query is scanned on its own), or code
+// that reads a secret (os.environ["X"], process.env.X, req.body.password). Generated-looking text is never a reference.
+function isReference(v: string): boolean {
+  if (/^arn:/i.test(v) || /^[a-z][a-z0-9+.-]{0,31}:\/\/[^\s@]*$/i.test(v)) return true;
+  if (/[([]/.test(v) || /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$/.test(v)) return !random(v);
+  return /[/\\~]/.test(v) && !random(v.replace(/[/\\~.:_-]/g, ""));
+}
+
 function assignmentLooksSecret(name: string, value: string): boolean {
   const v = value.replace(/[",;]+$/, "");
-  if (placeholder(v)) return false;
+  if (placeholder(v) || isReference(v)) return false;
+  // git's signingkey names a public key id or a public key file.
+  if (/^(?:user\.)?signingkey$/i.test(name)) return false;
   if (PASSWORD_NAME.test(name)) return v.length >= 8 && /[A-Za-z]/.test(v) && /[^A-Za-z]/.test(v);
   if (SECRET_NAME.test(name)) return v.length >= 16 && mixed(v);
   return KEY_NAME.test(name) && v.length >= 16 && random(v);
@@ -130,9 +140,12 @@ export function credentialReason(rel: string, data: Buffer): string | null {
   // The patterns read text, so a binary file (an archive, a database, an image) is held: nothing could vouch for it.
   if (text.includes("\u0000")) return "it is not a text file, so the guard cannot check it";
   for (const { what, re, check } of CREDENTIAL_TEXT) {
-    // Every match is checked, so a placeholder early in a file cannot hide a real credential after it.
-    for (const m of text.matchAll(new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`))) {
-      if (!check || check(m as RegExpExecArray)) return `it looks like it holds ${what} (line ${text.slice(0, m.index).split("\n").length})`;
+    const scan = new RegExp(re.source, `${re.flags.replace(/[gd]/g, "")}gd`);
+    for (let m = scan.exec(text); m !== null; m = scan.exec(text)) {
+      if (!check || check(m)) return `it looks like it holds ${what} (line ${text.slice(0, m.index).split("\n").length})`;
+      // A rejected match resumes at its value, so a placeholder cannot hide a credential inside it (?key=<x>&secret=...).
+      const value = m.indices?.[m.length - 1]?.[0];
+      if (value !== undefined && value > m.index) scan.lastIndex = value;
     }
   }
   return null;

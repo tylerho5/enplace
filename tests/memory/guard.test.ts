@@ -126,12 +126,31 @@ describe("personal file credential guard", () => {
     expect(held(rel, text)).toBeNull();
   });
 
+  it.each([
+    ["a query string", "curl 'https://api.example.com/v1/items?api_key=<YOUR_KEY>&api_secret=Q7wErTy9UiOp3AsD'\n"],
+    ["a form body", "token=<TOKEN>&client_secret=Abcd1234Efgh5678Ijkl\n"],
+  ])("finds a credential inside the value of a placeholder assignment: %s", (_what, text) => {
+    expect(held("plans/notes.md", text)).toMatch(/credential assignment \(line 1\)/);
+  });
+
+  it.each([
+    ["git signing keys", "[user]\n\tsigningkey = ~/.ssh/id_ed25519.pub\n\tsigningkey = 3AA5C34371567BD2\n"],
+    ["code that reads a secret", 'password = os.environ["DB_PASSWORD"]\npassword = req.body.password;\nDB_PASSWORD = process.env.DB_PASSWORD\npassword_hash = generate_password_hash(pw)\n'],
+    ["names, URLs and paths", "secret_id: prod/rds/analytics-2024\nsecret_arn: arn:aws:secretsmanager:us-east-1:123456789012:secret:prod/db-AbCdEf\ntoken_url: https://auth.example.com/oauth2/v1/token\ncredentials_path: ~/.config/app/credentials2.json\ntokenizer: cl100k_base_tokenizer_v2\npasswordFile=/run/secrets/db_password\n"],
+  ])("lets references to secrets through: %s", (_what, text) => {
+    expect(held("notes/setup.md", text)).toBeNull();
+  });
+
+  it("still holds a generated secret written with slashes", () => {
+    expect(held("notes/aws.md", "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\n")).toMatch(/credential assignment/);
+  });
+
   it("finds a credential after a placeholder that matches the same pattern first", () => {
     expect(held("plans/notes.md", "token = some-placeholder-words-here\nAPI_KEY=abc123def456ghi789jkl\n")).toMatch(/credential assignment \(line 2\)/);
   });
 
     it("scans a file of one long run of characters in linear time", () => {
-    for (const ch of ["x", "a1", "a.", "x:", "eyJ", "eyJaaaaaaaaaaa.", "Authorization: Basic ", "https://a:", "-----BEGIN ", "a_key=", "sk-", "123456789:", "-u a:", "ya29."]) {
+    for (const ch of ["x", "a1", "a.", "x:", "eyJ", "eyJaaaaaaaaaaa.", "Authorization: Basic ", "https://a:", "-----BEGIN ", "a_key=", "sk-", "123456789:", "-u a:", "ya29.", "token=<x>&", "key-", "password=a/"]) {
       const started = performance.now();
       held("plans/big.md", ch.repeat(Math.floor((1 << 20) / ch.length)));
       expect(performance.now() - started).toBeLessThan(2000);
