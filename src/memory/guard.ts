@@ -83,13 +83,12 @@ function isReference(v: string, password: boolean): boolean {
   return parts.length > 1 && !random(v.replace(/[/\\~.:_-]/g, ""));
 }
 
-// A snake_case name of three or more lowercase words (a test or function name) has no symbol a password needs.
-const looksLikePassword = (v: string) => v.length >= 8 && /[A-Za-z]/.test(v) && /[^A-Za-z]/.test(v) && !/^[a-z]+(?:_[a-z]+){2,}$/.test(v);
+const looksLikePassword = (v: string) => v.length >= 8 && /[A-Za-z]/.test(v) && /[^A-Za-z]/.test(v);
 
 // A spaced label ("API key:", "Secret key:") reaches the pattern as a bare "key"; the word before it names what the key is.
 const LABEL_WORD = /\b(api|secret|access|private|auth|client|signing|encryption|master)[ \t]+$/i;
 
-function assignmentLooksSecret(name: string, value: string, before = ""): boolean {
+function assignmentLooksSecret(name: string, value: string, before = "", quote = ""): boolean {
   const word = /^key$/i.test(name) ? LABEL_WORD.exec(before)?.[1] : undefined;
   if (word !== undefined) name = `${word}_key`;
   const raw = value.replace(/[",;]+$/, "");
@@ -99,7 +98,8 @@ function assignmentLooksSecret(name: string, value: string, before = ""): boolea
   if (placeholder(v) || isReference(v, password)) return false;
   // git's signingkey names a public key id or a public key file.
   if (/^(?:user\.)?signingkey$/i.test(name)) return false;
-  if (password) return looksLikePassword(raw);
+  // A code-marked snake_case name of three or more words is a test or function name (tests pass: `test_queue_drains`).
+  if (password) return looksLikePassword(raw) && !(quote === "`" && /^[a-z]+(?:_[a-z]+){2,}$/.test(raw));
   if (SECRET_NAME.test(name)) return v.length >= 16 && mixed(v);
   return KEY_NAME.test(name) && v.length >= 16 && random(v);
 }
@@ -145,9 +145,10 @@ const CREDENTIAL_TEXT: { what: string; re: RegExp; check?: (m: RegExpExecArray) 
   },
   {
     what: "a credential assignment",
-    // The name and value may sit in Markdown marks (**Password:** x, `password`: x, Password: `x`); the value stays on its line.
-    re: /(?<![A-Za-z0-9])["'*_`]{0,2}([A-Za-z0-9_.-]{0,64}(?:token|secret|pass(?:word|wd|phrase)?|pwd|pw|key|credentials?)[A-Za-z0-9_.-]{0,32})["'*_`]{0,2}[ \t]*[:=]["'*_`]{0,2}[ \t]*["'`]?([^\s"'`]{8,256})/gi,
-    check: (m) => assignmentLooksSecret(m[1]!, m[2]!, m.input.slice(Math.max(0, m.index - 24), m.index)),
+    // The name and value may sit in Markdown marks (**Password:** x, `password`: x, Password: `x`). The value is on the label's
+    // line, or alone on the next one (a login pasted from a password manager), so prose ending "must pass:" is not joined to it.
+    re: /(?<![A-Za-z0-9])["'*_`]{0,2}([A-Za-z0-9_.-]{0,64}(?:token|secret|pass(?:word|wd|phrase)?|pwd|pw|key|credentials?)[A-Za-z0-9_.-]{0,32})["'*_`]{0,2}[ \t]*[:=]["'*_`]{0,2}[ \t]*(?:\r?\n[ \t]*(?=["'`]?[^\s"'`]{7,255}[^\s"'`:]["'`,;]*[ \t]*(?:\r?\n|$)))?(["'`]?)([^\s"'`]{8,256})/gi,
+    check: (m) => assignmentLooksSecret(m[1]!, m[3]!, m.input.slice(Math.max(0, m.index - 24), m.index), m[2]!),
   },
   {
     what: "a passphrase",
