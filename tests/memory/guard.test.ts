@@ -137,7 +137,7 @@ describe("personal file credential guard", () => {
     ["git signing keys", "[user]\n\tsigningkey = ~/.ssh/id_ed25519.pub\n\tsigningkey = 3AA5C34371567BD2\n"],
     ["code that reads a secret", 'password = os.environ["DB_PASSWORD"]\npassword = req.body.password;\nDB_PASSWORD = process.env.DB_PASSWORD\npassword_hash = generate_password_hash(pw)\n'],
     ["password sources", "password = getpass.getpass(prompt)\npassword = settings.DB_PASSWORD\npassword = vault.read(path)\npasswordFile=/run/secrets/db_password\npassword: $DB_PASSWORD\npassword: ${DB_PASSWORD}\npassword_reset_url: https://app.example.com/account/reset\n`{\"user\": $API_USER, \"password\": $API_PASSWORD}`\n"],
-    ["a test result named pass", "results.push({ id: t.id, pass: result.status === 0 });\nconst pass = rows.filter((r) => r.pass).length;\n"],
+    ["a test result named pass", "results.push({ id: t.id, pass: result.status === 0 });\nconst pass = rows.filter((r) => r.pass).length;\npass = proc.returncode == 0\n"],
     ["prose about passwords", "The password field is required.\nRotate the passphrase yearly.\npassword: see the vault\n"],
     ["names, URLs and paths", "secret_id: prod/rds/analytics-2024\nsecret_arn: arn:aws:secretsmanager:us-east-1:123456789012:secret:prod/db-AbCdEf\ntoken_url: https://auth.example.com/oauth2/v1/token\ncredentials_path: ~/.config/app/credentials2.json\ntokenizer: cl100k_base_tokenizer_v2\npasswordFile=/run/secrets/db_password\n"],
   ])("lets references to secrets through: %s", (_what, text) => {
@@ -175,6 +175,13 @@ describe("personal file credential guard", () => {
 
   it.each([
     "pass: Hunter22!",
+    "pass=hunter2/xyz",
+    "pass=correct/horse/battery",
+    "pass: Spring.Rain.Day",
+    "pass: dragon.fly",
+    "pass=Correct.Horse.Battery",
+    "pass = Hunter(two)!",
+    "pass: Winter[Snow]!",
     "login: admin  pass: Hunter22!",
     "PASS=Hunter22x",
     '{"pass": "Hunter22!"}',
