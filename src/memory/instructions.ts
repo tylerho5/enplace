@@ -76,8 +76,12 @@ function writeAtomic(file: string, text: string): void {
   }
 }
 
-// Replace or remove `[instructions.<id>]` (including subtables or keys under `[instructions]`) while keeping comments and other tables.
-export function editMemoryInstructions(text: string, id: string, spec: InstructionSpec | null): { text: string; existed: boolean } {
+export const editMemoryInstructions = (text: string, id: string, spec: InstructionSpec | null): { text: string; existed: boolean } =>
+  editMemoryTable(text, "instructions", id, spec === null ? null : formatBlock(id, spec));
+
+// Replace or remove `[<table>.<id>]` (including subtables or keys under `[<table>]`), or with no id the whole `[<table>]`
+// and its subtables, while keeping comments and other tables.
+export function editMemoryTable(text: string, table: string, id: string | null, block: string | null): { text: string; existed: boolean } {
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
   const lines = text.split(/\r?\n/);
   if (lines.length && lines[lines.length - 1] === "") lines.pop();
@@ -93,8 +97,8 @@ export function editMemoryInstructions(text: string, id: string, spec: Instructi
     const line = lines[i]!;
     const header = parseHeaderPath(line);
     if (header !== null) {
-      inTargetSection = header.length >= 2 && header[0] === "instructions" && header[1] === id;
-      inInstructionsTable = header.length === 1 && header[0] === "instructions";
+      inTargetSection = header[0] === table && (id === null || (header.length >= 2 && header[1] === id));
+      inInstructionsTable = id !== null && header.length === 1 && header[0] === table;
       if (inTargetSection) {
         existed = true;
         if (insertedAt < 0) insertedAt = out.length;
@@ -125,8 +129,8 @@ export function editMemoryInstructions(text: string, id: string, spec: Instructi
   }
   while (cleaned.length && cleaned[cleaned.length - 1] === "") cleaned.pop();
 
-  if (spec !== null) {
-    const blockLines = formatBlock(id, spec).trimEnd().split("\n");
+  if (block !== null) {
+    const blockLines = block.trimEnd().split("\n");
     if (insertedAt >= 0 && insertedAt <= cleaned.length) {
       const before = cleaned.slice(0, insertedAt);
       const after = cleaned.slice(insertedAt);
@@ -143,6 +147,24 @@ export function editMemoryInstructions(text: string, id: string, spec: Instructi
   }
 
   return { text: cleaned.length ? cleaned.join(eol) + eol : "", existed };
+}
+
+// Rewrite memory.toml under the memory lock from its current text, so an edit made by a sync in between is kept, and commit it.
+export function commitMemoryToml(repo: string, device: string, edit: (current: string) => string, subject: string): Promise<void | "busy"> {
+  const tomlPath = join(repo, "memory.toml");
+  return withLock(async () => {
+    await identify(repo, device);
+    const updated = edit(readFileSync(tomlPath, "utf8"));
+    parseMemoryConfig(updated);
+    writeAtomic(tomlPath, updated);
+    const add = await runGit(repo, ["add", "--", "memory.toml"]);
+    if (add.status !== 0) throw new Error(add.stderr.trim() || "git add failed");
+    const diff = await runGit(repo, ["diff", "--cached", "--quiet", "--", "memory.toml"]);
+    if (diff.status === 1) {
+      const commit = await runGit(repo, ["commit", "-q", "--no-verify", "-m", `${NAME}: ${subject}`, "--", "memory.toml"], { configIdentity: true });
+      if (commit.status !== 0) throw new Error(commit.stderr.trim() || "git commit failed");
+    }
+  }, { name: "memory.lock" });
 }
 
 function summarize(spec: Pick<InstructionSpec, "user" | "project" | "enabled">): string {
@@ -280,20 +302,7 @@ export async function memoryInstructionsAdd(
     });
   }
 
-  const locked = await withLock(async () => {
-    await identify(repo, device.device);
-    const current = readFileSync(tomlPath, "utf8");
-    const { text: updated } = editMemoryInstructions(current, id, spec);
-    parseMemoryConfig(updated);
-    writeAtomic(tomlPath, updated);
-    const add = await runGit(repo, ["add", "--", "memory.toml"]);
-    if (add.status !== 0) throw new Error(add.stderr.trim() || "git add failed");
-    const diff = await runGit(repo, ["diff", "--cached", "--quiet", "--", "memory.toml"]);
-    if (diff.status === 1) {
-      const commit = await runGit(repo, ["commit", "-q", "--no-verify", "-m", `${NAME}: set instructions.${id} in memory.toml`, "--", "memory.toml"], { configIdentity: true });
-      if (commit.status !== 0) throw new Error(commit.stderr.trim() || "git commit failed");
-    }
-  }, { name: "memory.lock" });
+  const locked = await commitMemoryToml(repo, device.device, (current) => editMemoryInstructions(current, id, spec).text, `set instructions.${id} in memory.toml`);
   if (locked === "busy") return skippedResult("memory_sync_busy", "memory instructions add", lockHolderPid({ name: "memory.lock" }));
 
   const synced = await memorySync(deps);
@@ -343,20 +352,7 @@ export async function memoryInstructionsRemove(
     });
   }
 
-  const locked = await withLock(async () => {
-    await identify(repo, device.device);
-    const current = readFileSync(tomlPath, "utf8");
-    const { text: updated } = editMemoryInstructions(current, id, null);
-    parseMemoryConfig(updated);
-    writeAtomic(tomlPath, updated);
-    const add = await runGit(repo, ["add", "--", "memory.toml"]);
-    if (add.status !== 0) throw new Error(add.stderr.trim() || "git add failed");
-    const diff = await runGit(repo, ["diff", "--cached", "--quiet", "--", "memory.toml"]);
-    if (diff.status === 1) {
-      const commit = await runGit(repo, ["commit", "-q", "--no-verify", "-m", `${NAME}: remove instructions.${id} from memory.toml`, "--", "memory.toml"], { configIdentity: true });
-      if (commit.status !== 0) throw new Error(commit.stderr.trim() || "git commit failed");
-    }
-  }, { name: "memory.lock" });
+  const locked = await commitMemoryToml(repo, device.device, (current) => editMemoryInstructions(current, id, null).text, `remove instructions.${id} from memory.toml`);
   if (locked === "busy") return skippedResult("memory_sync_busy", "memory instructions remove", lockHolderPid({ name: "memory.lock" }));
 
   const synced = await memorySync(deps);

@@ -4,7 +4,7 @@ import type { Env } from "../agents/registry.js";
 import type { Result } from "../output.js";
 import { centralUrl } from "./central.js";
 import type { MemoryConfig } from "./config.js";
-import { registeredInstructions, toNativeRel, userDirs } from "./files.js";
+import { registeredInstructions, userDirs } from "./files.js";
 import { matchGlob } from "./glob.js";
 import { expandPath, type FolderStoreSpec } from "./spec.js";
 import { listFolders } from "./strategies.js";
@@ -153,11 +153,11 @@ export function startMemoryDaemon(opts: MemoryDaemonOptions): { close: () => voi
     for (const spec of cfg.stores) {
       if (!spec.enabled) continue;
       if (spec.kind === "files") {
-        if (spec.scope !== "user") continue;
+        if (spec.placement.from !== "agent-dirs") continue;
         for (const u of userDirs(env, registeredInstructions(cfg.instructions, undefined, env))) {
           if (!isDir(u.dir)) continue;
           const allowed = userWatched.get(u.dir) ?? new Set<string>();
-          for (const n of u.names) allowed.add(fold(toNativeRel(n).split("/")[0]!));
+          for (const n of u.names) allowed.add(fold(n.split("/")[0]!));
           userWatched.set(u.dir, allowed);
         }
         continue;

@@ -1,6 +1,6 @@
-import { lstatSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, normalize } from "node:path";
+import { dirname, join, normalize, relative, sep } from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { builtinAgents, type Env } from "../agents/registry.js";
 import { loadDevice, type Checkout } from "../device.js";
@@ -9,20 +9,30 @@ import { indexStamp, repoAbove } from "../gitindex.js";
 import { NAME, CONFIG_DIR_NAME, DEVICE_FILE, POLICY_FILE } from "../name.js";
 import { gitPath, trackedPaths } from "../worktrees.js";
 import type { MemoryConfig } from "./config.js";
-import { isExcluded, projectKey, samePath } from "./keys.js";
-import { expandPath, parseInstructionSpec, type FileStoreSpec, type InstructionSpec } from "./spec.js";
+import { isExcluded, isWithin, projectKey, samePath } from "./keys.js";
+import { heldReason } from "./guard.js";
+import { coveringPath, expandPath, HOME_KEY, parseInstructionSpec, type FileStoreSpec, type FolderStoreSpec, type InstructionSpec, type StoreSpec } from "./spec.js";
 import type { FolderEntry, MemoryState } from "./state.js";
 
-export const USER_INSTRUCTIONS: FileStoreSpec = { kind: "files", id: "user-instructions", scope: "user", enabled: true };
-export const PROJECT_INSTRUCTIONS: FileStoreSpec = { kind: "files", id: "project-instructions", scope: "project", enabled: true };
-export const FILE_STORES: readonly FileStoreSpec[] = [USER_INSTRUCTIONS, PROJECT_INSTRUCTIONS];
+export const USER_INSTRUCTIONS: FileStoreSpec = {
+  kind: "files", id: "user-instructions", enabled: true, placement: { from: "agent-dirs" }, conflicts: "newer", guard: false,
+};
+export const PROJECT_INSTRUCTIONS: FileStoreSpec = {
+  kind: "files", id: "project-instructions", enabled: true, placement: { from: "checkouts", worktrees: true }, conflicts: "newer", guard: false,
+};
+export const FILES: FileStoreSpec = {
+  kind: "files", id: "files", enabled: true, placement: { from: "paths", paths: {} }, conflicts: "newer", guard: true,
+};
+export const FILE_STORES: readonly FileStoreSpec[] = [USER_INSTRUCTIONS, PROJECT_INSTRUCTIONS, FILES];
+
+// The paths a placement keyed `key` syncs, for a store placed by paths.
+export const listedPaths = (spec: FileStoreSpec, key: string | null | undefined): string[] =>
+  spec.placement.from === "paths" && key ? spec.placement.paths[key] ?? [] : [];
 
 const EXCLUDE_MARKER = `${NAME}-memory`;
 
-// A native rel as one clone path segment (".claude/CLAUDE.md" <-> ".claude%2FCLAUDE.md"), so a clone path splits at its last "/".
-export const toCloneName = (rel: string): string => rel.replace(/%/g, "%25").replace(/\//g, "%2F");
-export const toNativeRel = (name: string): string => name.replace(/%(2F|25)/gi, (m) => (m.toUpperCase() === "%2F" ? "/" : "%"));
-export const nativeOf = (folder: string, name: string): string => join(folder, ...toNativeRel(name).split("/"));
+// A file's path in its folder, with "/" between folders, as the native file.
+export const nativeOf = (folder: string, rel: string): string => join(folder, ...rel.split("/"));
 
 type InstructionEntry = { key: string; user?: { dir: string; files: string[] }; project: string[] };
 
@@ -131,19 +141,67 @@ export const instructionConflicts = (env: Env, extra: Record<string, Instruction
 
 export function userDirs(env: Env, extra: Record<string, InstructionSpec> = {}): { key: string; dir: string; names: string[] }[] {
   return instructionEntries(env, extra).flatMap((a) =>
-    a.user ? [{ key: a.key, dir: normalize(expandPath(a.user.dir, {}, env)), names: a.user.files.map(toCloneName) }] : [],
+    a.user ? [{ key: a.key, dir: normalize(expandPath(a.user.dir, {}, env)), names: a.user.files }] : [],
   );
 }
 
 // A project placement leaves out natives that belong to a user placement (~ or ~/.claude checked out as a repo).
-export function allowlist(
+function allowlist(
   spec: FileStoreSpec, entry: Pick<FolderEntry, "folder" | "key">, env: Env, extra: Record<string, InstructionSpec> = {},
 ): string[] {
   const users = userDirs(env, extra);
-  if (spec.scope === "user") return users.find((u) => u.key === entry.key)?.names ?? [];
+  if (spec.placement.from === "agent-dirs") return users.find((u) => u.key === entry.key)?.names ?? [];
   const taken = users.flatMap((u) => u.names.map((n) => nativeOf(u.dir, n)));
-  const names = [...new Set(instructionEntries(env, extra).flatMap((a) => a.project))].map(toCloneName);
+  const names = [...new Set(instructionEntries(env, extra).flatMap((a) => a.project))];
   return names.filter((n) => !taken.some((t) => samePath(t, nativeOf(entry.folder, n))));
+}
+
+// The names a placement may hold. A listed path never takes a name an instruction store owns, so each native has one store.
+function owns(
+  spec: FileStoreSpec, entry: Pick<FolderEntry, "folder" | "key">, env: Env, extra: Record<string, InstructionSpec> = {}, claimed: readonly string[] = [],
+): (name: string) => boolean {
+  if (spec.placement.from !== "paths") {
+    const allowed = new Set(allowlist(spec, entry, env, extra));
+    return (n) => allowed.has(n);
+  }
+  const paths = listedPaths(spec, entry.key);
+  const instructions = new Set(allowlist(PROJECT_INSTRUCTIONS, entry, env, extra));
+  const taken = userDirs(env, extra).flatMap((u) => u.names.map((n) => nativeOf(u.dir, n)));
+  return (n) => {
+    const native = nativeOf(entry.folder, n);
+    return coveringPath(paths, n) !== undefined && !n.split("/").includes(".git") && !instructions.has(n) &&
+      !taken.some((t) => samePath(t, native)) && !claimed.some((root) => isWithin(root, native));
+  };
+}
+
+// Every plain file under a listed path; a folder holding .git is another checkout or a worktree and keeps its own files.
+function filesAt(folder: string, rel: string, out: string[], claimed: readonly string[]): void {
+  const kind = nativeKind(folder, rel);
+  if (kind === "file") out.push(rel);
+  if (kind !== "dir") return;
+  const dir = join(folder, ...rel.split("/"));
+  if (claimed.some((root) => samePath(root, dir))) return;
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return;
+  }
+  if (names.includes(".git")) return;
+  for (const n of names) if (!TEMP.test(n)) filesAt(folder, `${rel}/${n}`, out, claimed);
+}
+
+const TEMP = /^\..+\.enplace-\d+\.tmp$/;
+
+// The owned names that are plain files in the placement now.
+function presentNames(
+  spec: FileStoreSpec, entry: Pick<FolderEntry, "folder" | "key">, env: Env, extra: Record<string, InstructionSpec> = {}, claimed: readonly string[] = [],
+): string[] {
+  if (spec.placement.from !== "paths") return allowlist(spec, entry, env, extra).filter((n) => nativeKind(entry.folder, n) === "file");
+  const rels: string[] = [];
+  for (const p of listedPaths(spec, entry.key)) filesAt(entry.folder, p, rels, claimed);
+  const own = owns(spec, entry, env, extra, claimed);
+  return [...new Set(rels)].filter(own);
 }
 
 const isDir = (p: string) => {
@@ -154,29 +212,39 @@ const isDir = (p: string) => {
   }
 };
 
+// The roots of enabled whole-folder stores; a listed path never syncs a file under one, so each file has one store.
+export const claimedRoots = (stores: readonly StoreSpec[], env: Env): string[] =>
+  stores.filter((s): s is FolderStoreSpec => s.kind === "folders" && s.enabled).map((s) => normalize(expandPath(s.root, {}, env)));
+
+// Whether a store's folders include checkouts, so a caller needs the device's checkouts.
+export const usesCheckouts = (spec: FileStoreSpec): boolean => spec.placement.from !== "agent-dirs";
+
+const homeOf = (env: Env) => normalize(env.HOME ?? env.USERPROFILE ?? homedir());
+
+// A path store places only the main checkout, since a worktree is a throwaway copy of the code, and places home under "~".
 export function placements(
   spec: FileStoreSpec, env: Env, checkouts: Checkout[], extra: Record<string, InstructionSpec> = {},
 ): { folder: string; key?: string; project?: string }[] {
-  if (spec.scope === "project") {
-    const seen = new Set<string>();
-    const out: { folder: string; project: string }[] = [];
-    for (const c of checkouts) {
-      const project = normalize(c.path);
-      const dirs = c.worktrees.length ? c.worktrees : [c.path];
-      for (const wt of dirs) {
-        const folder = normalize(wt);
-        if (seen.has(folder)) continue;
-        seen.add(folder);
-        out.push({ folder, project });
-      }
+  const { placement } = spec;
+  if (placement.from === "agent-dirs") return userDirs(env, extra).filter((u) => isDir(u.dir)).map((u) => ({ folder: u.dir, key: u.key }));
+  const seen = new Set<string>();
+  const out: { folder: string; key?: string; project?: string }[] = [];
+  if (placement.from === "paths" && placement.paths[HOME_KEY]?.length) out.push({ folder: homeOf(env), key: HOME_KEY });
+  for (const c of checkouts) {
+    const project = normalize(c.path);
+    const dirs = placement.from === "checkouts" && placement.worktrees && c.worktrees.length ? c.worktrees : [c.path];
+    for (const wt of dirs) {
+      const folder = normalize(wt);
+      if (seen.has(folder)) continue;
+      seen.add(folder);
+      out.push({ folder, project });
     }
-    return out;
   }
-  return userDirs(env, extra).filter((u) => isDir(u.dir)).map((u) => ({ folder: u.dir, key: u.key }));
+  return out;
 }
 
-function nativeKind(folder: string, name: string): "file" | "link" | "none" {
-  const parts = toNativeRel(name).split("/");
+function nativeKind(folder: string, name: string): "file" | "dir" | "link" | "none" {
+  const parts = name.split("/");
   let p = folder;
   for (const [i, part] of parts.entries()) {
     p = join(p, part);
@@ -187,20 +255,52 @@ function nativeKind(folder: string, name: string): "file" | "link" | "none" {
       return "none";
     }
     if (st.isSymbolicLink()) return "link";
-    if (i === parts.length - 1) return st.isFile() ? "file" : "none";
+    if (i === parts.length - 1) return st.isFile() ? "file" : st.isDirectory() ? "dir" : "none";
   }
   return "none";
 }
 
-// Allowlisted names that exist here or were synced here; a symlinked one (CLAUDE.md -> AGENTS.md) is no slot and loses its base.
+// A listed path's synced names are found through the manifest, since a deleted file must still read as a deletion.
+function slotNames(
+  spec: FileStoreSpec, entry: Pick<FolderEntry, "folder" | "key">, state: MemoryState, env: Env, extra: Record<string, InstructionSpec>, claimed: readonly string[],
+): string[] {
+  if (spec.placement.from !== "paths") return allowlist(spec, entry, env, extra);
+  const own = owns(spec, entry, env, extra, claimed);
+  const prefix = entry.folder.endsWith(sep) ? entry.folder : entry.folder + sep;
+  const synced = Object.keys(state.manifest)
+    .filter((m) => m.startsWith(prefix))
+    .map((m) => relative(entry.folder, m).split(sep).join("/"))
+    .filter(own);
+  return [...new Set([...presentNames(spec, entry, env, extra, claimed), ...synced])];
+}
+
+export interface HeldFile {
+  store: string;
+  file: string;
+  reason: string;
+}
+
+// Owned names that exist here or were synced here; a symlinked one (CLAUDE.md -> AGENTS.md) is no slot and loses its base.
 export function candidates(
   spec: FileStoreSpec, entry: Pick<FolderEntry, "folder" | "key">, state: MemoryState, env: Env, extra: Record<string, InstructionSpec> = {},
+  claimed: readonly string[] = [],
 ): string[] {
-  return allowlist(spec, entry, env, extra).filter((n) => {
+  return slotNames(spec, entry, state, env, extra, claimed).filter((n) => {
     const native = nativeOf(entry.folder, n);
     const kind = nativeKind(entry.folder, n);
     if (kind === "link") delete state.manifest[native];
     return kind === "file" || (kind === "none" && state.manifest[native] !== undefined);
+  });
+}
+
+// The names a guarded store would hold back in a folder; check-store previews them, and copy in skips them.
+function holdBack(spec: FileStoreSpec, folder: string, names: string[], held: HeldFile[]): string[] {
+  if (!spec.guard) return names;
+  return names.filter((n) => {
+    const native = nativeOf(folder, n);
+    const reason = nativeKind(folder, n) === "file" ? heldReason(native, n) : null;
+    if (reason !== null) held.push({ store: spec.id, file: native, reason });
+    return reason === null;
   });
 }
 
@@ -233,7 +333,7 @@ async function excludeCreated(root: string, name: string): Promise<void> {
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
   }
-  const next = mergeExclude(current, [...blockLines(current, EXCLUDE_MARKER), `/${toNativeRel(name)}`], EXCLUDE_MARKER);
+  const next = mergeExclude(current, [...blockLines(current, EXCLUDE_MARKER), `/${name}`], EXCLUDE_MARKER);
   if (next === current) return;
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.${NAME}-${process.pid}`;
@@ -248,17 +348,20 @@ export interface FileHooks {
 
 // copyOut's guard: git can start tracking a name during the exchange, so it is checked again right before the writes.
 export function fileHooks(
-  spec: FileStoreSpec, env: Env, onUnchecked: (folder: string) => void, extra: Record<string, InstructionSpec> = {},
+  spec: FileStoreSpec, env: Env, onUnchecked: (folder: string) => void, extra: Record<string, InstructionSpec> = {}, claimed: readonly string[] = [],
 ): FileHooks {
   return {
     writable: async (entry, names) => {
-      const allowed = new Set(allowlist(spec, entry, env, extra));
-      const free = await untracked(entry.folder, names.filter((n) => allowed.has(n) && nativeKind(entry.folder, n) !== "link"));
+      const own = owns(spec, entry, env, extra, claimed);
+      const free = await untracked(entry.folder, names.filter((n) => own(n) && nativeKind(entry.folder, n) !== "link"));
       if (free !== "failed") return free;
       onUnchecked(entry.folder);
       return new Set();
     },
-    beforeCreate: (entry, name) => (spec.scope === "project" ? excludeCreated(entry.folder, name) : Promise.resolve()),
+    beforeCreate: (entry, name) => {
+      const top = repoAbove(entry.folder);
+      return top !== null && samePath(top, entry.folder) ? excludeCreated(entry.folder, name) : Promise.resolve();
+    },
   };
 }
 
@@ -267,6 +370,7 @@ export interface CheckedPlacement {
   key: string | null;
   syncs: string[];
   tracked: string[];
+  held?: { file: string; reason: string }[];
   unchecked?: true;
 }
 
@@ -275,13 +379,23 @@ export async function checkFileStore(spec: FileStoreSpec, cfg: MemoryConfig, env
   const extra = cfg.instructions ?? {};
   const out: CheckedPlacement[] = [];
   for (const p of placements(spec, env, checkouts, extra)) {
-    const present = allowlist(spec, { folder: p.folder, key: p.key ?? null }, env, extra).filter((n) => nativeKind(p.folder, n) === "file");
+    // A listed path belongs to one project, so its checkout's key comes first.
+    const keyOf = () => isExcluded(p.folder, cfg.excludePaths, env) ? null : projectKey(p.project ?? p.folder, home).catch(() => null);
+    const early = spec.placement.from === "paths" && p.key === undefined ? await keyOf() : undefined;
+    if (spec.placement.from === "paths" && listedPaths(spec, p.key ?? early).length === 0) continue;
+    const present = presentNames(spec, { folder: p.folder, key: p.key ?? early ?? null }, env, extra, claimedRoots(cfg.stores, env));
     if (present.length === 0 && p.key === undefined) continue;
-    const key = p.key ?? (isExcluded(p.folder, cfg.excludePaths, env) ? null : await projectKey(p.project ?? p.folder, home).catch(() => null));
-    const rels = (names: string[]) => names.map(toNativeRel);
+    const key = p.key ?? (early !== undefined ? early : await keyOf());
     const free = key === null ? new Set<string>() : await untracked(p.folder, present);
     if (free === "failed") out.push({ folder: p.folder, key, syncs: [], tracked: [], unchecked: true });
-    else out.push({ folder: p.folder, key, syncs: rels(present.filter((n) => free.has(n))), tracked: key === null ? [] : rels(present.filter((n) => !free.has(n))) });
+    else {
+      const held: HeldFile[] = [];
+      const syncs = holdBack(spec, p.folder, present.filter((n) => free.has(n)), held);
+      out.push({
+        folder: p.folder, key, syncs, tracked: key === null ? [] : present.filter((n) => !free.has(n)),
+        ...(held.length ? { held: held.map(({ file, reason }) => ({ file: relative(p.folder, file).split(sep).join("/"), reason })) } : {}),
+      });
+    }
   }
   return out;
 }

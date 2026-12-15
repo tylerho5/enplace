@@ -13,3 +13,4 @@ afterAll(() => rmSync(home, { recursive: true, force: true }));
 
 const release = await takeSlot();
 afterAll(release);
+process.env.ENPLACE_DELETE_SETTLE_MS = "0";

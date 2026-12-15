@@ -60,7 +60,7 @@ describe("mergeFetched", () => {
   let root: string;
   let a: string;
   let b: string;
-  const dir = "claude/github.com/o/r";
+  const dir = "claude/github.com%2Fo%2Fr";
   const put = (clone: string, rel: string, body: string | Buffer) => {
     const p = join(clone, rel);
     mkdirSync(dirname(p), { recursive: true });
@@ -125,13 +125,13 @@ describe("mergeFetched", () => {
     put(b, `${dir}/fact.md`, "theirs\n");
     commit(b, "b edit", true);
     const fallback = vi.fn((c: ConflictInput) => {
-      put(a, `.conflicts/claude/${c.key}/fact.md.b.1.md`, c.theirs ?? "");
+      put(a, `.conflicts/claude/${c.key.replace(/\//g, "%2F")}/fact.md.b.1.md`, c.theirs ?? "");
       put(a, `${dir}/fact.md`, c.ours ?? "");
-      return `.conflicts/claude/${c.key}/fact.md.b.1.md`;
+      return `.conflicts/claude/${c.key.replace(/\//g, "%2F")}/fact.md.b.1.md`;
     });
     const r = await merge(async () => ({ kind: "fallback", reason: "timeout" }), fallback);
     expect(fallback).toHaveBeenCalledTimes(1);
-    expect(r.fellBack).toEqual([".conflicts/claude/github.com/o/r/fact.md.b.1.md"]);
+    expect(r.fellBack).toEqual([".conflicts/claude/github.com%2Fo%2Fr/fact.md.b.1.md"]);
     expect(g(a, "ls-files", ".conflicts")).toContain("fact.md.b.1.md");
     expect(g(a, "status", "--porcelain")).toBe("");
   });
@@ -189,7 +189,7 @@ describe("mergeFetched", () => {
     ["a conflict outside a project folder, beside it", "memory.toml", Buffer.from("ours = 1\n"), Buffer.from("theirs = 1\n"),
       (sha: string) => new RegExp(`^memory\\.toml\\.${sha.slice(0, 12)}\\.theirs$`)],
     ["a binary fact, under .conflicts", `${dir}/img.bin`, Buffer.from([0, 0xff, 0xfe, 1]), Buffer.from([0, 0xc3, 0x28, 2]),
-      () => /^\.conflicts\/claude\/github\.com\/o\/r\/img\.bin\.b\.\d{8}T\d{6}Z\.md$/],
+      () => /^\.conflicts\/claude\/github\.com%2Fo%2Fr\/img\.bin\.b\.\d{8}T\d{6}Z\.md$/],
   ])("keeps ours byte for byte and writes theirs for %s", async (_n, path, ours, theirs, where) => {
     put(a, path, ours);
     commit(a, "a");
@@ -218,14 +218,14 @@ describe("mergeFetched", () => {
   });
 
   it("merges files in different projects plainly", async () => {
-    put(a, "claude/github.com/o/x/one.md", "1\n");
+    put(a, "claude/github.com%2Fo%2Fx/one.md", "1\n");
     commit(a, "a");
-    put(b, "claude/github.com/o/y/two.md", "2\n");
+    put(b, "claude/github.com%2Fo%2Fy/two.md", "2\n");
     commit(b, "b", true);
     const r = await merge(never);
     expect(never).not.toHaveBeenCalled();
     expect(r).toMatchObject({ resolved: [], fellBack: [] });
-    expect(existsSync(join(a, "claude/github.com/o/y/two.md"))).toBe(true);
+    expect(existsSync(join(a, "claude/github.com%2Fo%2Fy/two.md"))).toBe(true);
     expect(g(a, "log", "-1", "--format=%s")).toBe("enplace: memory merge from origin/main");
   });
 

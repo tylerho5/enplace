@@ -14,9 +14,21 @@ export interface SlugRule {
 
 export type FolderFor = { template: string; slug: SlugRule } | { strategy: "command"; run: string[] };
 
-export interface FolderStoreSpec {
-  kind: "folders";
+// How one store differs from another, as data the one store engine reads. Memory, instruction and user-chosen file stores are rows of it.
+interface StorePolicy {
   id: string;
+  enabled: boolean;
+  // resolver: an edit made on two devices goes to the [resolver] command; newer: the newer edit stays and the other is saved as a conflict copy.
+  conflicts: "resolver" | "newer";
+  // Merges line by line after every other file of its folder.
+  index?: string;
+  // Hold back a file that looks like a credential or is too large.
+  guard: boolean;
+}
+
+// A store of whole folders: every file under a per-project folder that a strategy maps to a project. Nested layout in the clone.
+export interface FolderStoreSpec extends StorePolicy {
+  kind: "folders";
   root: string;
   folders: string;
   project: ProjectStrategy;
@@ -24,18 +36,25 @@ export interface FolderStoreSpec {
   index: string;
   exclude: string[];
   adapter?: string;
-  enabled: boolean;
 }
 
-export type FileStoreId = "user-instructions" | "project-instructions";
+// Where a file store's folders are. Each file is one flat name in the clone (`.claude%2FCLAUDE.md`).
+// agent-dirs: one folder per agent's instruction dir, keyed by agent, holding the registry's instruction files;
+// checkouts: every checkout, keyed by project, holding the registry's project instruction files; with worktrees, a file gone
+// from some of a project's folders on this device comes back there, since cleaning one worktree is not deleting it everywhere;
+// paths: the listed files and folders, under home (key "~") or a listed project's main checkout.
+export type FilePlacement =
+  | { from: "agent-dirs" }
+  | { from: "checkouts"; worktrees: boolean }
+  | { from: "paths"; paths: Record<string, string[]> };
 
-// A built-in file store's allowlist comes from the agent registry plus any user-registered [instructions.<id>] entries.
-export interface FileStoreSpec {
+export interface FileStoreSpec extends StorePolicy {
   kind: "files";
-  id: FileStoreId;
-  scope: "user" | "project";
-  enabled: boolean;
+  placement: FilePlacement;
 }
+
+// The key of paths under the home folder.
+export const HOME_KEY = "~";
 
 export interface InstructionSpec {
   user?: { dir: string; files: string[] };
@@ -129,19 +148,51 @@ export function parseStore(id: string, table: unknown, base?: FolderStoreSpec): 
     index: field("index", text("index"), base?.index ?? "MEMORY.md"),
     exclude: field("exclude", (v) => strings({ exclude: v }, "exclude"), base?.exclude ?? []),
     enabled: (table.enabled as boolean | undefined) ?? base?.enabled ?? false,
+    conflicts: "resolver",
+    guard: field("guard", (v) => {
+      if (typeof v !== "boolean") throw new Error("guard must be a boolean");
+      return v;
+    }, base?.guard ?? false),
   };
   if (adapter !== undefined) spec.adapter = adapter;
   return spec;
 }
 
-// A built-in file store's files and rules come from the registry and [instructions.*], so its table only switches it on or off.
+// A built-in file store's table switches it on or off; a store placed by paths also lists them.
 export function parseFileStore(base: FileStoreSpec, table: unknown): FileStoreSpec {
   if (!isTable(table)) throw new Error("store must be a table");
-  const extra = Object.keys(table).filter((k) => k !== "enabled");
-  if (extra.length) throw new Error(`${base.id} is built in and takes only enabled, not ${extra.join(", ")}`);
+  const keys = base.placement.from === "paths" ? ["enabled", "paths"] : ["enabled"];
+  const extra = Object.keys(table).filter((k) => !keys.includes(k));
+  if (extra.length) throw new Error(`${base.id} is built in and takes only ${keys.join(" and ")}, not ${extra.join(", ")}`);
   if (table.enabled !== undefined && typeof table.enabled !== "boolean") throw new Error("enabled must be a boolean");
-  return { ...base, enabled: (table.enabled as boolean | undefined) ?? base.enabled };
+  const enabled = (table.enabled as boolean | undefined) ?? base.enabled;
+  if (base.placement.from !== "paths" || table.paths === undefined) return { ...base, enabled };
+  if (!isTable(table.paths)) throw new Error('paths must be a table of "~" or a project key = ["path", ...]');
+  const paths: Record<string, string[]> = {};
+  for (const [key, list] of Object.entries(table.paths)) {
+    if (key !== HOME_KEY && (!key || key.split("/").some((p) => p === "" || p === "." || p === ".." || p === HOME_KEY))) {
+      throw new Error(`paths has an invalid key "${key}"; use "~" or a project key`);
+    }
+    try {
+      paths[key] = parseFilePaths(list);
+    } catch (e) {
+      throw new Error(`paths."${key}": ${(e as Error).message}`);
+    }
+  }
+  return { ...base, enabled, placement: { from: "paths", paths } };
 }
+
+// A listed path names a file or a folder under its root (home or a checkout); it never reaches git's own folder or uses glob characters.
+export function parseFilePaths(v: unknown): string[] {
+  const paths = parseRelFiles(v, "paths");
+  const glob = paths.find((p) => /[*?[\]{}]/.test(p));
+  if (glob) throw new Error(`paths entry "${glob}" uses a glob character; list the file or folder itself`);
+  return [...new Set(paths)];
+}
+
+// The listed path a name falls under, so `.claude/plans` covers `.claude/plans/roadmap.md` and nothing beside it.
+export const coveringPath = (paths: readonly string[], rel: string): string | undefined =>
+  paths.find((p) => rel === p || rel.startsWith(`${p}/`));
 
 const INSTRUCTION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
@@ -149,7 +200,7 @@ function parseRelFiles(v: unknown, label: string): string[] {
   if (!isStrings(v) || v.length === 0) throw new Error(`${label} must be a non-empty array of relative file paths`);
   const out: string[] = [];
   for (const raw of v) {
-    const rel = raw.replace(/\\/g, "/");
+    const rel = raw.replace(/\\/g, "/").replace(/(.)\/+$/, "$1");
     if (!rel || rel.startsWith("/") || /^[A-Za-z]:/.test(rel) || rel.startsWith("~") || rel.startsWith("{home}")) {
       throw new Error(`${label} entry "${raw}" must be a relative path`);
     }

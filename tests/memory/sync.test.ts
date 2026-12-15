@@ -336,7 +336,7 @@ describe("memorySync", { timeout: 30_000 }, () => {
     const r = await hub.sync();
     expect(r.needsYou).toEqual([]);
     const head = g(bare, "rev-parse", "main");
-    expect(g(bare, "show", "main:claude/home/proj/x.md") + "\n").toBe(fact("hub"));
+    expect(g(bare, "show", "main:claude/home%2Fproj/x.md") + "\n").toBe(fact("hub"));
     expect(g(mirror, "rev-parse", "main")).toBe(head);
     expect(loadMemoryState(join(hub.home, ".config", NAME, "memory.json")).mirroredHead).toBe(head);
   });
@@ -389,23 +389,6 @@ describe("memorySync", { timeout: 30_000 }, () => {
     }
     expect(read(nativeA)).toBe(MERGED);
     expect(read(nativeB)).toBe(MERGED);
-  });
-
-  it("a folder that lost every synced file is written back from the clone and reported once, not deleted everywhere", async () => {
-    const { a, b } = pair();
-    const dir = a.claude(a.project("proj"));
-    for (const n of ["x", "y"]) put(join(dir, `${n}.md`), fact(n));
-    put(join(dir, "MEMORY.md"), "- [X](x.md)\n- [Y](y.md)\n");
-    await a.sync();
-    for (const n of readdirSync(dir)) rmSync(join(dir, n));
-
-    const first = await a.sync();
-    expect(codes(first)).toEqual(["memory_folder_emptied"]);
-    expect(readdirSync(dir).sort()).toEqual(["MEMORY.md", "x.md", "y.md"]);
-    expect(codes(await a.sync())).toEqual([]);
-    b.project("proj");
-    await b.sync();
-    expect(read(join(claudeNative(b, "proj"), "x.md"))).toBe(fact("x"));
   });
 
   it("a project with no memory folder yet is restored into a checkout session hooks recorded, with no search_roots", async () => {
@@ -527,7 +510,7 @@ describe("memorySync", { timeout: 30_000 }, () => {
     put(join(cb, "x.md"), fact("edit b2"));
     await b.sync({ run: fallback, now: () => new Date(later + 60_000) });
     expect(read(join(cb, "x.md"))).toBe(fact("edit b2"));
-    expect(g(b.clone, "show", "HEAD:claude/home/proj/x.md") + "\n").toBe(fact("edit b2"));
+    expect(g(b.clone, "show", "HEAD:claude/home%2Fproj/x.md") + "\n").toBe(fact("edit b2"));
   });
 
   it("a clone under core.autocrlf=true keeps LF bytes, so an index merge lists each line once", async () => {
@@ -545,7 +528,7 @@ describe("memorySync", { timeout: 30_000 }, () => {
     put(join(cb, "z.md"), fact("z"));
     await b.sync({ beforePush: async () => put(join(cb, "MEMORY.md"), "- [X](x.md)\n- [Z](z.md)\n") });
     await b.sync();
-    expect(g(b.clone, "show", "HEAD:claude/home/proj/MEMORY.md").split("\n").filter((l) => l.includes("(x.md)"))).toHaveLength(1);
+    expect(g(b.clone, "show", "HEAD:claude/home%2Fproj/MEMORY.md").split("\n").filter((l) => l.includes("(x.md)"))).toHaveLength(1);
     for (const f of readdirSync(cb)) expect(read(join(cb, f))).not.toContain("\r");
   });
 
@@ -558,7 +541,7 @@ describe("memorySync", { timeout: 30_000 }, () => {
     let calls = 0;
     const beforePush = async () => {
       if (calls++ > 0) return;
-      put(join(other, "claude/home/proj/y.md"), fact("b"));
+      put(join(other, "claude/home%2Fproj/y.md"), fact("b"));
       git(other, "add", "-A");
       git(other, "commit", "-q", "-m", "b");
       git(other, "push", "-q", "origin", "HEAD:main");
@@ -568,7 +551,7 @@ describe("memorySync", { timeout: 30_000 }, () => {
     expect(r.needsYou).toEqual([]);
     expect(calls).toBe(2);
     expect(g(bare, "ls-tree", "-r", "--name-only", "main").split("\n")).toEqual(
-      expect.arrayContaining(["claude/home/proj/x.md", "claude/home/proj/y.md"]),
+      expect.arrayContaining(["claude/home%2Fproj/x.md", "claude/home%2Fproj/y.md"]),
     );
     expect(read(join(claudeNative(a, "proj"), "y.md"))).toBe(fact("b"));
   });
@@ -610,12 +593,12 @@ describe("memorySync", { timeout: 30_000 }, () => {
     put(join(claudeNative(a, "proj"), "x.md"), fact("v2 from a"));
     await a.sync();
 
-    put(join(b.clone, "claude/home/proj/x.md"), fact("v3 in b's clone"));
+    put(join(b.clone, "claude/home%2Fproj/x.md"), fact("v3 in b's clone"));
     g(b.clone, "-c", "user.name=b", "-c", "user.email=b@x", "commit", "-qam", "b local");
     g(b.clone, "fetch", "-q", "origin");
     expect(() => g(b.clone, "-c", "user.name=b", "-c", "user.email=b@x", "merge", "-q", "origin/main")).toThrow();
     expect(existsSync(join(b.clone, ".git/MERGE_HEAD"))).toBe(true);
-    expect(read(join(b.clone, "claude/home/proj/x.md"))).toContain("<<<<<<<");
+    expect(read(join(b.clone, "claude/home%2Fproj/x.md"))).toContain("<<<<<<<");
 
     const r = await b.sync();
     expect(r.needsYou).toEqual([]);
@@ -634,7 +617,7 @@ describe("memorySync", { timeout: 30_000 }, () => {
     utimesSync(lock, old, old);
     put(join(ca, "y.md"), fact("y"));
     expect((await a.sync()).needsYou).toEqual([]);
-    expect(g(bare, "show", "main:claude/home/proj/y.md") + "\n").toBe(fact("y"));
+    expect(g(bare, "show", "main:claude/home%2Fproj/y.md") + "\n").toBe(fact("y"));
   });
 
   it("an unresolved folder is reported by memory status, not by sync", async () => {
@@ -755,7 +738,7 @@ describe("memorySync", { timeout: 30_000 }, () => {
     expect(r.status).toBe("no_change");
     expect(r.needsYou).toEqual([]);
     expect(r.unchanged.map((u) => u.reason_code)).toContain("memory_central_unreachable");
-    expect(g(a.clone, "show", "HEAD:claude/home/proj/x.md") + "\n").toBe(fact("offline"));
+    expect(g(a.clone, "show", "HEAD:claude/home%2Fproj/x.md") + "\n").toBe(fact("offline"));
     expect(existsSync(join(a.home, ".config", NAME, "journal.jsonl"))).toBe(false);
   });
 });

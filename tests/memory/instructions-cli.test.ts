@@ -189,3 +189,37 @@ describe("enplace memory instructions CLI", { timeout: 30_000 }, () => {
     expect(read(join(mac.clone, "memory.toml"))).toBe(before);
   });
 });
+
+describe("files commands", { timeout: 120_000 }, () => {
+  it("adds paths under a checkout's project key or under home, lists and removes them, keeping memory.toml's comments", async () => {
+    const { mac } = setupPair();
+    const toml = () => read(join(mac.clone, "memory.toml"))!;
+
+    const repo = join(mac.home, "repos", "demo");
+    mkdirSync(repo, { recursive: true });
+    git(repo, "init", "-q", "-b", "main");
+    git(repo, "remote", "add", "origin", "https://github.com/o/demo.git");
+    const plans = join(repo, ".claude", "plans") + "/";
+
+    const dry = await mac.cli(["files", "add", plans, "--dry-run", "--json"]);
+    expect(JSON.parse(dry.stdout).status).toBe("planned");
+    expect(toml()).not.toContain("project-files");
+
+    const add = await mac.cli(["files", "add", plans, join(repo, "NOTES.md"), join(mac.home, ".pi", "agent", "my-memory"), "--json"]);
+    expect(add.code).toBe(0);
+    expect(toml()).toContain('[files.paths]\n"github.com/o/demo" = [".claude/plans","NOTES.md"]\n"~" = [".pi/agent/my-memory"]\n');
+    expect(toml()).toContain("# keep this comment");
+    expect(JSON.parse((await mac.cli(["files", "add", join(repo, ".claude", "plans"), "--json"])).stdout).status).toBe("no_change");
+
+    const listed = JSON.parse((await mac.cli(["files", "list", "--json"])).stdout);
+    expect(listed.files).toEqual({ enabled: true, paths: { "github.com/o/demo": [".claude/plans", "NOTES.md"], "~": [".pi/agent/my-memory"] } });
+
+    expect((await mac.cli(["files", "add", join(repo, ".claude", "*.md"), "--json"])).code).toBe(2);
+    expect((await mac.cli(["files", "add", join(root, "outside-home"), "--json"])).code).toBe(2);
+    expect((await mac.cli(["files", "remove", join(repo, "missing"), "--json"])).code).toBe(2);
+
+    const rem = await mac.cli(["files", "remove", join(repo, "NOTES.md"), "--json"]);
+    expect(rem.code).toBe(0);
+    expect(toml()).toContain('"github.com/o/demo" = [".claude/plans"]');
+  });
+});

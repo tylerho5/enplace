@@ -6,6 +6,7 @@ import type { MemoryConfig } from "./config.js";
 import { conflictPath } from "./copy.js";
 import { decideFallback, type ConflictInput, type Resolution } from "./merge.js";
 import { RESOLVER_PROMPT } from "./resolver-prompt.js";
+import { clonePath } from "./layout.js";
 
 // claude -p flags: --setting-sources "" (no user/project/local settings or hooks), --strict-mcp-config (no MCP servers), --no-session-persistence, --disable-slash-commands, --tools "" (no tools)
 export const DEFAULT_CLAUDE_RESOLVER = [
@@ -68,7 +69,7 @@ export async function resolveConflict(input: ConflictInput, cfg: MemoryConfig["r
 export function applyFallback(clone: string, input: ConflictInput, _device: string, now: Date): string {
   const at = (rel: string) => join(clone, ...rel.split("/"));
   const { kept, displaced } = decideFallback(input);
-  const path = [input.store, ...(input.key ? input.key.split("/") : []), input.file].join("/");
+  const path = input.key ? clonePath(input.store, input.key, input.file) : `${input.store}/${input.file}`;
   mkdirSync(dirname(at(path)), { recursive: true });
   if (kept === null) rmSync(at(path), { force: true });
   else writeFileSync(at(path), kept);

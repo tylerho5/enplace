@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { failure, gitEnv, runGit } from "../git.js";
 import { conflictPath } from "./copy.js";
+import { splitClonePath } from "./layout.js";
 
 // Compare two edit times at one-second resolution (matching git commit timestamps).
 // Equal timestamps break ties deterministically by device name so both sides agree.
@@ -137,8 +138,8 @@ async function lastCommit(clone: string, side: string, path: string): Promise<{ 
 }
 
 function split(path: string) {
-  const parts = path.split("/");
-  return { store: parts[0]!, file: parts[parts.length - 1]!, key: parts.slice(1, -1).join("/") };
+  const { store, key, rel } = splitClonePath(path) ?? { store: path, key: "", rel: path };
+  return { store, key, file: rel };
 }
 
 async function resolveIndex(clone: string, path: string): Promise<void> {
@@ -182,7 +183,7 @@ export async function mergeFetched(
   indexes: Record<string, string | null> = {},
 ): Promise<{ commit: string; resolved: string[]; fellBack: string[] }> {
   const indexOf = (store: string) => (store in indexes ? indexes[store] : DEFAULT_INDEX);
-  const isIndex = (p: string) => basename(p) === indexOf(p.split("/")[0]!);
+  const isIndex = (p: string) => splitClonePath(p)?.rel === indexOf(p.split("/")[0]!);
   const head = async () => (await git(clone, ["rev-parse", "HEAD"])).stdout;
   const theirsSha = (await git(clone, ["rev-parse", `${ref}^{commit}`])).stdout;
   const empty = async () => ({ commit: await head(), resolved: [], fellBack: [] });

@@ -134,7 +134,7 @@ Add optional features as you need them:
 - **Upstream sources and plugins.** Pin external skill repos in `flat` (linked skills) or `native` (agent plugin or package) mode, inspect upstream diffs, follow branches automatically, and manage Claude, Codex, and Pi plugins per repo. See [Sources and plugins](docs/sources-and-plugins.md).
 - **Repo-shipped items and tracked overlays.** Choose per repo whether an agent uses the repo's copy (`--repo-copy`), your copy, or neither. When an agent requires a change in a git-tracked file, `enplace` isolates the edit with `git update-index --skip-worktree` and lets you clear it at any time with `enplace park`. A file you flagged yourself stays yours unless you hand it over with `enplace take-over`, which keeps your local edit through `enplace`'s edits and pulls. See [Repo items and tracked overlays](docs/repo-items-and-overlays.md).
 - **Web dashboard.** Toggle reach per scope, inspect and update upstream sources, and check sync health across devices in one browser view, locally or through a hub device. See [The dashboard](docs/dashboard.md).
-- **Memory and instruction sync.** Sync per-project agent memory and untracked `CLAUDE.md`, `AGENTS.md`, and `GEMINI.md` files across devices through a separate memory store, meeting at a shared git remote or through a hub device. See [Memory and instruction sync](docs/memory-sync.md).
+- **File, memory and instruction sync.** Sync files and folders you choose (a gitignored `.claude/plans/` in one project, or a custom agent's memory folder under home), per-project agent memory, and untracked `CLAUDE.md`, `AGENTS.md`, and `GEMINI.md` files across devices through a separate sync repo, meeting at a shared git remote or through a hub device. See [File sync](docs/file-sync.md) and [Memory and instruction sync](docs/memory-sync.md).
 - **Hub device.** Designate one machine to serve the web dashboard to your other devices over a trusted network and optionally host the central bare repo for memory sync over SSH, with an optional git mirror for backup and fallback. A hub setup fits an always-on machine well, though one is not required. See [The dashboard](docs/dashboard.md) and [Memory and instruction sync](docs/memory-sync.md).
 
 ## Documentation
@@ -150,6 +150,7 @@ Add optional features as you need them:
 | [Repo items and tracked overlays](docs/repo-items-and-overlays.md) | Subscribe, override, disable, `repo_copy`, `skip-worktree` overlays, `park` |
 | [The dashboard](docs/dashboard.md) | Health, Reach, and Sources views, plan confirmation, hub serving, device tokens |
 | [Sync and triggers](docs/sync-and-triggers.md) | Sync pipeline, timers, watcher, git hooks, locking, checkout discovery, settle windows |
+| [File sync](docs/file-sync.md) | Files and folders you choose, under home or per project, and the credential guard |
 | [Memory and instruction sync](docs/memory-sync.md) | Memory topologies, mirror fallback, conflict resolution, custom stores, instruction files |
 | [Safety and platforms](docs/safety-and-platforms.md) | What `enplace` never touches, credential stores, macOS, Linux, and Windows behavior |
 

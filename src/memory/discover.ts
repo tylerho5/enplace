@@ -6,7 +6,7 @@ import type { Checkout } from "../device.js";
 import type { NeedsYou } from "../output.js";
 import type { MemoryConfig } from "./config.js";
 import { forgetFolder } from "./copy.js";
-import { candidates, instructionConflicts, nativeOf, placements, untracked } from "./files.js";
+import { candidates, claimedRoots, instructionConflicts, listedPaths, nativeOf, placements, untracked, usesCheckouts } from "./files.js";
 import { isExcluded, isWithin, projectKey } from "./keys.js";
 import { expandPath, type FileStoreSpec, type FolderStoreSpec, type StoreSpec } from "./spec.js";
 import type { FolderEntry, MemoryState } from "./state.js";
@@ -75,9 +75,15 @@ async function fileEntries(
   for (const { folder, key: fixed, project: mainRoot } of placements(spec, env, checkouts, extra)) {
     const id = `${spec.id}:${folder}`;
     const prior = state.folders[id];
-    const names = candidates(spec, { folder, key: fixed ?? null }, state, env, extra);
-    const base = { store: spec.id, folder, firstSeen: prior?.firstSeen ?? now.toISOString(), lastChecked: now.toISOString() };
     const keyRoot = mainRoot ?? folder;
+    // A listed path belongs to one project, so a checkout whose project lists none is no placement.
+    let known = fixed ?? null;
+    if (spec.placement.from === "paths" && fixed === undefined) {
+      known = prior?.status === "mapped" && recent(prior, now) ? prior.key : await keyFor(keyRoot, cfg, env, home, pass).catch(() => null);
+      if (listedPaths(spec, known).length === 0) continue;
+    }
+    const names = candidates(spec, { folder, key: known }, state, env, extra, claimedRoots(cfg.stores, env));
+    const base = { store: spec.id, folder, firstSeen: prior?.firstSeen ?? now.toISOString(), lastChecked: now.toISOString() };
     let entry: FolderEntry;
     if (fixed !== undefined) entry = { ...base, key: fixed, status: "mapped" };
     else if (prior?.status === "mapped" && prior.project !== undefined) {
@@ -138,7 +144,7 @@ export async function discover(
       let next: Record<string, FolderEntry>;
       let storeRoot: string | null = null;
       if (spec.kind === "files") {
-        const found = spec.scope === "project" ? await checkouts() : [];
+        const found = usesCheckouts(spec) ? await checkouts() : [];
         next = await fileEntries(spec, state, cfg, env, home, found, now, pass, result.unchecked);
       } else {
         const root = expandPath(spec.root, {}, env);

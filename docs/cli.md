@@ -118,7 +118,11 @@ Changed: Defined mcp:context7 and gave it to Pi in web.
 | `memory status` | Show stores, held memory, unresolved folders, and conflict copies (exits 1 when any need attention). |
 | `memory check-store <id>` | Verify how a store spec resolves folders without writing (`--config <path>` checks a `memory.toml` before install). |
 | `memory instructions list\|add\|remove` | List, register (`--user-dir`, `--user-file`, `--project-file`, `--disabled`), or remove custom instruction file specs. |
+| `files add\|remove\|list` | Sync a file or folder you choose, list synced paths, or stop syncing one. A path inside a git checkout syncs for that project only; any other path under home syncs on every device. See [File sync](file-sync.md). |
+| `files install\|sync\|status\|check-store\|conflicts\|rm` | The same commands as under `memory`. |
 | `memory conflicts list\|show\|resolve` | List conflict copies, diff one against its live file, or settle one (`--keep live`, `--keep copy`, or `--from <file>` with `-` for stdin). |
+| `memory deleted` | List files deleted on every device in the last 30 days (`--all` for every one). |
+| `memory restore <path>` | Bring a deleted file, or every deleted file under a folder, back on every device. |
 | `memory rm <path>` | Delete a synced memory file or project folder everywhere. |
 
 ## Plans and confirmation

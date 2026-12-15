@@ -64,9 +64,12 @@ export function parseMemoryConfig(text: string): MemoryConfig {
   if (tables.claude === undefined) stores.push(CLAUDE_SPEC);
   else attempt("claude", () => parseStore("claude", tables.claude, CLAUDE_SPEC));
   for (const [id, table] of Object.entries(tables)) if (!builtin.has(id)) attempt(id, () => parseStore(id, table));
+  // The files store is set in a top-level [files] table: it is not memory, and versions that predate it ignore the table.
   for (const spec of FILE_STORES) {
-    if (tables[spec.id] === undefined) stores.push(spec);
-    else attempt(spec.id, () => parseFileStore(spec, tables[spec.id]));
+    const table = spec.placement.from === "paths" ? t.files : tables[spec.id];
+    if (spec.placement.from === "paths" && tables[spec.id] !== undefined) storeErrors.push({ id: spec.id, error: `set ${spec.id} in a top-level [files] table, not [stores.${spec.id}]` });
+    if (table === undefined) stores.push(spec);
+    else attempt(spec.id, () => parseFileStore(spec, table));
   }
 
   const instructions: Record<string, InstructionSpec> = {};

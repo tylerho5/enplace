@@ -27,7 +27,9 @@ import { checkStore } from "./memory/check.js";
 import { memoryConflictsList, memoryConflictsResolve, memoryConflictsShow, memoryRm } from "./memory/conflicts.js";
 import { memoryInstall } from "./memory/install.js";
 import { memoryInstructionsAdd, memoryInstructionsList, memoryInstructionsRemove } from "./memory/instructions.js";
+import { filesAdd, filesList, filesRemove } from "./memory/files-cli.js";
 import { isReady, memoryReady } from "./memory/ready.js";
+import { memoryDeleted, memoryRestore } from "./memory/deleted-cli.js";
 import { memoryStatus, type MemoryStatus } from "./memory/status.js";
 import { memorySync } from "./memory/sync.js";
 import { NAME } from "./name.js";
@@ -91,6 +93,68 @@ const installHandler: Handler = (inv, [url], o) => installDevice({
     timer: o.timer as boolean | undefined, watch: o.watch as boolean | undefined, gitHooks: o.gitHooks as boolean | undefined, serve: o.serve as boolean | undefined,
   },
 }, inv.deps);
+
+// Install, sync, status and conflicts run every store, memory and files alike, so both commands carry them.
+const SYNC_COMMANDS: CommandSpec[] = [
+  { name: "install", args: "<repo-url>", description: "Clone the sync repo, join this device to it and start syncing", handler: (inv, [url]) => memoryInstall({ repoUrl: url!, dryRun: inv.flags.dryRun }, inv.deps) },
+  { name: "sync", description: "Run one sync pass over every store", handler: (inv) => memorySync(inv.deps) },
+  {
+    name: "status", description: "Show stores, held memory, unresolved folders and conflict copies",
+    handler: async (inv) => {
+      const { lastSync, stores, pending, held, conflicts, deleted, ...result } = (await memoryStatus(inv.deps)) as Result & Partial<MemoryStatus>;
+      return { result, json: stores ? { lastSync, stores, pending, held, conflicts, deleted } : {} };
+    },
+  },
+  {
+    name: "check-store", args: "<id>", options: [["--config <path>", "Check a memory.toml before installing, instead of the installed repo's"]],
+    description: "Show how a store's spec resolves its folders and files, and write nothing",
+    handler: async (inv, [id], o) => {
+      const { folders, ...result } = await checkStore(id!, inv.deps, o.config as string | undefined);
+      return { result, json: folders ? { folders } : {} };
+    },
+  },
+  {
+    name: "conflicts",
+    description: "Inspect and settle conflict copies",
+    subcommands: [
+      {
+        name: "list", description: "List conflict copies and the live file each one was displaced from",
+        handler: async (inv) => {
+          const { conflicts, ...result } = await memoryConflictsList(inv.deps);
+          return { result, json: conflicts ? { conflicts } : {} };
+        },
+      },
+      {
+        name: "show", args: "<conflict>", description: "Show a conflict copy against its live file",
+        handler: async (inv, [conflict]) => {
+          const value = await memoryConflictsShow(conflict!, inv.deps);
+          return "result" in value ? { result: value.result, lines: value.lines, json: value.json } : value;
+        },
+      },
+      {
+        name: "resolve", args: "<conflict>", description: "Settle a conflict copy: keep the live file or the copy, or write merged content, then sync",
+        options: [["--keep <side>", "Keep live or copy"], ["--from <file>", "Write merged content from a file, or - for stdin"]],
+        handler: (inv, [conflict], o) => memoryConflictsResolve(conflict!, { keep: o.keep as string | undefined, from: o.from as string | undefined, dryRun: inv.flags.dryRun }, inv.deps),
+      },
+    ],
+  },
+  {
+    name: "deleted", options: [["--all", "List every recorded deletion, not only the last 30 days"]],
+    description: "List files deleted on every device, newest first",
+    handler: async (inv, _args, o) => {
+      const { deleted, ...result } = await memoryDeleted({ all: !!o.all }, inv.deps);
+      return { result, json: deleted ? { deleted } : {} };
+    },
+  },
+  {
+    name: "restore", args: "<path>", description: "Bring a deleted file, or every deleted file in a folder, back on every device",
+    handler: (inv, [path]) => memoryRestore(path!, { dryRun: inv.flags.dryRun }, inv.deps),
+  },
+  {
+    name: "rm", args: "<path>", description: "Remove a synced file or project folder from the sync repo and sync the deletion everywhere",
+    handler: (inv, [path]) => memoryRm(path!, { dryRun: inv.flags.dryRun, yes: inv.flags.yes }, inv.deps),
+  },
+];
 
 const COMMANDS: CommandSpec[] = [
   {
@@ -264,55 +328,34 @@ const COMMANDS: CommandSpec[] = [
     ],
   },
   {
-    name: "memory",
-    description: "Sync agent memory between devices",
+    name: "files",
+    description: "Sync files and folders you choose between devices; the sync commands are the same as under memory",
     subcommands: [
-      { name: "install", args: "<repo-url>", description: "Clone the memory repo, join this device to it and start syncing", handler: (inv, [url]) => memoryInstall({ repoUrl: url!, dryRun: inv.flags.dryRun }, inv.deps) },
-      { name: "sync", description: "Run one memory sync pass", handler: (inv) => memorySync(inv.deps) },
+      ...SYNC_COMMANDS,
       {
-        name: "status", description: "Show stores, held memory, unresolved folders and conflict copies",
-        handler: async (inv) => {
-          const { lastSync, stores, pending, held, conflicts, ...result } = (await memoryStatus(inv.deps)) as Result & Partial<MemoryStatus>;
-          return { result, json: stores ? { lastSync, stores, pending, held, conflicts } : {} };
+        name: "list", description: "List the paths that sync, under home (~) and per project",
+        handler: async () => {
+          const { files, ...result } = await filesList();
+          return { result, json: files ? { files } : {} };
         },
       },
       {
-        name: "check-store", args: "<id>", options: [["--config <path>", "Check a memory.toml before installing, instead of the installed repo's"]],
-        description: "Show how a memory store's spec resolves its folders, and write nothing",
-        handler: async (inv, [id], o) => {
-          const { folders, ...result } = await checkStore(id!, inv.deps, o.config as string | undefined);
-          return { result, json: folders ? { folders } : {} };
-        },
+        name: "add", args: "<paths...>",
+        description: "Sync a file, or every file under a folder: inside a git checkout for that project only, elsewhere under home on every device",
+        handler: (inv, paths) => filesAdd(paths, { dryRun: inv.flags.dryRun }, inv.deps),
       },
       {
-        name: "conflicts",
-        description: "Inspect and settle memory conflict copies",
-        subcommands: [
-          {
-            name: "list", description: "List conflict copies and the live file each one was displaced from",
-            handler: async (inv) => {
-              const { conflicts, ...result } = await memoryConflictsList(inv.deps);
-              return { result, json: conflicts ? { conflicts } : {} };
-            },
-          },
-          {
-            name: "show", args: "<conflict>", description: "Show a conflict copy against its live file",
-            handler: async (inv, [conflict]) => {
-              const value = await memoryConflictsShow(conflict!, inv.deps);
-              return "result" in value ? { result: value.result, lines: value.lines, json: value.json } : value;
-            },
-          },
-          {
-            name: "resolve", args: "<conflict>", description: "Settle a conflict copy: keep the live file or the copy, or write merged content, then sync",
-            options: [["--keep <side>", "Keep live or copy"], ["--from <file>", "Write merged content from a file, or - for stdin"]],
-            handler: (inv, [conflict], o) => memoryConflictsResolve(conflict!, { keep: o.keep as string | undefined, from: o.from as string | undefined, dryRun: inv.flags.dryRun }, inv.deps),
-          },
-        ],
+        name: "remove", args: "<paths...>",
+        description: "Stop syncing these paths; files already synced stay where they are",
+        handler: (inv, paths) => filesRemove(paths, { dryRun: inv.flags.dryRun }, inv.deps),
       },
-      {
-        name: "rm", args: "<path>", description: "Remove a synced memory file or project folder from the memory repo and sync the deletion everywhere",
-        handler: (inv, [path]) => memoryRm(path!, { dryRun: inv.flags.dryRun, yes: inv.flags.yes }, inv.deps),
-      },
+    ],
+  },
+  {
+    name: "memory",
+    description: "Sync agent memory between devices; the sync commands are the same as under files",
+    subcommands: [
+      ...SYNC_COMMANDS,
       {
         name: "instructions",
         description: "Manage registered instruction files synced across devices",
