@@ -18,7 +18,7 @@ Never edit or delete files inside the memory repo clone directly.
 | Register another agent's instruction files (`.cursorrules`, `GEMINI.md`) | `enplace memory instructions add <id> [--user-dir <dir> --user-file <file>] [--project-file <file>] [--disabled]` |
 | List or remove registered instruction specs | `enplace memory instructions list`; `enplace memory instructions remove <id>` |
 | Verify which instruction files will sync | `enplace memory check-store user-instructions`; `enplace memory check-store project-instructions` |
-| Sync a file or folder: untracked notes inside a checkout (`.claude/plans`), or a folder under home such as a custom agent's memory | `enplace files add <path>` (inside a git checkout it syncs for that project only; elsewhere under home on every device); `enplace files list`; `enplace files remove <path>`. Files that look like credentials never sync and show as `memory_file_held` |
+| Sync a file or folder: untracked notes inside a checkout (`.claude/plans`), or a folder under home such as a custom agent's memory | `enplace files add <path>` (inside a git checkout it syncs for that project only; elsewhere under home on every device); `enplace files list`; `enplace files remove <path>`. Files that look like credentials never sync, in any store, and show as `memory_file_held`; credential folders such as `~/.ssh`, `~/.aws`, `~/.docker` and `~/.kube` are refused as paths |
 | Exclude a project from memory and instruction sync | Add its path glob to `[exclude].paths` in `memory.toml` |
 
 To connect another agent's memory store via a `[stores.<id>]` spec in `memory.toml`, read [memory-stores.md](memory-stores.md).

@@ -15,13 +15,13 @@ import { coveringPath, expandPath, HOME_KEY, parseInstructionSpec, type FileStor
 import type { FolderEntry, MemoryState } from "./state.js";
 
 export const USER_INSTRUCTIONS: FileStoreSpec = {
-  kind: "files", id: "user-instructions", enabled: true, placement: { from: "agent-dirs" }, conflicts: "newer", guard: false,
+  kind: "files", id: "user-instructions", enabled: true, placement: { from: "agent-dirs" }, conflicts: "newer",
 };
 export const PROJECT_INSTRUCTIONS: FileStoreSpec = {
-  kind: "files", id: "project-instructions", enabled: true, placement: { from: "checkouts", worktrees: true }, conflicts: "newer", guard: false,
+  kind: "files", id: "project-instructions", enabled: true, placement: { from: "checkouts", worktrees: true }, conflicts: "newer",
 };
 export const FILES: FileStoreSpec = {
-  kind: "files", id: "files", enabled: true, placement: { from: "paths", paths: {} }, conflicts: "newer", guard: true,
+  kind: "files", id: "files", enabled: true, placement: { from: "paths", paths: {} }, conflicts: "newer",
 };
 export const FILE_STORES: readonly FileStoreSpec[] = [USER_INSTRUCTIONS, PROJECT_INSTRUCTIONS, FILES];
 
@@ -300,9 +300,8 @@ export function candidates(
   });
 }
 
-// The names a guarded store would hold back in a folder; check-store previews them, and copy in skips them.
+// The names the credential guard holds back in a folder; check-store previews them, and copy in skips them.
 function holdBack(spec: FileStoreSpec, folder: string, names: string[], held: HeldFile[]): string[] {
-  if (!spec.guard) return names;
   return names.filter((n) => {
     const native = nativeOf(folder, n);
     const reason = nativeKind(folder, n) === "file" ? heldReason(native, n) : null;

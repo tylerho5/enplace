@@ -63,7 +63,6 @@ describe("memory.toml", () => {
       exclude: [".consolidate-lock", "dreams.jsonl"],
       enabled: false,
       conflicts: "resolver",
-      guard: false,
     });
     expect(c.excludePaths).toEqual(["~/.t3/scratch/**", "/tmp/**", "/private/tmp/**", "/var/folders/**", "/private/var/folders/**", "%TEMP%/**"]);
     expect(c.excludeFolders).toEqual(["~/.claude/projects/-private-tmp-*/memory"]);
@@ -136,8 +135,15 @@ describe("memory.toml", () => {
     expect({ stores: c.stores.filter((s) => s.id === "files"), storeErrors: c.storeErrors }).toEqual(want);
   });
 
-  it("turns the credential guard on for a memory store with guard = true", () => {
-    expect(parseMemoryConfig(`central = "device:a"\n[stores.claude]\nguard = true\n`).stores[0]).toEqual({ ...CLAUDE_SPEC, guard: true });
+  it("refuses a guard setting, since the credential guard runs for every store", () => {
+    for (const v of ["true", "false"]) {
+      expect(parseMemoryConfig(`central = "device:a"\n[stores.claude]\nguard = ${v}\n`).storeErrors).toEqual([{ id: "claude", error: expect.stringContaining("cannot be turned off") }]);
+    }
+  });
+
+  it.each([".docker", ".kube/config", ".config/gh", ".ssh/known_hosts", ".AWS"])("refuses the synced path %s, which is or sits in a credential folder", (path) => {
+    const c = parseMemoryConfig(`central = "device:a"\n[files.paths]\n"~" = [${JSON.stringify(path)}]\n`);
+    expect(c.storeErrors).toEqual([{ id: "files", error: expect.stringContaining("a folder that holds credentials") }]);
   });
 
   it("refuses the files store under [stores], where versions that predate it would read it as a broken memory store", () => {

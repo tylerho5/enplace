@@ -201,7 +201,7 @@ describe("copyIn on a folder store", () => {
       kind: "folders", id: "pi", root: join(dir, "pi"), folders: "*",
       project: { strategy: "file", path: "{folder}/.project" },
       folderFor: { template: "{root}/{slug}", slug: { replace: [["[^A-Za-z0-9]", "-"]] } },
-      index: "MEMORY.md", exclude: [], enabled: true, conflicts: "resolver", guard: false,
+      index: "MEMORY.md", exclude: [], enabled: true, conflicts: "resolver",
     };
     state = loadMemoryState(join(dir, "memory.json"));
   });
@@ -360,7 +360,7 @@ describe("discover across CLAUDE_CONFIG_DIR roots", () => {
   let state: MemoryState;
   const spec = (r: string): FolderStoreSpec => ({
     kind: "folders", id: "pi", root: r, folders: "*", project: { strategy: "file", path: "{folder}/.project" },
-    folderFor: { template: "{root}/{slug}", slug: { replace: [["[^A-Za-z0-9]", "-"]] } }, index: "MEMORY.md", exclude: [], enabled: true, conflicts: "resolver", guard: false,
+    folderFor: { template: "{root}/{slug}", slug: { replace: [["[^A-Za-z0-9]", "-"]] } }, index: "MEMORY.md", exclude: [], enabled: true, conflicts: "resolver",
   });
   const cfgFor = (r: string) => ({ ...parseMemoryConfig('central = "device:hub"\n'), stores: [spec(r)], excludePaths: [] });
   const project = (name: string) => {

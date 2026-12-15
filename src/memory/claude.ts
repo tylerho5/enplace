@@ -11,5 +11,4 @@ export const CLAUDE_SPEC: FolderStoreSpec = {
   exclude: [".consolidate-lock"],
   enabled: true,
   conflicts: "resolver",
-  guard: false,
 };

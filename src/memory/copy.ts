@@ -281,12 +281,12 @@ export async function copyIn(
         const holders = spec.kind === "files" ? folders.filter((f) => f.names?.includes(rel)) : folders;
         const cloneRel = clonePath(spec.id, key, rel);
         const cloneFile = at(clone, cloneRel);
-        // A guarded file that looks like a credential takes no part, so it neither syncs nor reads as a deletion.
-        const guarded = spec.guard ? holders.flatMap(({ folder }) => {
+        // A file that may hold a credential takes no part, so it neither syncs nor reads as a deletion.
+        const guarded = holders.flatMap(({ folder }) => {
           const file = at(folder, rel);
           const reason = heldReason(file, rel);
           return reason === null ? [] : [{ store: spec.id, file, reason }];
-        }) : [];
+        });
         if (guarded.length) {
           held.push(...guarded);
           continue;

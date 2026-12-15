@@ -45,7 +45,6 @@ beforeEach(() => {
     exclude: ["dreams.jsonl"],
     enabled: true,
     conflicts: "resolver",
-    guard: false,
   };
   state = loadMemoryState(join(dir, "memory.json"));
 });
@@ -121,13 +120,13 @@ describe("copyIn deletions", () => {
 });
 
 describe("copyIn guard", () => {
-  it("holds back a guarded store's file that looks like a credential, without reading it as a deletion", async () => {
+  it("holds back a memory file that looks like a credential, without reading it as a deletion", async () => {
     const folder = mapFolder("a");
     put(join(folder, "MEMORY.md"), "one");
     put(join(folder, "fact.md"), "fact");
-    await copyIn(clone, [{ ...spec, guard: true }], state, NOW, "laptop");
+    await copyIn(clone, [spec], state, NOW, "laptop");
     put(join(folder, "fact.md"), "token ghp_a1B2c3D4e5F6g7H8i9J0kLmN\n");
-    const r = await copyIn(clone, [{ ...spec, guard: true }], state, NOW, "laptop");
+    const r = await copyIn(clone, [spec], state, NOW, "laptop");
     expect(r.held).toEqual([{ store: "pi", file: join(folder, "fact.md"), reason: expect.stringContaining("access token") }]);
     expect(read(cloneFile("fact.md"))).toBe("fact");
   });

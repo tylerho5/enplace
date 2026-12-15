@@ -52,17 +52,24 @@ Set `enabled = false` under `[files]` to stop syncing all of them.
 
 ## Files that never sync
 
-The sync repo is a shared git repository. A file that may hold a credential therefore stays on the device where it is. Sync reports it under `Needs you` as `memory_file_held`, with the reason and line number but never the value. A file is held when:
+The sync repo is a shared git repository. A file that may hold a credential therefore stays on the device where it is. The guard checks every file of every store (memory, instruction files and the paths you list), and no setting turns it off. Sync reports a held file under `Needs you` as `memory_file_held`, with the reason and line number but never the value.
 
+A synced path that is, or sits in, a folder that holds credentials is refused: `files add ~/.docker` fails, and so does a `memory.toml` that lists such a path. Those folders are `.ssh`, `.aws`, `.azure`, `.docker`, `.kube`, `.gnupg`, `.password-store`, `.terraform.d`, `.vault`, `.local/share/keyrings`, and `gcloud`, `gh`, `hub`, `op`, `doctl` and `helm` under `.config`. A path that only contains one, such as `~/.config`, may sync, but every file inside the credential folder is held.
+
+A file is held when:
+
+- **It sits in a credential folder** listed above, whatever it holds.
 - **Its name marks a credential file:**
   - `.env` and `.env.*` (except `.example`, `.sample`, `.template` and `.dist`)
   - `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `*.kdbx`, `*.ppk`, `*.tfvars` and `*.tfstate`
   - SSH private keys (`id_rsa` and the like, not `.pub`)
-  - `.netrc`, `.npmrc`, `.pypirc`, `.pgpass`, `.git-credentials` and `.htpasswd`
+  - `.netrc`, `.npmrc`, `.pypirc`, `.pgpass`, `.git-credentials`, `.htpasswd`, `.dockercfg`, `.vault-token`, `.boto` and `.s3cfg`
+  - `kubeconfig` and `*.kubeconfig`
   - `credentials`, `secret` or `secrets` with any extension
   - `client_secret*.json` and `service-account*.json`
 - **Its text holds a credential:**
-  - a private key block
+  - a private key block, or one encoded in base64 (as a kubeconfig's `client-key-data` holds it)
+  - a Docker registry login (`"auth"`, `"identitytoken"`) or an npm `_authToken`
   - a token with a known prefix (GitHub, GitLab, Slack, AWS, Google, OpenAI-style `sk-`, npm, PyPI)
   - a JSON web token or a bearer token
   - a password in a URL
@@ -71,4 +78,4 @@ The sync repo is a shared git repository. A file that may hold a credential ther
 
 Placeholders such as `API_KEY=<your key>` or `${{ secrets.TOKEN }}` pass. Edit or move a held file, and the next sync picks it up.
 
-Memory stores skip this guard by default. To turn it on for one, set `guard = true` on its table, for example `[stores.claude]`.
+A memory fact or instruction file that quotes a token is held the same way. Remove the token, and the next sync picks the file up.

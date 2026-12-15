@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import type { Env } from "../agents/registry.js";
+import { credentialDir } from "./guard.js";
 
 export type ProjectStrategy =
   | { strategy: "jsonl-field"; files: string; field: string; line: "first" | "any"; match?: "folder" }
@@ -22,8 +23,6 @@ interface StorePolicy {
   conflicts: "resolver" | "newer";
   // Merges line by line after every other file of its folder.
   index?: string;
-  // Hold back a file that looks like a credential or is too large.
-  guard: boolean;
 }
 
 // A store of whole folders: every file under a per-project folder that a strategy maps to a project. Nested layout in the clone.
@@ -137,6 +136,7 @@ export function parseStore(id: string, table: unknown, base?: FolderStoreSpec): 
   };
   const text = (key: string) => (v: unknown) => str({ [key]: v }, key);
   if (table.enabled !== undefined && typeof table.enabled !== "boolean") throw new Error("enabled must be a boolean");
+  if (table.guard !== undefined) throw new Error("guard is not a setting: the credential guard runs for every store and cannot be turned off");
   const adapter = field<string | undefined>("adapter", text("adapter"), base?.adapter);
   const spec: FolderStoreSpec = {
     kind: "folders",
@@ -149,10 +149,6 @@ export function parseStore(id: string, table: unknown, base?: FolderStoreSpec): 
     exclude: field("exclude", (v) => strings({ exclude: v }, "exclude"), base?.exclude ?? []),
     enabled: (table.enabled as boolean | undefined) ?? base?.enabled ?? false,
     conflicts: "resolver",
-    guard: field("guard", (v) => {
-      if (typeof v !== "boolean") throw new Error("guard must be a boolean");
-      return v;
-    }, base?.guard ?? false),
   };
   if (adapter !== undefined) spec.adapter = adapter;
   return spec;
@@ -187,6 +183,10 @@ export function parseFilePaths(v: unknown): string[] {
   const paths = parseRelFiles(v, "paths");
   const glob = paths.find((p) => /[*?[\]{}]/.test(p));
   if (glob) throw new Error(`paths entry "${glob}" uses a glob character; list the file or folder itself`);
+  for (const p of paths) {
+    const dir = credentialDir(p);
+    if (dir !== null) throw new Error(`paths entry "${p}" is in ${dir}, a folder that holds credentials, and never syncs`);
+  }
   return [...new Set(paths)];
 }
 
