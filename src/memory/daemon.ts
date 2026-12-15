@@ -1,6 +1,8 @@
-import { existsSync, statSync, watch as fsWatch, type FSWatcher } from "node:fs";
-import { relative } from "node:path";
+import { existsSync, readFileSync, statSync, watch as fsWatch, type FSWatcher } from "node:fs";
+import { join, relative } from "node:path";
 import type { Env } from "../agents/registry.js";
+import type { Result } from "../output.js";
+import { centralUrl } from "./central.js";
 import type { MemoryConfig } from "./config.js";
 import { registeredInstructions, toNativeRel, userDirs } from "./files.js";
 import { matchGlob } from "./glob.js";
@@ -13,6 +15,7 @@ export interface MemoryDaemonOptions {
   heartbeatMs?: number;
   sync: () => Promise<unknown>;
   env: Env;
+  self: string;
   clock?: () => number;
   setTimer?: typeof setTimeout;
   clearTimer?: typeof clearTimeout;
@@ -21,6 +24,7 @@ export interface MemoryDaemonOptions {
 }
 
 const MAX_BACKOFF_MS = 300_000;
+const SAFETY_SYNC_MS = 5 * 60_000;
 const HEARTBEAT_MS = 10_000;
 const TEMP = /^\..*\.enplace-.*\.tmp$/;
 
@@ -40,11 +44,24 @@ function counts(spec: FolderStoreSpec, root: string, rel: string | null): boolea
   return !path.includes("/") && (!path.includes(".") || isDir(`${root}/${path}`));
 }
 
-function failed(r: unknown): boolean {
-  const res = r as { needsYou?: { reason_code: string }[]; unchanged?: { reason_code: string }[] } | null;
-  return !!res?.needsYou?.some((n) => n.reason_code === "memory_sync_failed") ||
-    !!res?.unchanged?.some((u) => u.reason_code === "memory_central_unreachable");
+type Outcome = "failed" | "idle" | "active";
+
+function outcome(r: unknown): Outcome {
+  const res = r as Partial<Result> | null;
+  if (res?.skipped || res?.needsYou?.some((n) => n.reason_code === "memory_sync_failed") ||
+    res?.unchanged?.some((u) => u.reason_code === "memory_central_unreachable")) return "failed";
+  return res?.status === "no_change" ? "idle" : "active";
 }
+
+// The hub's bare repo moves only when a device pushes, so its main ref files tell a tick whether a full pass has work.
+const hubRefs = (bare: string) =>
+  ["refs/heads/main", "packed-refs"].map((f) => {
+    try {
+      return readFileSync(join(bare, f), "utf8");
+    } catch {
+      return "-";
+    }
+  }).join("\0");
 
 export function startMemoryDaemon(opts: MemoryDaemonOptions): { close: () => void } {
   const { env } = opts;
@@ -56,7 +73,19 @@ export function startMemoryDaemon(opts: MemoryDaemonOptions): { close: () => voi
   const linux = (opts.platform ?? process.platform) === "linux";
   const heartbeatMs = opts.heartbeatMs ?? HEARTBEAT_MS;
   const pollMs = (c: MemoryConfig) => (c.central.kind === "device" ? c.timing.pollSeconds.hub : c.timing.pollSeconds.remote) * 1000;
+  const hubBare = (c: MemoryConfig) => {
+    if (c.central.kind !== "device" || c.central.device !== opts.self) return null;
+    try {
+      return centralUrl(c, opts.self, env);
+    } catch {
+      return null;
+    }
+  };
+  const safetyMs = (c: MemoryConfig) => Math.min(SAFETY_SYNC_MS, (c.mirrorFallback?.pollSeconds ?? Infinity) * 1000);
   let baseMs = pollMs(cfg);
+  let bare = hubBare(cfg);
+  let seenRefs = "";
+  let nextFullAt = 0;
   let loaded = "";
   const watchers = new Map<string, FSWatcher>();
   let debounce: ReturnType<typeof setTimeout> | undefined;
@@ -64,15 +93,21 @@ export function startMemoryDaemon(opts: MemoryDaemonOptions): { close: () => voi
   let heart: ReturnType<typeof setTimeout> | undefined;
   let beatAt = clock();
   let intervalMs = baseMs;
+  let scheduledMs = baseMs;
   let scheduledAt = clock();
   let current: Promise<void> | null = null;
   let pending = false;
   let closed = false;
 
   const once = async () => {
-    const ok = await opts.sync().then((r) => !failed(r), () => false);
-    intervalMs = ok ? baseMs : Math.min(intervalMs * 2, MAX_BACKOFF_MS);
+    // Sampling before the exchange keeps a peer push during the pass visible on the next tick.
+    if (bare) seenRefs = hubRefs(bare);
+    const result = await opts.sync().then(outcome, (): Outcome => "failed");
+    nextFullAt = result === "failed" ? 0 : clock() + safetyMs(cfg);
+    const backoff = result === "failed" || (result === "idle" && !bare);
+    intervalMs = backoff ? Math.min(intervalMs * 2, Math.max(MAX_BACKOFF_MS, baseMs)) : baseMs;
   };
+  const due = () => !bare || clock() >= nextFullAt || hubRefs(bare) !== seenRefs;
   const trigger = (): Promise<void> => {
     if (current) {
       pending = true;
@@ -91,7 +126,9 @@ export function startMemoryDaemon(opts: MemoryDaemonOptions): { close: () => voi
   const onChange = () => {
     if (closed) return;
     clearTimer(debounce);
-    debounce = setTimer(() => void trigger(), cfg.timing.pushDebounceMs);
+    debounce = setTimer(() => void trigger().then(() => {
+      if (!closed && intervalMs < scheduledMs) schedulePoll();
+    }), cfg.timing.pushDebounceMs);
   };
 
   const attach = (key: string, path: string, recursive: boolean, match: (name: string | null) => boolean) => {
@@ -173,6 +210,8 @@ export function startMemoryDaemon(opts: MemoryDaemonOptions): { close: () => voi
     cfg = next;
     baseMs = pollMs(next);
     intervalMs = baseMs;
+    bare = hubBare(next);
+    nextFullAt = 0;
     for (const w of watchers.values()) w.close();
     watchers.clear();
   };
@@ -181,17 +220,20 @@ export function startMemoryDaemon(opts: MemoryDaemonOptions): { close: () => voi
     if (closed) return;
     clearTimer(poll);
     scheduledAt = clock();
-    poll = setTimer(tick, intervalMs);
+    scheduledMs = intervalMs;
+    poll = setTimer(() => void tick(), intervalMs);
   };
-  const tick = async () => {
-    if (clock() - scheduledAt > 2 * intervalMs) {
+  const tick = async (force = false) => {
+    if (clock() - scheduledAt > 2 * scheduledMs) {
       clearTimer(debounce);
       intervalMs = baseMs;
+      force = true;
     }
     try {
       reload();
       refresh();
-      await trigger();
+      if (current && !force) await current;
+      else if (force || due()) await trigger();
     } catch {
       // the next tick retries
     }
@@ -208,7 +250,7 @@ export function startMemoryDaemon(opts: MemoryDaemonOptions): { close: () => voi
       clearTimer(debounce);
       clearTimer(poll);
       intervalMs = baseMs;
-      void tick();
+      void tick(true);
     }
   };
 

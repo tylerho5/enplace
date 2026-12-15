@@ -18,19 +18,19 @@
 ```mermaid
 flowchart TB
   subgraph Remote["Option 1: Git remote"]
-    R1["Laptop"] <-->|"poll 15s"| Git["Shared git remote"]
-    R2["Desktop"] <-->|"poll 15s"| Git
+    R1["Laptop"] <-->|"Git"| Git["Shared git remote"]
+    R2["Desktop"] <-->|"Git"| Git
   end
 
   subgraph Hub["Option 2: Hub device + mirror fallback"]
-    C1["Laptop"] <-->|"SSH, poll 5s"| H["Hub bare repo"]
+    C1["Laptop"] <-->|"SSH"| H["Hub bare repo"]
     H <-->|"backup / merge"| M["Git mirror"]
     C1 -.->|"when hub unreachable"| M
   end
 ```
 
-- **Shared git remote (`central = "remote:<url>"`).** Every device fetches from and pushes to the same git URL. No machine needs to stay online. The watcher polls every 15 seconds.
-- **Hub device (`central = "device:<name>"`).** One designated device hosts a bare repo reached over SSH and backs it up to `mirror`. A hub setup fits an always-on machine well, though one is not required. The watcher polls every 5 seconds, and setting `mirror_fallback = true` lets clients fall back to the mirror while the hub is offline.
+- **Shared git remote (`central = "remote:<url>"`).** Every device fetches from and pushes to the same git URL. No machine needs to stay online. The initial poll interval is 15 seconds.
+- **Hub device (`central = "device:<name>"`).** One designated device hosts a bare repo reached over SSH and backs it up to `mirror`. The initial poll interval is five seconds. Set `mirror_fallback = true` to let clients use the mirror while the hub is offline.
 
 ### Example `memory.toml`
 
@@ -73,7 +73,11 @@ Run `enplace install` first, then join this device to your memory repo:
 enplace memory install <repo-url>
 ```
 
-`enplace watch` runs the memory daemon, syncing on file changes, on the topology's poll interval, and on system wake.
+`enplace watch` syncs on wake and after watched memory or user instruction files stop changing for two seconds. Set `timing.push_debounce_ms` to change that delay. Local edits to watched files do not wait for a remote poll.
+
+- On the hub, the watcher checks the local bare repo's branch files without starting Git. It syncs on the first check, when the branch changes, and periodically to catch missed edits. That periodic sync runs every five minutes, or at the shorter `timing.mirror_poll_seconds` interval when mirror fallback is on.
+- Clients and devices using a shared remote double the delay after each sync that reports no changes. Remote changes and edits outside watched folders can take up to five minutes to arrive on an idle device. A sync that applies changes restores the initial interval.
+- Set `timing.poll_seconds.hub` or `timing.poll_seconds.remote` to change the initial interval. Failed syncs also back off. The watcher respects initial intervals longer than five minutes.
 
 | Command | What it does |
 |---|---|
