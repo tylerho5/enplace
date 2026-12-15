@@ -94,6 +94,18 @@ describe("copyIn deletions", () => {
     expect((await copyIn(clone, [spec], state, NOW, "laptop")).changed).toEqual([]);
   });
 
+  it("takes the files missing at the start of the pass from the set it is given", async () => {
+    const folder = mapFolder("a");
+    put(join(folder, "a.md"), "a");
+    put(join(folder, "b.md"), "b");
+    await copyIn(clone, [spec], state, NOW, "laptop");
+    rmSync(join(folder, "a.md"));
+    rmSync(join(folder, "b.md"));
+    const r = await copyIn(clone, [spec], state, NOW, "laptop", undefined, undefined, undefined, new Set([join(folder, "a.md")]));
+    expect(r.deleted).toEqual(["pi/home%2Fa/a.md"]);
+    expect(read(cloneFile("b.md"))).toBe("b");
+  });
+
   it("a file that goes missing after the pass starts is deleted on the next pass, not this one", async () => {
     const folder = mapFolder("a");
     put(join(folder, "a.md"), "a");

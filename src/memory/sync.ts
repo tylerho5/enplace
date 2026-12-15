@@ -18,7 +18,7 @@ import type { SyncDeps } from "../sync.js";
 import { centralUrl, hubNetworkEnv, isHubUnreachable, mirrorDivergedAction } from "./central.js";
 import { loadMemoryConfig, type MemoryConfig } from "./config.js";
 import { DELETED, displayPath, readDeletion } from "./deleted.js";
-import { conflictPath, copyIn, copyOut, forgetManifest, type Collision } from "./copy.js";
+import { conflictPath, copyIn, copyOut, forgetManifest, missingFiles, type Collision } from "./copy.js";
 import { discover } from "./discover.js";
 import { claimedRoots, fileHooks, registeredInstructions } from "./files.js";
 import { clonePath, keyDir, normalizeLayout } from "./layout.js";
@@ -428,10 +428,14 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
     const copiedIn = new Set<string>();
     // ENPLACE_DELETE_SETTLE_MS shortens the pause for tests.
     const settleMs = Number(env.ENPLACE_DELETE_SETTLE_MS ?? DELETE_SETTLE_MS);
-    const settle = () => new Promise<void>((r) => setTimeout(r, Number.isFinite(settleMs) && settleMs > 0 ? settleMs : 0));
+    const pause = () => new Promise<void>((r) => setTimeout(r, Number.isFinite(settleMs) && settleMs > 0 ? settleMs : 0));
+    // One pause and one look at the manifest serve every store in the pass.
+    let paused: Promise<void> | undefined;
+    const settle = () => (paused ??= pause());
+    const goneAtStart = missingFiles(state);
     for (const spec of specs) {
       try {
-        const copied = await copyIn(clone, [spec], state, now(), self, collide, { lastChanged, hadVersion, readVersion, onEditTime }, settle);
+        const copied = await copyIn(clone, [spec], state, now(), self, collide, { lastChanged, hadVersion, readVersion, onEditTime }, settle, goneAtStart);
         for (const d of copied.deleted ?? []) {
           changed.push({ operation: "remove", item: d, summary: `Deleted ${displayPath(d)} on every device, since it is gone here; undo with ${NAME} memory restore ${quoteArg(displayPath(d))}` });
         }

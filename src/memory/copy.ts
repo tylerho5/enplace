@@ -27,6 +27,17 @@ const sha = (file: string): string | null => {
     return null;
   }
 };
+// The manifest's files that are not on disk now. A pass takes this once, so the per-store checks do not each read every file.
+export function missingFiles(state: MemoryState): Set<string> {
+  return new Set(Object.keys(state.manifest).filter((m) => {
+    try {
+      return !statSync(m).isFile();
+    } catch {
+      return true;
+    }
+  }));
+}
+
 const skip = (spec: StoreSpec, rel: string) =>
   spec.kind === "folders" && (TEMP.test(basename(rel)) || spec.exclude.some((p) => matchGlob(p, rel) || matchGlob(p, basename(rel))));
 
@@ -225,12 +236,12 @@ export async function copyIn(
   collide?: (c: Collision) => Promise<string | null>,
   history?: CloneHistory,
   settle: () => Promise<void> = async () => {},
+  goneAtStart: Set<string> = missingFiles(state),
 ): Promise<{ changed: string[]; conflicts: string[]; linked: string[]; deleted?: string[]; emptied?: Emptied[]; held?: HeldFile[] }> {
   const held: HeldFile[] = [];
   const deleted: string[] = [];
   // A file counts as deleted only when it was missing before this pass began and is still missing after a pause, so a
   // file an editor is saving (removed, then renamed into place) is not read as a deletion.
-  const goneAtStart = new Set(Object.keys(state.manifest).filter((m) => sha(m) === null));
   let settled = false;
   const confirmGone = async (files: string[]): Promise<boolean> => {
     if (!files.every((f) => goneAtStart.has(f))) return false;

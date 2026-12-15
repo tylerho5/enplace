@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Runner } from "../../src/exec.js";
 import { NAME } from "../../src/name.js";
 import { resetProjectCache } from "../../src/memory/strategies.js";
@@ -192,6 +192,29 @@ describe("a memory folder under the home key", { timeout: 600_000 }, () => {
     expect(readFileSync(join(winHome, "b.md"), "utf8")).toBe(fact("b", "two"));
     expect(readFileSync(join(winHome, "sub", "x.md"), "utf8")).toBe(fact("x", "nested edit"));
     expect(existsSync(join(win.clone, "claude", "home", "sub", "x.md"))).toBe(true);
+  });
+});
+
+describe("deleting files in several stores in one pass", { timeout: 600_000 }, () => {
+  it("pauses once for the whole pass", async () => {
+    process.env.ENPLACE_DELETE_SETTLE_MS = "777";
+    const timers = vi.spyOn(globalThis, "setTimeout");
+    try {
+      const { mac } = setup();
+      for (const dir of [mac.claude, mac.pi]) {
+        put(join(dir, "MEMORY.md"), "- [a](a.md)\n");
+        put(join(dir, "a.md"), "---\nname: a\ndescription: d\n---\na\n");
+      }
+      expect(await mac.sync()).toEqual([]);
+      for (const dir of [mac.claude, mac.pi]) rmSync(join(dir, "a.md"));
+      timers.mockClear();
+      expect(await mac.sync()).toEqual([]);
+      expect(timers.mock.calls.filter(([, ms]) => ms === 777)).toHaveLength(1);
+      expect([facts(mac), readdirSync(mac.pi)]).toEqual([["MEMORY.md"], ["MEMORY.md"]]);
+    } finally {
+      timers.mockRestore();
+      delete process.env.ENPLACE_DELETE_SETTLE_MS;
+    }
   });
 });
 
