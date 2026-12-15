@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { MemoryConfig } from "../../src/memory/config.js";
@@ -63,8 +63,8 @@ beforeEach(() => {
 const HEARTBEAT = 7_001;
 const pollTimer = (h: ReturnType<typeof harness>) => h.timers.find((t) => t.ms !== HEARTBEAT)!;
 
-function start(h: ReturnType<typeof harness>, sync: () => Promise<unknown>, c = cfg(root), reload?: () => MemoryConfig | null) {
-  return startMemoryDaemon({ cfg: c, sync, heartbeatMs: HEARTBEAT, ...(reload ? { reload } : {}), env: { HOME: root }, clock: h.clock, setTimer: h.setTimer, clearTimer: h.clearTimer, watch: h.watch, platform: h.platform });
+function start(h: ReturnType<typeof harness>, sync: () => Promise<unknown>, c = cfg(root), reload?: () => MemoryConfig | null, self = "client") {
+  return startMemoryDaemon({ cfg: c, sync, heartbeatMs: HEARTBEAT, ...(reload ? { reload } : {}), self, env: { HOME: root }, clock: h.clock, setTimer: h.setTimer, clearTimer: h.clearTimer, watch: h.watch, platform: h.platform });
 }
 
 describe("memory daemon triggers", () => {
@@ -145,6 +145,22 @@ describe("memory daemon triggers", () => {
     await h.flush();
     expect(n).toBe(before + 1);
     expect(h.timers.filter((t) => t.ms !== HEARTBEAT)).toHaveLength(1);
+    d.close();
+  });
+
+  it("a poll during a local sync does not queue a second pass", async () => {
+    const h = harness();
+    let n = 0;
+    let release!: () => void;
+    const d = start(h, async () => {
+      n++;
+      await new Promise<void>((resolve) => { release = resolve; });
+    });
+    h.watchers[0]!.emit("p1/memory/a.md");
+    await h.advance(5000);
+    release();
+    await h.flush();
+    expect(n).toBe(1);
     d.close();
   });
 
@@ -288,6 +304,116 @@ describe("memory daemon watchers", () => {
     w!.emit("MY_RULES.md");
     await h.advance(2000);
     expect(n).toBe(1);
+    d.close();
+  });
+});
+
+describe("memory daemon on the hub", () => {
+  const hub = (extra: Partial<MemoryConfig> = {}) => {
+    const bare = tempDir();
+    mkdirSync(join(bare, "refs", "heads"), { recursive: true });
+    writeFileSync(join(bare, "refs", "heads", "main"), "a\n");
+    return { bare, c: { ...cfg(root), devices: { hub: { bareRepo: bare } }, ...extra } as MemoryConfig };
+  };
+
+  it("syncs once at start, then only when the bare repo's main ref or packed-refs moves", async () => {
+    const h = harness();
+    const { bare, c } = hub();
+    let n = 0;
+    const d = start(h, async () => { n++; return { status: "no_change" }; }, c, undefined, "hub");
+    await h.advance(5000);
+    expect(n).toBe(1);
+    await h.advance(60_000);
+    expect(n).toBe(1);
+    expect(pollTimer(h).ms).toBe(5000);
+    writeFileSync(join(bare, "refs", "heads", "main"), "b\n");
+    await h.advance(5000);
+    expect(n).toBe(2);
+    writeFileSync(join(bare, "packed-refs"), "c refs/heads/main\n");
+    await h.advance(5000);
+    expect(n).toBe(3);
+    d.close();
+  });
+
+  it.each([["5 minutes", undefined, 300_000], ["the mirror fallback interval", { pollSeconds: 60 }, 60_000]])(
+    "runs a safety sync every %s with no ref change", async (_n, mirrorFallback, ms) => {
+      const h = harness();
+      const { c } = hub(mirrorFallback ? { mirrorFallback } : {});
+      let n = 0;
+      const d = start(h, async () => { n++; return { status: "no_change" }; }, c, undefined, "hub");
+      await h.advance(5000);
+      await h.advance(ms - 5000);
+      expect(n).toBe(1);
+      await h.advance(5000);
+      expect(n).toBe(2);
+      d.close();
+    });
+
+  it("retries a failed sync on its backoff without a ref change", async () => {
+    const h = harness();
+    const { c } = hub();
+    let n = 0;
+    const d = start(h, () => { n++; return Promise.reject(new Error("x")); }, c, undefined, "hub");
+    await h.advance(5000);
+    await h.advance(10_000);
+    await h.advance(20_000);
+    expect(n).toBe(3);
+    expect(pollTimer(h).ms).toBe(40_000);
+    d.close();
+  });
+
+  it("retries a pass skipped because another sync held the lock", async () => {
+    const h = harness();
+    const { c } = hub();
+    let n = 0;
+    const d = start(h, async () => {
+      n++;
+      return { status: "refused", skipped: { reason_code: "memory_sync_busy" } };
+    }, c, undefined, "hub");
+    await h.advance(15_000);
+    expect(n).toBe(2);
+    d.close();
+  });
+
+  it("a memory write still syncs after the debounce", async () => {
+    const h = harness();
+    const { c } = hub();
+    let n = 0;
+    const d = start(h, async () => { n++; return { status: "no_change" }; }, c, undefined, "hub");
+    await h.advance(5000);
+    h.watchers[0]!.emit("p1/memory/a.md");
+    await h.advance(2000);
+    expect(n).toBe(2);
+    d.close();
+  });
+});
+
+describe("memory daemon idle backoff off the hub", () => {
+  const remote = (pollRemote = 15) => ({ ...cfg(root, { kind: "remote", url: "u" }), timing: { pushDebounceMs: 2000, pollSeconds: { hub: 5, remote: pollRemote } } });
+
+  it("idle passes back off to 5 minutes and activity resets the interval", async () => {
+    const h = harness();
+    let status = "no_change";
+    const d = start(h, async () => ({ status }), remote());
+    const delays: number[] = [];
+    for (let i = 0; i < 7; i++) {
+      const t = pollTimer(h);
+      delays.push(t.ms);
+      await h.advance(t.ms);
+    }
+    expect(delays).toEqual([15000, 30000, 60000, 120000, 240000, 300000, 300000]);
+    status = "applied";
+    h.watchers[0]!.emit("p1/memory/a.md");
+    await h.advance(2000);
+    expect(pollTimer(h).ms).toBe(15000);
+    d.close();
+  });
+
+  it("keeps a custom interval longer than 5 minutes", async () => {
+    const h = harness();
+    const d = start(h, async () => ({ status: "no_change" }), remote(600));
+    await h.advance(600_000);
+    expect(pollTimer(h).ms).toBe(600_000);
     d.close();
   });
 });

@@ -20,7 +20,9 @@ Each trigger is optional and stored under `[triggers]` in `~/.config/enplace/dev
 
 - **`--git-hooks`** installs a `post-checkout` hook in checkouts under `search_roots` (so new worktrees get their skill links immediately) and a `post-merge` hook (so tracked-file overlays return after a merge pull). Git hooks print nothing and always exit `0`, so a broken sync never blocks a git workflow.
 - **`--timer`** schedules a sync every 20 minutes using launchd on macOS, a systemd user timer on Linux, or Task Scheduler on Windows.
-- **`--watch`** runs a long-lived watcher that waits for edited config or skill folders to settle before syncing. The watcher also polls the skills repo remote every 30 seconds via `git ls-remote` and syncs when it advances (backing off to 10 minutes while offline), commits library edits once they have been untouched for one minute, and runs the memory sync daemon when a memory repo is configured.
+- **`--watch`** runs a long-lived watcher that waits for edited config or skill folders to settle before syncing. It checks for settled library edits every 30 seconds, even offline. If you configured a memory repo, it also runs the [memory daemon](memory-sync.md).
+
+The watcher first checks the skills repo remote with `git ls-remote` after 30 seconds. Each unchanged result doubles the delay up to five minutes. If the remote is unreachable, the delay can reach ten minutes. When the branch advances, the watcher requests a sync and checks every 30 seconds until the clone catches up.
 
 ## Locking and failure recovery
 

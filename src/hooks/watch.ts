@@ -18,7 +18,7 @@ export { WATCH_PID };
 
 export const DEBOUNCE_MS = 5_000;
 export const BUILD_CHECK_MS = 60_000;
-export const REMOTE_POLL_MS = 30_000;
+export const POLL_MS = 30_000;
 export const MAX_POLL_MS = 10 * 60_000;
 
 export interface WatchTarget {
@@ -145,40 +145,39 @@ export function startWatch(opts: WatchOptions): { close: () => void; poke: () =>
   };
 }
 
-export interface Freshness {
-  // remote: the remote branch moved (null: it could not be read). dirty: a key naming the uncommitted
-  // library files once they have settled, or null.
-  check: () => Promise<{ remote: boolean | null; dirty: string | null }>;
+interface Freshness {
+  remote: () => Promise<boolean | null>;
+  dirty: () => Promise<string | null>;
   poke: () => void;
-  everyMs?: number;
-  setTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
-  clearTimer?: (t: ReturnType<typeof setTimeout>) => void;
 }
 
-// Pokes the watcher when the remote moved or a settled library edit appeared. The remote is not a file
-// this process can watch, and a busy sync drops its run, so a check repeats until the clone caught up.
-// An unreadable remote backs off, so an offline laptop does not dial out every 30 seconds.
 export function startFreshness(opts: Freshness): { close: () => void } {
-  const every = opts.everyMs ?? REMOTE_POLL_MS;
-  const setTimer = opts.setTimer ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
-  const clearTimer = opts.clearTimer ?? ((t: ReturnType<typeof setTimeout>) => clearTimeout(t));
-  let wait = every;
-  let seen: string | null = null;
   let closed = false;
-  let timer: ReturnType<typeof setTimeout>;
-  const tick = async () => {
-    const o = await opts.check().catch(() => ({ remote: null, dirty: null }));
+  let seen: string | null = null;
+  let wait = POLL_MS;
+
+  const checkEdits = async () => {
+    const dirty = await opts.dirty().catch(() => null);
     if (closed) return;
-    wait = o.remote === null ? Math.min(wait * 2, MAX_POLL_MS) : every;
-    if (o.remote || (o.dirty !== null && o.dirty !== seen)) opts.poke();
-    seen = o.dirty;
-    timer = setTimer(() => void tick(), wait);
+    if (dirty !== null && dirty !== seen) opts.poke();
+    seen = dirty;
+    localTimer = setTimeout(checkEdits, POLL_MS);
   };
-  timer = setTimer(() => void tick(), every);
+  const checkRemote = async () => {
+    const moved = await opts.remote().catch(() => null);
+    if (closed) return;
+    // A busy sync can skip a run, so keep checking at the base interval until the clone catches up.
+    if (moved) opts.poke();
+    wait = moved ? POLL_MS : Math.min(wait * 2, moved === null ? MAX_POLL_MS : 5 * 60_000);
+    remoteTimer = setTimeout(checkRemote, wait);
+  };
+  let localTimer = setTimeout(checkEdits, POLL_MS);
+  let remoteTimer = setTimeout(checkRemote, POLL_MS);
   return {
     close() {
       closed = true;
-      clearTimer(timer);
+      clearTimeout(localTimer);
+      clearTimeout(remoteTimer);
     },
   };
 }
@@ -280,19 +279,36 @@ export async function watchMain(deps: SyncDeps = {}): Promise<void> {
   const stopSync = new AbortController();
   // Replaces the watcher an earlier install started: wscript detaches it from its task, so schtasks /End misses it.
   claimWatcher(join(configDir(), WATCH_PID));
-  const w = startWatch({ paths: () => watchTargets(env), sync: () => { pinDeviceHomes(process.env, env); return sync({ scope: "all", quiet: true }, { ...deps, signal: stopSync.signal }); } });
-  const fresh = startFreshness({
-    poke: w.poke,
-    check: async () => {
-      const loaded = readDevice();
-      if (!("device" in loaded)) return { remote: false, dirty: null };
-      const repo = loaded.device.repo;
-      const [remote, dirty] = await Promise.all([remoteMoved(repo), settledEdits(repo)]);
-      return { remote, dirty };
+  const w = startWatch({
+    paths: () => watchTargets(env),
+    sync: () => {
+      pinDeviceHomes(process.env, env);
+      return sync({ scope: "all", quiet: true }, { ...deps, signal: stopSync.signal });
     },
   });
+  const inLibrary = async <T>(check: (repo: string) => Promise<T>) => {
+    const loaded = readDevice();
+    return "device" in loaded ? check(loaded.device.repo) : null;
+  };
+  const fresh = startFreshness({
+    poke: w.poke,
+    remote: () => inLibrary(remoteMoved),
+    dirty: () => inLibrary(settledEdits),
+  });
   const ready = memoryReady();
-  const m = isReady(ready) ? startMemoryDaemon({ cfg: ready.cfg, reload: () => { const r = memoryReady(); return isReady(r) ? r.cfg : null; }, env, sync: () => { pinDeviceHomes(process.env, env); return memorySync({ ...deps, signal: stopSync.signal }); } }) : undefined;
+  const m = isReady(ready) ? startMemoryDaemon({
+    cfg: ready.cfg,
+    self: ready.device.device,
+    env,
+    reload: () => {
+      const r = memoryReady();
+      return isReady(r) ? r.cfg : null;
+    },
+    sync: () => {
+      pinDeviceHomes(process.env, env);
+      return memorySync({ ...deps, signal: stopSync.signal });
+    },
+  }) : undefined;
   await new Promise<void>((resolve) => {
     // The launcher (launchd, systemd or the Windows loop) restarts the watcher on the new build once this process exits; a sync in flight stops at its next stage.
     const build = watchBuild({ onStale: () => stop() });

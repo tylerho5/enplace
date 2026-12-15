@@ -1,57 +1,69 @@
 import { mkdirSync, utimesSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Device } from "../src/device.js";
-import { MAX_POLL_MS, REMOTE_POLL_MS, settledEdits, startFreshness } from "../src/hooks/watch.js";
+import { MAX_POLL_MS, POLL_MS, settledEdits, startFreshness } from "../src/hooks/watch.js";
 import { remoteMoved } from "../src/repo.js";
 import { commitSkillEdits } from "../src/sync.js";
 import { git, tempDir } from "./helpers/git.js";
 import { remote } from "./helpers/two-clone.js";
 
-type Obs = { remote: boolean | null; dirty: string | null };
-
-// Drives startFreshness tick by tick: each tick answers with the next observation.
-async function drive(observations: Obs[]) {
-  const waits: number[] = [];
-  let pokes = 0;
-  let next: (() => void) | null = null;
-  const queue = [...observations];
-  const f = startFreshness({
-    check: async () => queue.shift()!,
-    poke: () => void pokes++,
-    setTimer: (fn, ms) => {
-      waits.push(ms);
-      next = fn;
-      return 0 as unknown as ReturnType<typeof setTimeout>;
-    },
-    clearTimer: () => undefined,
-  });
-  for (let i = 0; i < observations.length; i++) {
-    const fn = next!;
-    next = null;
-    fn();
-    await new Promise((r) => setTimeout(r, 0));
-  }
-  f.close();
-  return { waits, pokes };
-}
-
 describe("startFreshness", () => {
-  it("pokes the watcher while the remote is ahead of the clone, and not otherwise", async () => {
-    const r = await drive([{ remote: false, dirty: null }, { remote: true, dirty: null }, { remote: true, dirty: null }, { remote: false, dirty: null }]);
-    expect(r.pokes).toBe(2);
+  afterEach(() => { vi.useRealTimers(); });
+
+  function watch() {
+    vi.useFakeTimers();
+    const remote = vi.fn<() => Promise<boolean | null>>().mockResolvedValue(false);
+    const dirty = vi.fn<() => Promise<string | null>>().mockResolvedValue(null);
+    const poke = vi.fn();
+    const watcher = startFreshness({ remote, dirty, poke });
+    return { remote, dirty, poke, ...watcher };
+  }
+
+  it("slows idle remote checks and retries a moved branch until the clone catches up", async () => {
+    const { remote, poke } = watch();
+    await vi.advanceTimersByTimeAsync(POLL_MS * 2);
+    expect(remote).toHaveBeenCalledTimes(1);
+    remote.mockResolvedValue(true);
+    await vi.advanceTimersByTimeAsync(POLL_MS * 2);
+    expect(poke).toHaveBeenCalledTimes(2);
+    remote.mockResolvedValue(false);
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(poke).toHaveBeenCalledTimes(2);
   });
 
-  it("backs off while the remote cannot be read, and returns to the poll interval once it can", async () => {
-    const r = await drive([{ remote: null, dirty: null }, { remote: null, dirty: null }, { remote: false, dirty: null }]);
-    expect(r.waits).toEqual([REMOTE_POLL_MS, REMOTE_POLL_MS * 2, REMOTE_POLL_MS * 4, REMOTE_POLL_MS]);
-    const long = await drive(Array.from({ length: 12 }, () => ({ remote: null, dirty: null })));
-    expect(Math.max(...long.waits)).toBe(MAX_POLL_MS);
+  it("checks for settled edits even while the remote is offline, once per edit", async () => {
+    const { remote, dirty, poke } = watch();
+    remote.mockResolvedValue(null);
+    await vi.advanceTimersByTimeAsync(MAX_POLL_MS * 2);
+    const checks = remote.mock.calls.length;
+    dirty.mockResolvedValue("a@1");
+    await vi.advanceTimersByTimeAsync(POLL_MS * 2);
+    expect(remote).toHaveBeenCalledTimes(checks);
+    expect(poke).toHaveBeenCalledTimes(1);
+    dirty.mockResolvedValue("a@2");
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(poke).toHaveBeenCalledTimes(2);
   });
 
-  it("pokes once per settled set of library edits", async () => {
-    const r = await drive([{ remote: false, dirty: "a@1" }, { remote: false, dirty: "a@1" }, { remote: false, dirty: null }, { remote: false, dirty: "a@2" }]);
-    expect(r.pokes).toBe(2);
+  it("keeps checking a quiet remote within five minutes", async () => {
+    const { remote } = watch();
+    await vi.advanceTimersByTimeAsync(20 * 60_000);
+    const checks = remote.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(remote).toHaveBeenCalledTimes(checks + 1);
+  });
+
+  it("stops both checks even when the remote replies after close", async () => {
+    const { remote, poke, close } = watch();
+    let reply!: (moved: boolean) => void;
+    remote.mockReturnValue(new Promise((resolve) => { reply = resolve; }));
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    close();
+    reply(true);
+    await vi.advanceTimersByTimeAsync(MAX_POLL_MS);
+    expect(poke).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 
