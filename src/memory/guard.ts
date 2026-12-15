@@ -104,6 +104,17 @@ function assignmentLooksSecret(name: string, value: string, before = "", quote =
   return KEY_NAME.test(name) && v.length >= 16 && random(v);
 }
 
+// A value on a later line than its label that is no value: a YAML key (password:\n  valueFrom:), or, under a bare "pass", the
+// start of a sentence (all hooks must pass:\n.husky/pre-commit runs lint) rather than a line of its own.
+function nextLineProse(m: RegExpExecArray): boolean {
+  if (!/\n/.test(m[2]!)) return false;
+  if (/:$/.test(m[4]!)) return true;
+  if (!/^[-.]*pass$/i.test(m[1]!)) return false;
+  const end = m.index + m[0].length;
+  const rest = m.input.slice(end, end + 256).split("\n")[0]!;
+  return !/^["'`,;]*[ \t]*(?:#.*)?\r?$/.test(rest);
+}
+
 // A password given to a command: any --password flag, and the short flags of tools whose -p or -a takes one.
 const CLI_PASSWORD = /(?:--passw(?:or)?d(?:=|\s+)|\b(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)\b[^\n]{0,200}?\s-p(?=[^\s])|\b(?:sshpass|(?:docker|podman|nerdctl|helm\s+registry)\s+login)\b[^\n]{0,200}?\s-p\s+|\bredis-cli\b[^\n]{0,200}?\s-a\s+)["']?([^\s"']{6,256})/;
 
@@ -145,10 +156,10 @@ const CREDENTIAL_TEXT: { what: string; re: RegExp; check?: (m: RegExpExecArray) 
   },
   {
     what: "a credential assignment",
-    // The name and value may sit in Markdown marks (**Password:** x, `password`: x, Password: `x`). The value is on the label's
-    // line, or alone (or before a # comment) up to three lines below (a login pasted from a password manager), so prose ending "must pass:" is not joined to it.
-    re: /(?<![A-Za-z0-9])["'*_`]{0,2}([A-Za-z0-9_.-]{0,64}(?:token|secret|pass(?:word|wd|phrase)?|pwd|pw|key|credentials?)[A-Za-z0-9_.-]{0,32})["'*_`]{0,2}[ \t]*[:=]["'*_`]{0,2}[ \t]*(?:(?:\r?\n[ \t]*){1,3}(?=["'`]?[^\s"'`]{7,255}[^\s"'`:]["'`,;]*(?:[ \t]*(?:\r?\n|$)|[ \t]+#)))?(["'`]?)([^\s"'`]{8,256})/gi,
-    check: (m) => assignmentLooksSecret(m[1]!, m[3]!, m.input.slice(Math.max(0, m.index - 24), m.index), m[2]!),
+    // The name and value may sit in Markdown marks (**Password:** x, `password`: x, Password: `x`), and any whitespace may part
+    // them, a line break included (a login pasted from a password manager, a wrapped line).
+    re: /(?<![A-Za-z0-9])["'*_`]{0,2}([A-Za-z0-9_.-]{0,64}(?:token|secret|pass(?:word|wd|phrase)?|pwd|pw|key|credentials?)[A-Za-z0-9_.-]{0,32})["'*_`]{0,2}\s{0,16}[:=]["'*_`]{0,2}(\s{0,64})(["'`]?)([^\s"'`]{8,256})/gi,
+    check: (m) => !nextLineProse(m) && assignmentLooksSecret(m[1]!, m[4]!, m.input.slice(Math.max(0, m.index - 24), m.index), m[3]!),
   },
   {
     what: "a passphrase",
@@ -183,7 +194,12 @@ function textOf(data: Buffer): string {
   let oddZeros = 0;
   for (let i = 1; i < head.length; i += 2) if (head[i] === 0) oddZeros++;
   if (head.length >= 8 && oddZeros > head.length / 4) return data.toString("utf16le");
-  return data.toString("latin1");
+  // UTF-8 when it decodes cleanly, so a no-break space reads as whitespace; Latin-1 keeps every other byte visible to the patterns.
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(data);
+  } catch {
+    return data.toString("latin1");
+  }
 }
 
 // Why `rel` must not sync, or null when it may.

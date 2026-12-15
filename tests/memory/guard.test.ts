@@ -82,6 +82,12 @@ describe("personal file credential guard", () => {
     expect(credentialReason("plans/notes.md", Buffer.from("\ufeffplain notes\r\n", "utf16le"))).toBeNull();
   });
 
+  it("holds a password after a no-break space, in UTF-8 and UTF-16", () => {
+    const line = "Password:\u00a0Hunter2024!\n";
+    expect(credentialReason("notes/a.md", Buffer.from(line, "utf8"))).toMatch(/credential assignment/);
+    expect(credentialReason("notes/a.md", Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(line, "utf16le")]))).toMatch(/credential assignment/);
+  });
+
   it("holds a credential in a UTF-16 file", () => {
     const text = "\ufeffGITHUB_TOKEN=ghp_a1B2c3D4e5F6g7H8i9J0kLmN\r\n";
     expect(credentialReason("notes.ps1", Buffer.from(text, "utf16le"))).toMatch(/access token/);
@@ -202,6 +208,14 @@ describe("personal file credential guard", () => {
     "api_key:\n  a1b2c3d4e5f6a7b8c9d0e1f2  # staging",
     'password:\n  "Hunter2024!" # prod',
     "password =\n    'Hunter2024!'  # prod",
+    "Password:\nHunter2024! (expires March)",
+    "Password:\nHunter2024!, rotated monthly",
+    "password:\n  Hunter2024!  // prod",
+    "  password:\n    'Hunter2024!', // prod",
+    "password =\n  Hunter2024! ; prod",
+    "secret_key:\n  a1b2c3d4e5f6a7b8c9d0e1f2 -- staging",
+    "secret:\n  a1b2c3d4e5f6a7b8c9d0e1f2 (staging)",
+    "password\n= Hunter2024!",
     "pass=hunter2/xyz",
     "pass=correct/horse/battery",
     "pass: Spring.Rain.Day",
