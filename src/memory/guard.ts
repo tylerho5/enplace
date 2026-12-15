@@ -85,14 +85,12 @@ function isReference(v: string, password: boolean): boolean {
 
 const looksLikePassword = (v: string) => v.length >= 8 && /[A-Za-z]/.test(v) && /[^A-Za-z]/.test(v);
 
-function assignmentLooksSecret(name: string, value: string, tail = ""): boolean {
+function assignmentLooksSecret(name: string, value: string): boolean {
   const raw = value.replace(/[",;]+$/, "");
   // A closing bracket ends JSON or code ({"password": $DB_PASSWORD}); it is dropped only to recognise a reference.
   const v = raw.replace(/[})\]]+$/, "");
   const password = PASSWORD_NAME.test(name);
   if (placeholder(v) || isReference(v, password)) return false;
-  // A bare "pass" is often a test result: code under it is no password when a comparison or arrow follows (pass: r.status === 0).
-  if (/^[-.]*pass$/i.test(name) && !/\d/.test(v) && /^[\w$.]+[([.]/.test(v) && /^[^\n]{0,8}?(?:===?|!==?|&&|\|\||=>|\?)/.test(tail)) return false;
   // git's signingkey names a public key id or a public key file.
   if (/^(?:user\.)?signingkey$/i.test(name)) return false;
   if (password) return looksLikePassword(raw);
@@ -142,7 +140,7 @@ const CREDENTIAL_TEXT: { what: string; re: RegExp; check?: (m: RegExpExecArray) 
   {
     what: "a credential assignment",
     re: /(?<![A-Za-z0-9])["']?([A-Za-z0-9_.-]{0,64}(?:token|secret|pass(?:word|wd|phrase)?|pwd|key|credentials?)[A-Za-z0-9_.-]{0,32})["']?\s*[:=]\s*["']?([^\s"'`]{8,256})/gi,
-    check: (m) => assignmentLooksSecret(m[1]!, m[2]!, m.input.slice(m.index + m[0].length, m.index + m[0].length + 64).split("\n")[0]),
+    check: (m) => assignmentLooksSecret(m[1]!, m[2]!),
   },
   {
     what: "a passphrase",
