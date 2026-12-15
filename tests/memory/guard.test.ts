@@ -30,7 +30,7 @@ describe("personal file credential guard", () => {
     expect(held(rel, text)).toMatch(/a folder that holds credentials/);
   });
 
-  it.each([".vault-token", ".dockercfg", "kubeconfig", "staging.kubeconfig", ".s3cfg", ".boto"])("holds a credential file by its name: %s", (rel) => {
+  it.each([".vault-token", ".dockercfg", "kubeconfig", "staging.kubeconfig", ".s3cfg", ".boto", ".credentials.json", "auth.json", "oauth_creds.json"])("holds a credential file by its name: %s", (rel) => {
     expect(held(rel, "x")).toMatch(/name marks a credential/);
   });
 
@@ -68,6 +68,11 @@ describe("personal file credential guard", () => {
     ["an Azure SAS URL", `https://x.blob.core.windows.net/c?sv=2020-08-04&sig=${R40}%3D\n`],
     ["a Mailgun key", `key-${"0123456789abcdef".repeat(2)}\n`],
     ["a PuTTY key in a note", "PuTTY-User-Key-File-3: ssh-ed25519\n"],
+    ["a Google access token in prose", `use ya29.${R40} for the call\n`],
+    ["a Linear key in prose", `the key is lin_api_${R40}\n`],
+    ["a Notion token in prose", `token ntn_${R40}\n`],
+    ["a curl -u login", "curl -u admin:hunter22 https://api.example.com\n"],
+    ["a curl --user login", "curl --user=admin:S3cret!pw https://api.example.com\n"],
   ])("holds a line with %s", (_what, text) => {
     expect(held("config/app.toml", `[app]\n${text}`)).toMatch(/looks like it holds/);
   });
@@ -126,7 +131,7 @@ describe("personal file credential guard", () => {
   });
 
     it("scans a file of one long run of characters in linear time", () => {
-    for (const ch of ["x", "a1", "a.", "x:", "eyJ", "eyJaaaaaaaaaaa.", "Authorization: Basic ", "https://a:", "-----BEGIN ", "a_key=", "sk-", "123456789:"]) {
+    for (const ch of ["x", "a1", "a.", "x:", "eyJ", "eyJaaaaaaaaaaa.", "Authorization: Basic ", "https://a:", "-----BEGIN ", "a_key=", "sk-", "123456789:", "-u a:", "ya29."]) {
       const started = performance.now();
       held("plans/big.md", ch.repeat(Math.floor((1 << 20) / ch.length)));
       expect(performance.now() - started).toBeLessThan(2000);

@@ -35,6 +35,8 @@ const CREDENTIAL_FILES: RegExp[] = [
   /^(\.|_)?(netrc|npmrc|pypirc|pgpass|git-credentials|htpasswd|dockercfg|vault-token|boto|s3cfg)$/i,
   /^(kubeconfig|.+\.kubeconfig)$/i,
   /^(credentials|secrets?)(\..+)?$/i,
+  /^\.credentials(\..+)?$/i,
+  /^(auth|oauth_creds)\.json$/i,
   /^client_secret.*\.json$/i,
   /^service[-_]?account.*\.json$/i,
 ];
@@ -67,7 +69,7 @@ const CREDENTIAL_TEXT: { what: string; re: RegExp; check?: (m: RegExpExecArray) 
   { what: "a private key", re: /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY( BLOCK)?-----/ },
   {
     what: "an access token",
-    re: /(?<![A-Za-z0-9_-])(?:sk-|sk_live_|sk_test_|rk_live_|rk_test_|whsec_|ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|glpat-|xox[abprse]-|xapp-|AKIA|ASIA|AIza|npm_|pypi-|AGE-SECRET-KEY-|hvs\.|hvb\.|dop_v1_|doo_v1_|dor_v1_|hf_|GOCSPX-|shpat_|shpss_|shpca_|shppa_)([A-Za-z0-9_-]{16,})/,
+    re: /(?<![A-Za-z0-9_-])(?:sk-|sk_live_|sk_test_|rk_live_|rk_test_|whsec_|ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|glpat-|xox[abprse]-|xapp-|AKIA|ASIA|AIza|npm_|pypi-|AGE-SECRET-KEY-|hvs\.|hvb\.|dop_v1_|doo_v1_|dor_v1_|hf_|GOCSPX-|ya29\.|lin_api_|ntn_|shpat_|shpss_|shpca_|shppa_)([A-Za-z0-9_-]{16,})/,
     check: (m) => mixed(m[1]!),
   },
   {
@@ -87,6 +89,11 @@ const CREDENTIAL_TEXT: { what: string; re: RegExp; check?: (m: RegExpExecArray) 
   { what: "a bot token", re: /(?<![A-Za-z0-9_-])[MNO][A-Za-z0-9_-]{23,25}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,}/, check: (m) => mixed(m[0]) },
   { what: "a shared access signature", re: /[?&]sig=[A-Za-z0-9%+/=]{20,}/ },
   { what: "a PuTTY private key", re: /PuTTY-User-Key-File-\d/ },
+  {
+    what: "a login on a command line",
+    re: /(?<![A-Za-z0-9-])(?:-u|--user)(?:\s+|=)["']?[^\s:"']{1,128}:([^\s"']{6,256})/,
+    check: (m) => !placeholder(m[1]!) && /[A-Za-z]/.test(m[1]!) && /[^A-Za-z]/.test(m[1]!),
+  },
   {
     what: "an Authorization header",
     re: /\bAuthorization["']?\s*[:=]\s*["']?(?:Basic|Token|Bearer|Digest|Bot)\s+([A-Za-z0-9+/=._~-]{8,})/i,

@@ -65,13 +65,13 @@ A file is held when:
   - SSH private keys (`id_rsa` and the like, not `.pub`)
   - `.netrc`, `.npmrc`, `.pypirc`, `.pgpass`, `.git-credentials`, `.htpasswd`, `.dockercfg`, `.vault-token`, `.boto` and `.s3cfg`
   - `kubeconfig` and `*.kubeconfig`
-  - `credentials`, `secret` or `secrets` with any extension
+  - `credentials`, `.credentials`, `secret` or `secrets` with any extension, and agent login files `auth.json` and `oauth_creds.json`
   - `client_secret*.json` and `service-account*.json`
 - **Its text holds a credential:**
   - a private key block, or one encoded in base64 (as a kubeconfig's `client-key-data` holds it)
   - a Docker registry login (`"auth"`, `"identitytoken"`) or an npm `_authToken`
-  - an `Authorization` header (`Basic`, `Token`, `Bearer`), an Azure `AccountKey=`, or a Slack webhook URL
-  - a token with a known prefix or shape (GitHub, GitLab, Slack, AWS, Google, Stripe, OpenAI-style `sk-`, npm, PyPI, age, Vault, DigitalOcean, Hugging Face, SendGrid, Shopify, Mailgun, Telegram and Discord bots), an Azure SAS signature, or a PuTTY key
+  - an `Authorization` header (`Basic`, `Token`, `Bearer`), a `curl -u user:password` login, an Azure `AccountKey=`, or a Slack webhook URL
+  - a token with a known prefix or shape (GitHub, GitLab, Slack, AWS, Google, Stripe, OpenAI-style `sk-`, npm, PyPI, age, Vault, DigitalOcean, Hugging Face, SendGrid, Shopify, Mailgun, Linear, Notion, Telegram and Discord bots, Google `ya29.` access tokens), an Azure SAS signature, or a PuTTY key
   - a JSON web token or a bearer token
   - a password in a URL
   - an assignment to a secret name (`API_KEY=`, `SECRET_KEY=`, `secret_key_base:`, `"token":`) whose value mixes letters and digits, a password (`password:`, `DB_PASS=`) of 8 or more characters with a digit or symbol, or any other name ending in `key` whose value looks generated
