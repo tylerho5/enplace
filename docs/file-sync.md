@@ -80,6 +80,6 @@ A file is held when:
 
 The guard reads UTF-16 files as text, and it checks the same bytes that sync copies. `memory conflicts resolve --from` runs the guard on the merged content too.
 
-Placeholders such as `API_KEY=<your key>` or `${{ secrets.TOKEN }}` pass. Edit or move a held file, and the next sync picks it up.
+Placeholders such as `API_KEY=<your key>` or `${{ secrets.TOKEN }}` pass, and so do values that point at a secret without holding it: an ARN, a path or URL with no generated-looking part, code with no digits that reads a secret (`os.environ["DB_PASSWORD"]`, `process.env.TOKEN`), and git's `signingkey`. For a password, only a path that starts with `/`, `~/`, `./`, `../`, a drive letter or `$` counts as a reference. A placeholder does not hide what follows it: in `?api_key=<key>&api_secret=...` the second value is still checked. Edit or move a held file, and the next sync picks it up.
 
 A memory fact or instruction file that quotes a token is held the same way. Remove the token, and the next sync picks the file up.

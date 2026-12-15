@@ -55,17 +55,24 @@ const SECRET_NAME = /tokens?(?![a-z])|secrets?(?![a-z])|api[_-]?key|apikey|acces
 // Any other name ending in "key" ("key", ANTHROPIC_KEY) only when the value looks generated.
 const KEY_NAME = /key$/i;
 
-// A value that points at a secret rather than holding one: a path, an ARN, a URL (its query is scanned on its own), or code
-// that reads a secret (os.environ["X"], process.env.X, req.body.password). Generated-looking text is never a reference.
-function isReference(v: string): boolean {
-  if (/^arn:/i.test(v) || /^[a-z][a-z0-9+.-]{0,31}:\/\/[^\s@]*$/i.test(v)) return true;
-  if (/[([]/.test(v) || /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$/.test(v)) return !random(v);
-  return /[/\\~]/.test(v) && !random(v.replace(/[/\\~.:_-]/g, ""));
+// A part of a path or URL that looks generated: long, mixing letters and digits, and either very long or without word separators.
+const generatedPart = (part: string) => part.length >= 12 && mixed(part) && (part.length >= 24 || !/[-_.]/.test(part));
+
+// A value that points at a secret rather than holding one: an ARN, a URL or path with no generated part, or code that reads a
+// secret (os.environ["X"], process.env.X, req.body.password) and holds no digit. A password's value counts only as an anchored path.
+function isReference(v: string, password: boolean): boolean {
+  if (/^arn:/i.test(v)) return true;
+  const url = /^[a-z][a-z0-9+.-]{0,31}:\/\/([^\s@/]*)(.*)$/i.exec(v);
+  if (url) return !url[2]!.split(/[/?#&=;]/).some(generatedPart);
+  if (/[([]/.test(v) || /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$/.test(v)) return !/\d/.test(v);
+  const parts = v.split(/[/\\~]/);
+  if (password) return /^(?:[/~$]|\.\.?\/|[A-Za-z]:[/\\])/.test(v) && !parts.some(generatedPart);
+  return parts.length > 1 && !parts.some(generatedPart) && !random(v.replace(/[/\\~.:_-]/g, ""));
 }
 
 function assignmentLooksSecret(name: string, value: string): boolean {
   const v = value.replace(/[",;]+$/, "");
-  if (placeholder(v) || isReference(v)) return false;
+  if (placeholder(v) || isReference(v, PASSWORD_NAME.test(name))) return false;
   // git's signingkey names a public key id or a public key file.
   if (/^(?:user\.)?signingkey$/i.test(name)) return false;
   if (PASSWORD_NAME.test(name)) return v.length >= 8 && /[A-Za-z]/.test(v) && /[^A-Za-z]/.test(v);

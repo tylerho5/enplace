@@ -141,8 +141,20 @@ describe("personal file credential guard", () => {
     expect(held("notes/setup.md", text)).toBeNull();
   });
 
-  it("still holds a generated secret written with slashes", () => {
-    expect(held("notes/aws.md", "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\n")).toMatch(/credential assignment/);
+  it.each([
+    "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+    "db_password=winter.fall2024",
+    "password=correct[horse]battery9",
+    "DB_PASSWORD=mysecret(2024)",
+    "password: bluesky/42x",
+    "PGPASSWORD=hunter~2024",
+    "webhook_secret: https://discord.com/api/webhooks/123456789012345678/Ab1Cd2Ef3Gh4Ij5Kl6Mn7Op8Qr9St0Uv1Wx2Yz3",
+    `INFURA_API_KEY=https://mainnet.infura.io/v3/${"0123456789abcdef".repeat(2)}`,
+    "GITHUB_TOKEN_URL=https://example.com/hooks/a1b2c3d4e5f6g7h8i9j0k1l2",
+    "client_secret=abc123def456.ghi789jkl012",
+    "api_key=decode(ab12cd34ef56gh78ij90kl12)",
+  ])("holds a secret that only looks like a reference: %s", (line) => {
+    expect(held("notes/config.md", `${line}\n`)).toMatch(/credential assignment/);
   });
 
   it("finds a credential after a placeholder that matches the same pattern first", () => {
