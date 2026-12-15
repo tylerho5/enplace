@@ -36,9 +36,11 @@ function filesUnder(dir: string, prefix = ""): string[] {
 // A store whose keys are single words (an agent id, or "~") was never nested, so a plain folder name is already a key.
 const singleWordKeys = (spec: StoreSpec) => spec.kind === "files" && spec.placement.from !== "checkouts";
 
-// Whether a key can belong to a store. A project key always has a "/" (github.com/o/r, home/code/x), so a key without one
-// in a project-keyed store is a folder of the older layout, not a key.
-export const isKeyOf = (spec: StoreSpec, key: string): boolean => singleWordKeys(spec) || key.includes("/");
+// The one bare key projectKey returns is "home" (the home folder itself); every other project key has a "/" (github.com/o/r, home/code/x).
+export const isProjectKey = (key: string): boolean => key === "home" || key.includes("/");
+
+// Whether a key can belong to a store.
+export const isKeyOf = (spec: StoreSpec, key: string): boolean => singleWordKeys(spec) || isProjectKey(key);
 
 // How the layout before one-segment keys split <key...>/<file>: a file store's last segment was the whole name, with
 // folders written as %2F; a folder store's key was the longest known key, or a folder holding the store's index.
@@ -93,7 +95,8 @@ export function normalizeLayout(clone: string, specs: readonly StoreSpec[], stat
       ...state.held.filter((h) => h.startsWith(`${spec.id}/`)).map((h) => h.slice(spec.id.length + 1)),
     ]);
     const index = spec.index;
-    const legacyKey = (segment: string) => !isKeyOf(spec, decodeKey(segment));
+    // A bare "home" stays here: in the older layout it was the first folder of home/<path> keys, and legacySplit finds which.
+    const legacyKey = (segment: string) => !singleWordKeys(spec) && !decodeKey(segment).includes("/");
 
     for (const base of [spec.id, `.conflicts/${spec.id}`]) {
       const root = at(clone, base);

@@ -163,6 +163,38 @@ describe("deleting files against removing their folder", { timeout: 600_000 }, (
   });
 });
 
+describe("a memory folder under the home key", { timeout: 600_000 }, () => {
+  const homeFolder = (d: ReturnType<typeof device>) => {
+    const dir = join(d.home, ".claude", "projects", d.home.replace(/[^A-Za-z0-9]/g, "-"));
+    put(join(dir, "s.jsonl"), JSON.stringify({ cwd: d.home }) + "\n");
+    mkdirSync(join(dir, "memory"), { recursive: true });
+    return join(dir, "memory");
+  };
+  const fact = (n: string, body: string) => `---\nname: ${n}\ndescription: d\n---\n${body}\n`;
+
+  it("keeps carrying new and nested files between devices after the first copy", async () => {
+    const { mac, win } = setup();
+    const macHome = homeFolder(mac);
+    const winHome = homeFolder(win);
+    put(join(macHome, "MEMORY.md"), "- [a](a.md)\n");
+    put(join(macHome, "a.md"), fact("a", "one"));
+    put(join(macHome, "sub", "x.md"), fact("x", "nested"));
+    expect(await mac.sync()).toEqual([]);
+    expect(await win.sync()).toEqual([]);
+    expect(readFileSync(join(winHome, "sub", "x.md"), "utf8")).toBe(fact("x", "nested"));
+
+    put(join(macHome, "MEMORY.md"), "- [a](a.md)\n- [b](b.md)\n");
+    put(join(macHome, "b.md"), fact("b", "two"));
+    put(join(macHome, "sub", "x.md"), fact("x", "nested edit"));
+    expect(await mac.sync()).toEqual([]);
+    expect(await win.sync()).toEqual([]);
+    expect(readFileSync(join(winHome, "MEMORY.md"), "utf8")).toBe("- [a](a.md)\n- [b](b.md)\n");
+    expect(readFileSync(join(winHome, "b.md"), "utf8")).toBe(fact("b", "two"));
+    expect(readFileSync(join(winHome, "sub", "x.md"), "utf8")).toBe(fact("x", "nested edit"));
+    expect(existsSync(join(win.clone, "claude", "home", "sub", "x.md"))).toBe(true);
+  });
+});
+
 describe("store engine golden run", { timeout: 600_000 }, () => {
   it("leaves the memory repo and both devices exactly as recorded", async () => {
     const { mac, win } = setup();

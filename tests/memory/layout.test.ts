@@ -85,6 +85,15 @@ describe("repo layout", () => {
     expect(tree()).toEqual({ "claude/home%2Fp/MEMORY.md": "index", "claude/home%2Fp/sub/b.md": "nested fact" });
   });
 
+  it("leaves the home key's folder and its nested files where they are", () => {
+    put("claude/home/MEMORY.md", "index");
+    put("claude/home/sub/x.md", "nested");
+    put(".conflicts/claude/home/sub/x.md.win.20261126T120000Z.md", "copy");
+    state.folders["claude:/n/h"] = { store: "claude", folder: "/n/h", key: "home", status: "mapped", firstSeen: "" };
+    expect(normalizeLayout(clone, STORES, state)).toBe(0);
+    expect(Object.keys(tree()).sort()).toEqual([".conflicts/claude/home/sub/x.md.win.20261126T120000Z.md", "claude/home/MEMORY.md", "claude/home/sub/x.md"]);
+  });
+
   it("keeps the file already in the new layout when both layouts hold it", () => {
     put("claude/home/code/app/MEMORY.md", "stray old");
     put("claude/home%2Fcode%2Fapp/MEMORY.md", "current");
