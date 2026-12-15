@@ -112,14 +112,14 @@ function nextLineProse(m: RegExpExecArray): boolean {
   if (!/^[-.]*pass$/i.test(m[1]!)) return false;
   const end = m.index + m[0].length;
   const rest = m.input.slice(end, end + 256).split("\n")[0]!;
-  return !/^["'`,;]*[ \t]*(?:#.*)?\r?$/.test(rest);
+  return !/^["'`,;]*[ \t]*(?:(?:#|\/\/|--|;|\().*)?\r?$/.test(rest);
 }
 
 // A password given to a command: any --password flag, and the short flags of tools whose -p or -a takes one.
 const CLI_PASSWORD = /(?:--passw(?:or)?d(?:=|\s+)|\b(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)\b[^\n]{0,200}?\s-p(?=[^\s])|\b(?:sshpass|(?:docker|podman|nerdctl|helm\s+registry)\s+login)\b[^\n]{0,200}?\s-p\s+|\bredis-cli\b[^\n]{0,200}?\s-a\s+)["']?([^\s"']{6,256})/;
 
-// Each pattern names what it found; the matched text is never reported. Every pattern starts at a fixed point and bounds its
-// prefix, so a long run of word characters cannot make the scan quadratic.
+// Each pattern names what it found; the matched text is never reported. Every pattern starts at a fixed point (a name starts
+// where an identifier starts) and bounds its prefix, so a long run of word characters cannot make the scan quadratic.
 const CREDENTIAL_TEXT: { what: string; re: RegExp; check?: (m: RegExpExecArray) => boolean }[] = [
   { what: "a private key", re: /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY( BLOCK)?-----/ },
   {
@@ -158,7 +158,7 @@ const CREDENTIAL_TEXT: { what: string; re: RegExp; check?: (m: RegExpExecArray) 
     what: "a credential assignment",
     // The name and value may sit in Markdown marks (**Password:** x, `password`: x, Password: `x`), and any whitespace may part
     // them, a line break included (a login pasted from a password manager, a wrapped line).
-    re: /(?<![A-Za-z0-9])["'*_`]{0,2}([A-Za-z0-9_.-]{0,64}(?:token|secret|pass(?:word|wd|phrase)?|pwd|pw|key|credentials?)[A-Za-z0-9_.-]{0,32})["'*_`]{0,2}\s{0,16}[:=]["'*_`]{0,2}(\s{0,64})(["'`]?)([^\s"'`]{8,256})/gi,
+    re: /(?<![A-Za-z0-9_.-])["'*_`]{0,2}([A-Za-z0-9_.-]{0,64}(?:token|secret|pass(?:word|wd|phrase)?|pwd|pw|key|credentials?)[A-Za-z0-9_.-]{0,32})["'*_`]{0,2}\s{0,128}[:=]["'*_`]{0,2}(\s{0,128})(["'`]?)([^\s"'`]{8,256})/gi,
     check: (m) => !nextLineProse(m) && assignmentLooksSecret(m[1]!, m[4]!, m.input.slice(Math.max(0, m.index - 24), m.index), m[3]!),
   },
   {
@@ -180,6 +180,12 @@ const CREDENTIAL_TEXT: { what: string; re: RegExp; check?: (m: RegExpExecArray) 
   {
     what: "a credential in XML",
     re: /\bkey\s*=\s*["']([A-Za-z0-9_.:-]{1,96})["']\s+value\s*=\s*["']([^"'\s]{1,256})["']/i,
+    check: (m) => assignmentLooksSecret(m[1]!, m[2]!),
+  },
+  {
+    // A literal fallback after an environment read: os.getenv("DB_PASSWORD", "x"), process.env.TOKEN || "x", ... or "x".
+    what: "a credential assignment",
+    re: /(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]{0,64}(?:token|secret|pass(?:word|wd|phrase)?|pwd|pw|key|credentials?)[A-Za-z0-9_.-]{0,32})["']?[ \t]{0,16}[:=][^\n]{0,128}?(?:,|\|\||\?\?|\bor\b)[ \t]{0,16}["']([^"'\n]{8,256})["']/i,
     check: (m) => assignmentLooksSecret(m[1]!, m[2]!),
   },
   { what: "a bearer token", re: /\bBearer\s+([A-Za-z0-9._~+/-]{20,})/, check: (m) => mixed(m[1]!) },
