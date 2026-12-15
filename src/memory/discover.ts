@@ -6,8 +6,8 @@ import type { Checkout } from "../device.js";
 import type { NeedsYou } from "../output.js";
 import type { MemoryConfig } from "./config.js";
 import { forgetFolder } from "./copy.js";
-import { candidates, claimedRoots, instructionConflicts, listedPaths, nativeOf, placements, untracked, usesCheckouts } from "./files.js";
-import { isExcluded, isWithin, projectKey } from "./keys.js";
+import { candidates, claimedRoots, instructionConflicts, listedPaths, listedProjectKeys, nativeOf, placements, untracked, usesCheckouts } from "./files.js";
+import { isExcluded, isWithin, projectKey, samePath } from "./keys.js";
 import { expandPath, type FileStoreSpec, type FolderStoreSpec, type StoreSpec } from "./spec.js";
 import type { FolderEntry, MemoryState } from "./state.js";
 import { cachedRoot, listFolders, newPass, projectOf, type DiscoverPass } from "./strategies.js";
@@ -130,8 +130,25 @@ async function folderEntries(
   return next;
 }
 
+export type CheckoutsByKey = () => Promise<Map<string, { mains: string[] }>>;
+
+// A paths store needs only the checkouts of the projects it lists; keys resolved once per scan spare keying every other checkout each pass.
+async function checkoutsFor(
+  spec: FileStoreSpec, checkouts: () => Promise<Checkout[]>, byKey: CheckoutsByKey | undefined,
+): Promise<Checkout[]> {
+  if (!usesCheckouts(spec)) return [];
+  if (spec.placement.from !== "paths") return checkouts();
+  const keys = listedProjectKeys(spec);
+  if (keys.length === 0) return [];
+  const found = await checkouts();
+  if (!byKey) return found;
+  const index = await byKey();
+  const mains = keys.flatMap((k) => index.get(k)?.mains ?? []);
+  return found.filter((c) => mains.some((m) => samePath(m, c.path)));
+}
+
 export async function discover(
-  cfg: MemoryConfig, state: MemoryState, env: Env, now: Date, checkouts: () => Promise<Checkout[]> = async () => [],
+  cfg: MemoryConfig, state: MemoryState, env: Env, now: Date, checkouts: () => Promise<Checkout[]> = async () => [], byKey?: CheckoutsByKey,
 ): Promise<Discovery> {
   const home = env.HOME ?? env.USERPROFILE ?? homedir();
   const result: Discovery = { stores: {}, skipped: [...cfg.storeErrors], unchecked: [] };
@@ -144,7 +161,7 @@ export async function discover(
       let next: Record<string, FolderEntry>;
       let storeRoot: string | null = null;
       if (spec.kind === "files") {
-        const found = usesCheckouts(spec) ? await checkouts() : [];
+        const found = await checkoutsFor(spec, checkouts, byKey);
         next = await fileEntries(spec, state, cfg, env, home, found, now, pass, result.unchecked);
       } else {
         const root = expandPath(spec.root, {}, env);

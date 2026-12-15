@@ -219,6 +219,13 @@ export const claimedRoots = (stores: readonly StoreSpec[], env: Env): string[] =
 // Whether a store's folders include checkouts, so a caller needs the device's checkouts.
 export const usesCheckouts = (spec: FileStoreSpec): boolean => spec.placement.from !== "agent-dirs";
 
+// The project keys (other than home) a paths store lists. With none, no checkout can place, so none is keyed.
+export function listedProjectKeys(spec: FileStoreSpec): string[] {
+  const { placement } = spec;
+  if (placement.from !== "paths") return [];
+  return Object.keys(placement.paths).filter((k) => k !== HOME_KEY && placement.paths[k]!.length > 0);
+}
+
 const homeOf = (env: Env) => normalize(env.HOME ?? env.USERPROFILE ?? homedir());
 
 // A path store places only the main checkout, since a worktree is a throwaway copy of the code, and places home under "~".
@@ -230,7 +237,7 @@ export function placements(
   const seen = new Set<string>();
   const out: { folder: string; key?: string; project?: string }[] = [];
   if (placement.from === "paths" && placement.paths[HOME_KEY]?.length) out.push({ folder: homeOf(env), key: HOME_KEY });
-  for (const c of checkouts) {
+  for (const c of placement.from === "paths" && listedProjectKeys(spec).length === 0 ? [] : checkouts) {
     const project = normalize(c.path);
     const dirs = placement.from === "checkouts" && placement.worktrees && c.worktrees.length ? c.worktrees : [c.path];
     for (const wt of dirs) {

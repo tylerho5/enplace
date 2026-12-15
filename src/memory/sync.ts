@@ -354,7 +354,7 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
     let instructions = registeredInstructions(cfg.instructions, device.repo);
     const effectiveCfg: MemoryConfig = { ...cfg, instructions };
     const scan = cachedCheckouts(device, home, now().getTime());
-    const found = await discover(effectiveCfg, state, env, now(), scan.found.all);
+    const found = await discover(effectiveCfg, state, env, now(), scan.found.all, scan.found.worktreesByKey);
     for (const s of found.skipped) if (!s.absent) skip(s.id, s.error);
     for (const u of found.unchecked) unchecked.set(u.folder, u.store);
     const absent = new Set(found.skipped.filter((s) => s.absent).map((s) => s.id));
@@ -588,7 +588,7 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
           instructions = latest;
           const fileSpecs = specs.filter((s) => s.kind === "files");
           if (fileSpecs.length) {
-            const refreshed = await discover({ ...cfg, stores: fileSpecs, instructions }, state, env, now(), scan.found.all);
+            const refreshed = await discover({ ...cfg, stores: fileSpecs, instructions }, state, env, now(), scan.found.all, scan.found.worktreesByKey);
             for (const u of refreshed.unchecked) unchecked.set(u.folder, u.store);
           }
         }

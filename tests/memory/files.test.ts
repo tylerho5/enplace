@@ -5,7 +5,7 @@ import type { Checkout } from "../../src/device.js";
 import { parseMemoryConfig, type MemoryConfig } from "../../src/memory/config.js";
 import { copyIn, copyOut } from "../../src/memory/copy.js";
 import { discover } from "../../src/memory/discover.js";
-import { fileHooks, instructionConflicts, placements, PROJECT_INSTRUCTIONS, USER_INSTRUCTIONS } from "../../src/memory/files.js";
+import { FILES, fileHooks, instructionConflicts, placements, PROJECT_INSTRUCTIONS, USER_INSTRUCTIONS } from "../../src/memory/files.js";
 import { clonePath } from "../../src/memory/layout.js";
 import type { FileStoreSpec } from "../../src/memory/spec.js";
 import { loadMemoryState, type MemoryState } from "../../src/memory/state.js";
@@ -226,5 +226,34 @@ describe("project instructions", () => {
       expect(r.failed.map((f) => f.file).sort()).toEqual([join(app, ".claude/CLAUDE.md"), join(app, "CLAUDE.local.md")]);
       expect(existsSync(join(app, "CLAUDE.local.md"))).toBe(false);
     });
+  });
+});
+
+describe("files store checkouts", () => {
+  const withPaths = (paths: Record<string, string[]>): FileStoreSpec => ({ ...FILES, placement: { from: "paths", paths } });
+
+  it("an empty paths table places no checkout and asks for none", async () => {
+    const app = repo(join(dir, "app"), `https://${APP}.git`);
+    let asked = 0;
+    const spec = withPaths({});
+    await discover({ ...cfg, stores: [spec] }, state, env, NOW, async () => (asked++, [checkout(app)]));
+    expect(asked).toBe(0);
+    expect(state.folders).toEqual({});
+    expect(placements(spec, env, [checkout(app)])).toEqual([]);
+  });
+
+  it("a home-only table places no checkout", () => {
+    expect(placements(withPaths({ "~": ["notes"] }), env, [checkout(join(dir, "app"))]).map((p) => p.key)).toEqual(["~"]);
+  });
+
+  it("listed project keys narrow discovery to the checkouts of those projects", async () => {
+    const app = repo(join(dir, "app"), `https://${APP}.git`);
+    const other = repo(join(dir, "other"), "https://github.com/o/other.git");
+    put(join(app, "notes", "a.md"), "a");
+    put(join(other, "notes", "b.md"), "b");
+    const spec = withPaths({ [APP]: ["notes"] });
+    const byKey = async () => new Map([[APP, { mains: [app] }], ["github.com/o/other", { mains: [other] }]]);
+    await discover({ ...cfg, stores: [spec] }, state, env, NOW, async () => [checkout(app), checkout(other)], byKey);
+    expect(Object.values(state.folders).map((f) => f.folder)).toEqual([app]);
   });
 });
