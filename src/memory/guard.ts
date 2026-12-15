@@ -158,7 +158,7 @@ const CREDENTIAL_TEXT: { what: string; re: RegExp; check?: (m: RegExpExecArray) 
     what: "a credential assignment",
     // The name and value may sit in Markdown marks (**Password:** x, `password`: x, Password: `x`), and any whitespace may part
     // them, a line break included (a login pasted from a password manager, a wrapped line).
-    re: /(?<![A-Za-z0-9_.-])["'*_`]{0,2}([A-Za-z0-9_.-]{0,64}(?:token|secret|pass(?:word|wd|phrase)?|pwd|pw|key|credentials?)[A-Za-z0-9_.-]{0,32})["'*_`]{0,2}\s{0,128}[:=]["'*_`]{0,2}(\s{0,128})(["'`]?)([^\s"'`]{8,256})/gi,
+    re: /(?<![A-Za-z0-9_.-])["'*_`]{0,2}([A-Za-z0-9_.-]{0,192}(?:token|secret|pass(?:word|wd|phrase)?|pwd|pw|key|credentials?)[A-Za-z0-9_.-]{0,32})["'*_`]{0,2}\s{0,128}[:=]["'*_`]{0,2}(\s{0,128})(["'`]?)([^\s"'`]{8,256})/gi,
     check: (m) => !nextLineProse(m) && assignmentLooksSecret(m[1]!, m[4]!, m.input.slice(Math.max(0, m.index - 24), m.index), m[3]!),
   },
   {
@@ -183,9 +183,10 @@ const CREDENTIAL_TEXT: { what: string; re: RegExp; check?: (m: RegExpExecArray) 
     check: (m) => assignmentLooksSecret(m[1]!, m[2]!),
   },
   {
-    // A literal fallback after an environment read: os.getenv("DB_PASSWORD", "x"), process.env.TOKEN || "x", ... or "x".
+    // A literal fallback after an environment read: os.getenv("DB_PASSWORD", "x"), config("X", default="x"), process.env.TOKEN || "x",
+    // ... or "x", also when a formatter wrapped it onto the next line.
     what: "a credential assignment",
-    re: /(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]{0,64}(?:token|secret|pass(?:word|wd|phrase)?|pwd|pw|key|credentials?)[A-Za-z0-9_.-]{0,32})["']?[ \t]{0,16}[:=][^\n]{0,128}?(?:,|\|\||\?\?|\bor\b)[ \t]{0,16}["']([^"'\n]{8,256})["']/i,
+    re: /(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]{0,192}(?:token|secret|pass(?:word|wd|phrase)?|pwd|pw|key|credentials?)[A-Za-z0-9_.-]{0,32})["']?[ \t]{0,16}[:=][^\n]{0,128}?(?:\n[^\n]{0,128}?)?(?:,|\|\||\?\?|\bor\b)\s{0,16}(?:default[ \t]{0,4}=[ \t]{0,4})?["']([^"'\n]{8,256})["']/i,
     check: (m) => assignmentLooksSecret(m[1]!, m[2]!),
   },
   { what: "a bearer token", re: /\bBearer\s+([A-Za-z0-9._~+/-]{20,})/, check: (m) => mixed(m[1]!) },
