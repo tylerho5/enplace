@@ -22,6 +22,8 @@ export interface MemoryState {
   file: string;
   folders: Record<string, FolderEntry>;
   manifest: Record<string, string>;
+  // Synced folder -> its identity (inode and creation time) when last synced, so a replaced folder is not read as deletions.
+  anchors: Record<string, string>;
   held: string[];
   lastSync: { push?: string; pull?: string; byStore: Record<string, string> };
   mirroredHead?: string;
@@ -49,6 +51,7 @@ export function loadMemoryState(file = memoryStateFile()): MemoryState {
     file,
     folders: raw.folders ?? {},
     manifest: raw.manifest ?? {},
+    anchors: raw.anchors ?? {},
     held: raw.held ?? [],
     lastSync: { ...raw.lastSync, byStore: raw.lastSync?.byStore ?? {} },
     ...(raw.mirroredHead !== undefined ? { mirroredHead: raw.mirroredHead } : {}),

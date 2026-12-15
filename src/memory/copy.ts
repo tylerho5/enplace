@@ -2,7 +2,10 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, normalize, sep } from "node:path";
 import type { Env } from "../agents/registry.js";
-import { nativeOf, toNativeRel, type FileHooks } from "./files.js";
+import { listedPaths, usesCheckouts, type FileHooks, type HeldFile } from "./files.js";
+import { clonePath, encodeKey, isKeyOf, keyDir, splitClonePath } from "./layout.js";
+import { recordDeletion } from "./deleted.js";
+import { credentialDir, heldReasonFor, MAX_PERSONAL_BYTES } from "./guard.js";
 import { matchGlob } from "./glob.js";
 import { samePath } from "./keys.js";
 import { isText, merge3, mergeIndex } from "./merge.js";
@@ -24,10 +27,37 @@ const sha = (file: string): string | null => {
     return null;
   }
 };
+// The manifest's files that are not on disk now. A pass takes this once, so the per-store checks do not each read every file.
+export function missingFiles(state: MemoryState): Set<string> {
+  return new Set(Object.keys(state.manifest).filter((m) => {
+    try {
+      return !statSync(m).isFile();
+    } catch {
+      return true;
+    }
+  }));
+}
+
 const skip = (spec: StoreSpec, rel: string) =>
   spec.kind === "folders" && (TEMP.test(basename(rel)) || spec.exclude.some((p) => matchGlob(p, rel) || matchGlob(p, basename(rel))));
-const nativeRel = (spec: StoreSpec, rel: string) => (spec.kind === "files" ? toNativeRel(rel) : rel);
-const nativeAt = (spec: StoreSpec, folder: string, rel: string) => (spec.kind === "files" ? nativeOf(folder, rel) : at(folder, rel));
+
+// A native file read once per pass: the guard scans these bytes and copy in copies the same bytes, so nothing unchecked syncs.
+type Snapshot = { data: Buffer } | { data: null; held?: string };
+function snapshot(file: string): Snapshot {
+  let st;
+  try {
+    st = statSync(file);
+  } catch {
+    return { data: null };
+  }
+  if (!st.isFile()) return { data: null };
+  if (st.size > MAX_PERSONAL_BYTES) return { data: null, held: `it is larger than ${MAX_PERSONAL_BYTES / 1024 / 1024} MiB` };
+  try {
+    return { data: readFileSync(file) };
+  } catch {
+    return { data: null, held: "it could not be read" };
+  }
+}
 
 // Commit times have one-second resolution, so a tie goes to the clone.
 export const isNewer = (nativeMs: number, cloneMs: number) => Math.floor(nativeMs / 1000) > Math.floor(cloneMs / 1000);
@@ -112,7 +142,7 @@ const prefixOf = (folder: string) => (folder.endsWith(sep) ? folder : folder + s
 
 // A file store's folder can be ~ or a checkout holding other stores' folders, so it owns only its own names, never a prefix.
 function manifestOf(state: MemoryState, spec: Pick<StoreSpec, "kind">, entry: FolderEntry): string[] {
-  if (spec.kind === "files") return (entry.names ?? []).map((n) => nativeOf(entry.folder, n)).filter((m) => state.manifest[m] !== undefined);
+  if (spec.kind === "files") return (entry.names ?? []).map((n) => at(entry.folder, n)).filter((m) => state.manifest[m] !== undefined);
   const prefix = prefixOf(entry.folder);
   return Object.keys(state.manifest).filter((m) => m.startsWith(prefix));
 }
@@ -135,14 +165,14 @@ export function forgetManifest(state: MemoryState, spec: Pick<StoreSpec, "id" | 
 
 export function conflictPath(clone: string, store: string, key: string, file: string, device: string, now: Date): string {
   const who = device.replace(/[^A-Za-z0-9_-]/g, "-") || "unknown";
-  const stem = `${[".conflicts", store, ...(key ? [key] : []), file].join("/")}.${who}.${stamp(now)}`;
+  const stem = `${[".conflicts", store, ...(key ? [encodeKey(key)] : []), file].join("/")}.${who}.${stamp(now)}`;
   let rel = `${stem}.md`;
   for (let n = 2; existsSync(at(clone, rel)); n++) rel = `${stem}.${n}.md`;
   return rel;
 }
 
 // A re-keyed device records its old key's successor, so devices holding that key follow it and devices still mapping it report the split.
-const retiredFile = (clone: string, store: string, key: string) => at(clone, `.retired/${store}/${key}.key`);
+const retiredFile = (clone: string, store: string, key: string) => at(clone, `.retired/${store}/${encodeKey(key)}.key`);
 
 export function successorOf(clone: string, store: string, key: string): string | null {
   const seen = new Set([key]);
@@ -182,23 +212,63 @@ export interface Collision {
 }
 
 // A project folder, or an instruction file missing from some or all of its holders, which copy in did not read as deletions.
+// A file gone from some of a key's worktrees on this device, which copy in did not read as a deletion.
 export interface Emptied {
   store: string;
   key: string;
   folders: string[];
-  files: number;
-  file?: string;
-  clonePath?: string;
+  file: string;
+  clonePath: string;
 }
 
-// Fewer synced files than this can all be deleted by hand, so they sync as deletions.
-const EMPTIED_MIN = 2;
+const identityOf = (dir: string): string | null => {
+  try {
+    const st = statSync(dir);
+    return st.isDirectory() ? `${st.ino}:${Math.round(st.birthtimeMs)}` : null;
+  } catch {
+    return null;
+  }
+};
+
+// The folders whose replacement or removal voids the records of the files under them: the placement folder, and each listed folder.
+function anchorsOf(spec: StoreSpec, entry: FolderEntry): string[] {
+  const listed = spec.kind === "files" ? listedPaths(spec, entry.key).map((p) => at(entry.folder, p)) : [];
+  return [entry.folder, ...listed];
+}
+
+// Deleting files deletes them everywhere; removing or replacing the folder they sit in does not. A folder that is gone, or is a new
+// folder at the same path, drops the records of the files synced under it, so its missing files are not deletions and copy out writes them back.
+function settleAnchor(state: MemoryState, dir: string): void {
+  const now = identityOf(dir);
+  const was = state.anchors[dir];
+  if (was !== undefined && now !== was) {
+    const prefix = prefixOf(dir);
+    for (const m of Object.keys(state.manifest)) if (m.startsWith(prefix)) delete state.manifest[m];
+  }
+  if (now === null) delete state.anchors[dir];
+  else state.anchors[dir] = now;
+}
 
 export async function copyIn(
   clone: string, specs: StoreSpec[], state: MemoryState, now: Date, device: string,
   collide?: (c: Collision) => Promise<string | null>,
   history?: CloneHistory,
-): Promise<{ changed: string[]; conflicts: string[]; linked: string[]; emptied?: Emptied[] }> {
+  settle: () => Promise<void> = async () => {},
+  goneAtStart: Set<string> = missingFiles(state),
+): Promise<{ changed: string[]; conflicts: string[]; linked: string[]; deleted?: string[]; emptied?: Emptied[]; held?: HeldFile[] }> {
+  const held: HeldFile[] = [];
+  const deleted: string[] = [];
+  // A file counts as deleted only when it was missing before this pass began and is still missing after a pause, so a
+  // file an editor is saving (removed, then renamed into place) is not read as a deletion.
+  let settled = false;
+  const confirmGone = async (files: string[]): Promise<boolean> => {
+    if (!files.every((f) => goneAtStart.has(f))) return false;
+    if (!settled) {
+      settled = true;
+      await settle();
+    }
+    return files.every((f) => sha(f) === null);
+  };
   const changed: string[] = [];
   const conflicts: string[] = [];
   const emptied: Emptied[] = [];
@@ -218,28 +288,32 @@ export async function copyIn(
     if (!spec.enabled) continue;
     const mapped = mappedByKey(state, spec);
     for (const [key, folders] of mapped) {
+      for (const f of folders) for (const a of anchorsOf(spec, f)) settleAnchor(state, a);
       const rels = new Set<string>();
       for (const f of folders) for (const rel of slotsOf(spec, f, state, (r) => links.add(at(f.folder, r)))) rels.add(rel);
-      // Every synced file gone from every folder at once reads as a lost folder, not a deletion: copy out puts them back.
-      if (spec.kind === "folders") {
-        const files = [...rels].filter((rel) => !skip(spec, rel)).flatMap((rel) => folders.map((f) => nativeAt(spec, f.folder, rel)));
-        const based = files.filter((file) => state.manifest[file] !== undefined);
-        if (based.length >= EMPTIED_MIN && files.every((file) => sha(file) === null)) {
-          for (const file of based) delete state.manifest[file];
-          emptied.push({ store: spec.id, key, folders: folders.map((f) => f.folder), files: based.length });
-          continue;
-        }
-      }
       // The folder index merges last, after fact additions and deletions have landed in the clone.
-      const indexLast = (r: string) => (spec.kind === "folders" && r === spec.index ? 1 : 0);
+      const indexLast = (r: string) => (r === spec.index ? 1 : 0);
       for (const rel of [...rels].sort((a, b) => indexLast(a) - indexLast(b) || (a < b ? -1 : a > b ? 1 : 0))) {
         if (skip(spec, rel)) continue;
         // a file store placement where git tracks the name takes no part, so its copy can't read as a deletion
         const holders = spec.kind === "files" ? folders.filter((f) => f.names?.includes(rel)) : folders;
-        const cloneRel = `${spec.id}/${key}/${rel}`;
+        const cloneRel = clonePath(spec.id, key, rel);
         const cloneFile = at(clone, cloneRel);
-        const unsafe = [cloneFile, ...holders.map((f) => nativeAt(spec, f.folder, rel))].filter((_, i) =>
-          i === 0 ? linked(clone, cloneRel) : linked(holders[i - 1]!.folder, nativeRel(spec, rel)));
+        const snaps = new Map(holders.map(({ folder }) => [at(folder, rel), snapshot(at(folder, rel))] as const));
+        const dataOf = (file: string): Buffer => snaps.get(file)!.data!;
+        // A file that may hold a credential takes no part, so it neither syncs nor reads as a deletion.
+        const guarded = [...snaps].flatMap(([file, snap]) => {
+          const dir = credentialDir(slashes(file));
+          const reason = dir !== null ? `it sits in ${dir}, a folder that holds credentials`
+            : snap.data === null ? (snap.held ?? null) : heldReasonFor(rel, snap.data);
+          return reason === null ? [] : [{ store: spec.id, file, reason }];
+        });
+        if (guarded.length) {
+          held.push(...guarded);
+          continue;
+        }
+        const unsafe = [cloneFile, ...holders.map((f) => at(f.folder, rel))].filter((_, i) =>
+          i === 0 ? linked(clone, cloneRel) : linked(holders[i - 1]!.folder, rel));
         if (unsafe.length) {
           for (const u of unsafe) links.add(u);
           continue;
@@ -255,7 +329,7 @@ export async function copyIn(
               const baseHash = bases.find((b): b is string => b !== undefined);
               const baseBuf = baseHash && history?.readVersion ? await history.readVersion(cloneRel, baseHash) : null;
               const baseText = baseBuf !== null && isText(baseBuf) ? baseBuf.toString("utf8") : null;
-              if (!(spec.kind === "folders" && rel === spec.index) && baseText !== null && native !== null) {
+              if (rel !== spec.index && baseText !== null && native !== null) {
                 const m = await merge3(baseText, native.toString("utf8"), cloneData.toString("utf8"));
                 if (m.ok) {
                   keep = Buffer.from(m.text);
@@ -273,27 +347,28 @@ export async function copyIn(
           }
           const keepHash = keep === null ? null : hashOf(keep);
           if (keepHash !== cloneHash) {
-            if (keep === null) rmSync(cloneFile);
+            if (keep === null) {
+              recordDeletion(clone, cloneRel, readFileSync(cloneFile), device, now);
+              rmSync(cloneFile);
+              deleted.push(cloneRel);
+            }
             else writeAtomic(cloneFile, keep);
             if (keep !== null) history?.onEditTime?.(cloneRel, merged ? now.getTime() : (nativeTime ?? now.getTime()));
           } else if (natives.every((h) => h === keepHash)) return;
           changed.push(cloneRel);
         };
         const versions = holders.map(({ folder }) => {
-          const file = nativeAt(spec, folder, rel);
-          return { file, hash: sha(file) };
+          const file = at(folder, rel);
+          const { data } = snaps.get(file)!;
+          return { file, hash: data === null ? null : hashOf(data) };
         });
         const holderHashes = versions.map((v) => v.hash);
         const present = versions.filter((v) => v.hash !== null);
         if (present.length === 0) {
           const bases = versions.map((v) => state.manifest[v.file]);
           if (bases.every((b) => b === undefined)) continue;
+          if (!(await confirmGone(versions.filter((v) => state.manifest[v.file] !== undefined).map((v) => v.file)))) continue;
           for (const v of versions) delete state.manifest[v.file];
-          // A missing user instruction file is restored from the clone rather than deleted everywhere.
-          if (spec.kind === "files" && spec.scope === "user" && cloneHash !== null) {
-            emptied.push({ store: spec.id, key, folders: holders.map((f) => f.folder), files: 1, file: toNativeRel(rel), clonePath: cloneRel });
-            continue;
-          }
           await setClone(null, null, bases, holderHashes);
           continue;
         }
@@ -309,13 +384,13 @@ export async function copyIn(
         if (cloneChangedAt !== null) {
           const stale: typeof unbased = [];
           for (const v of unbased) {
-            if (!isNewer(v.mtime, cloneChangedAt) && (await history!.hadVersion(cloneRel, readFileSync(v.file)))) stale.push(v);
+            if (!isNewer(v.mtime, cloneChangedAt) && (await history!.hadVersion(cloneRel, dataOf(v.file)))) stale.push(v);
           }
           const filed = new Set<string>();
           for (const v of stale) {
             state.manifest[v.file] = v.hash;
             // A live clone fast-forwards the stale native copy in copy out; a deleted one archives the native copy.
-            if (cloneHash === null && !filed.has(v.hash)) fileConflict(spec.id, key, rel, readFileSync(v.file));
+            if (cloneHash === null && !filed.has(v.hash)) fileConflict(spec.id, key, rel, dataOf(v.file));
             filed.add(v.hash);
           }
           if (stale.length) changed.push(cloneRel);
@@ -323,28 +398,29 @@ export async function copyIn(
         }
 
         if (edits.length === 0) {
-          const deleted = versions.filter((v) => v.hash === null && state.manifest[v.file] !== undefined);
-          if (deleted.length && present.every((v) => v.hash === state.manifest[v.file])) {
+          const gone = versions.filter((v) => v.hash === null && state.manifest[v.file] !== undefined);
+          if (gone.length && present.every((v) => v.hash === state.manifest[v.file])) {
             // A project file missing from only some holders (a cleaned worktree) is restored there, not deleted from the rest.
-            if (spec.kind === "files" && spec.scope === "project" && cloneHash !== null) {
-              for (const v of deleted) delete state.manifest[v.file];
-              emptied.push({ store: spec.id, key, folders: deleted.map((v) => holders[versions.indexOf(v)]!.folder), files: 1, file: toNativeRel(rel), clonePath: cloneRel });
+            if (spec.kind === "files" && spec.placement.from === "checkouts" && spec.placement.worktrees && cloneHash !== null) {
+              for (const v of gone) delete state.manifest[v.file];
+              emptied.push({ store: spec.id, key, folders: gone.map((v) => holders[versions.indexOf(v)]!.folder), file: rel, clonePath: cloneRel });
               continue;
             }
-            const bases = deleted.map((v) => state.manifest[v.file]);
-            for (const v of deleted) delete state.manifest[v.file];
+            if (!(await confirmGone(gone.map((v) => v.file)))) continue;
+            const bases = gone.map((v) => state.manifest[v.file]);
+            for (const v of gone) delete state.manifest[v.file];
             await setClone(null, null, bases, holderHashes);
           }
           continue;
         }
         const [winner, ...rest] = edits;
         const bases = edits.map((v) => state.manifest[v.file]);
-        if (spec.kind === "folders" && rel === spec.index && rest.length) {
-          const names = new Set(namesIn(at(clone, `${spec.id}/${key}`)));
-          const merged = rest.reduce((acc, v) => mergeIndex(acc, readFileSync(v.file, "utf8"), names), readFileSync(winner!.file, "utf8"));
+        if (rel === spec.index && rest.length) {
+          const names = new Set(namesIn(at(clone, keyDir(spec.id, key))));
+          const merged = rest.reduce((acc, v) => mergeIndex(acc, dataOf(v.file).toString("utf8"), names), dataOf(winner!.file).toString("utf8"));
           await setClone(Buffer.from(merged), winner!.mtime, bases, holderHashes);
         } else if (rest.length) {
-          let acc = readFileSync(winner!.file);
+          let acc = dataOf(winner!.file);
           let mergedAny = false;
           const winnerBase = state.manifest[winner!.file];
           const baseBuf = winnerBase && history?.readVersion ? await history.readVersion(cloneRel, winnerBase) : null;
@@ -353,7 +429,7 @@ export async function copyIn(
           for (const v of rest) {
             if (filed.has(v.hash)) continue;
             filed.add(v.hash);
-            const data = readFileSync(v.file);
+            const data = dataOf(v.file);
             const sharedBase = baseText !== null && state.manifest[v.file] === winnerBase ? baseText : null;
             if (sharedBase !== null && isText(acc) && isText(data)) {
               const m = await merge3(sharedBase, acc.toString("utf8"), data.toString("utf8"));
@@ -363,7 +439,7 @@ export async function copyIn(
                 continue;
               }
             }
-            if (spec.kind === "folders" && collide && isText(acc) && isText(data)) {
+            if (spec.conflicts === "resolver" && collide && isText(acc) && isText(data)) {
               const prevText = acc.toString("utf8");
               const kept = await resolve({
                 store: spec.id, key, file: rel, ...(sharedBase !== null ? { base: sharedBase } : {}),
@@ -380,7 +456,7 @@ export async function copyIn(
           }
           await setClone(acc, mergedAny ? now.getTime() : winner!.mtime, [winnerBase], holderHashes);
         } else {
-          await setClone(readFileSync(winner!.file), winner!.mtime, [state.manifest[winner!.file]], holderHashes);
+          await setClone(dataOf(winner!.file), winner!.mtime, [state.manifest[winner!.file]], holderHashes);
         }
         for (const v of edits) state.manifest[v.file] = v.hash;
       }
@@ -394,7 +470,7 @@ export async function copyIn(
       delete f.formerKey;
     }
   }
-  return { changed, conflicts, linked: [...links], ...(emptied.length ? { emptied } : {}) };
+  return { changed, conflicts, linked: [...links], ...(deleted.length ? { deleted } : {}), ...(emptied.length ? { emptied } : {}), ...(held.length ? { held } : {}) };
 }
 
 export interface KeyMismatch {
@@ -423,31 +499,8 @@ export async function copyOut(
     const mapped = mappedByKey(state, spec);
     const heldKeys = state.held.filter((h) => h.startsWith(`${spec.id}/`)).map((h) => h.slice(spec.id.length + 1));
     const known = new Set([...mapped.keys(), ...heldKeys]);
-    // The longest known or indexed key owns a file, unless its folders lack the subfolder and the deeper folder is a project here.
-    const keyOf = async (path: string): Promise<{ key: string; rel: string } | null> => {
-      if (spec.kind === "files") {
-        const cut = path.lastIndexOf("/");
-        return cut > 0 ? { key: path.slice(0, cut), rel: path.slice(cut + 1) } : null;
-      }
-      const parts = path.split("/");
-      if (parts.length < 2) return null;
-      const dir = parts.slice(0, -1);
-      const split = (n: number) => ({ key: dir.slice(0, n).join("/"), rel: parts.slice(n).join("/") });
-      for (let n = dir.length; n >= 1; n--) {
-        const key = dir.slice(0, n).join("/");
-        if (!known.has(key) && !existsSync(at(storeDir, `${key}/${spec.index}`))) continue;
-        if (n === dir.length || (mapped.get(key) ?? []).some((f) => existsSync(join(f.folder, dir[n]!)))) return split(n);
-        return (await locate(spec.id, dir.join("/"))) === null ? split(n) : split(dir.length);
-      }
-      return split(dir.length);
-    };
-    const ownFiles = async (key: string) => {
-      const out: string[] = [];
-      for (const p of filesUnder(at(storeDir, key), (r) => links.add(at(storeDir, `${key}/${r}`)))) {
-        if (!skip(spec, p) && (await keyOf(`${key}/${p}`))?.key === key) out.push(p);
-      }
-      return out;
-    };
+    const ownFiles = (key: string) =>
+      filesUnder(at(clone, keyDir(spec.id, key)), (r) => links.add(at(clone, clonePath(spec.id, key, r)))).filter((p) => !skip(spec, p));
     const mismatch = (m: KeyMismatch) => {
       if (!mismatched.some((x) => x.folder === m.folder && x.key === m.key)) mismatched.push(m);
     };
@@ -459,19 +512,18 @@ export async function copyOut(
     const todo = new Map<string, Set<string>>();
     const add = (key: string, rel: string) => todo.set(key, (todo.get(key) ?? new Set()).add(rel));
     for (const path of changed) {
-      if (!path.startsWith(`${spec.id}/`)) continue;
-      const found = await keyOf(path.slice(spec.id.length + 1));
-      if (found) add(found.key, found.rel);
+      const found = splitClonePath(path);
+      if (found?.store === spec.id && isKeyOf(spec, found.key)) add(found.key, found.rel);
     }
     // File stores reconcile every clone slot and manifest entry directly so skipped/unchecked passes never wedge convergence.
     if (spec.kind === "files") {
       for (const path of filesUnder(storeDir, (r) => links.add(at(storeDir, r)))) {
-        const found = await keyOf(path);
-        if (found) add(found.key, found.rel);
+        const found = splitClonePath(`${spec.id}/${path}`);
+        if (found && isKeyOf(spec, found.key)) add(found.key, found.rel);
       }
       for (const [key, folders] of mapped) {
         for (const f of folders) {
-          for (const n of f.names ?? []) if (state.manifest[nativeOf(f.folder, n)] !== undefined) add(key, n);
+          for (const n of f.names ?? []) if (state.manifest[at(f.folder, n)] !== undefined) add(key, n);
         }
       }
     }
@@ -492,7 +544,7 @@ export async function copyOut(
         continue;
       }
       const addedFolders = new Set<string>();
-      if (folders.length === 0 || (spec.kind === "files" && spec.scope === "project")) {
+      if (folders.length === 0 || (spec.kind === "files" && usesCheckouts(spec))) {
         const foundRoot = await locate(spec.id, key);
         const roots = foundRoot === null ? [] : Array.isArray(foundRoot) ? foundRoot : [foundRoot];
         if (folders.length === 0 && roots.length === 0) {
@@ -523,14 +575,14 @@ export async function copyOut(
       if (whole) state.held = state.held.filter((h) => h !== heldId);
       const fresh = new Set([...addedFolders, ...folders.filter((f) => whole || f.rekeyed || !hasManifest(state, spec, f)).map((f) => f.folder)]);
       const all = new Set(rels);
-      if (fresh.size > 0) for (const p of await ownFiles(key)) all.add(p);
+      if (fresh.size > 0) for (const p of ownFiles(key)) all.add(p);
       const writable = new Map<string, Set<string>>();
       if (spec.kind === "files") for (const f of folders) writable.set(f.folder, (await files?.writable(f, [...all])) ?? new Set());
       const unwritten = new Set<string>();
       for (const rel of [...all].sort()) {
         if (skip(spec, rel)) continue;
-        const cloneFile = at(storeDir, `${key}/${rel}`);
-        if (linked(clone, `${spec.id}/${key}/${rel}`)) {
+        const cloneFile = at(clone, clonePath(spec.id, key, rel));
+        if (linked(clone, clonePath(spec.id, key, rel))) {
           links.add(cloneFile);
           continue;
         }
@@ -539,8 +591,8 @@ export async function copyOut(
           const { folder } = entry;
           if (!rels.has(rel) && !fresh.has(folder)) continue;
           if (spec.kind === "files" && !writable.get(folder)?.has(rel)) continue;
-          const file = nativeAt(spec, folder, rel);
-          if (linked(folder, nativeRel(spec, rel))) {
+          const file = at(folder, rel);
+          if (linked(folder, rel)) {
             links.add(file);
             continue;
           }

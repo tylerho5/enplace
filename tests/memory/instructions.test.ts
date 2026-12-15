@@ -178,20 +178,26 @@ describe("instruction file sync (first-principles invariants)", { timeout: 30_00
     expect(read(win.claudeMd)).toBe("newer win edit\n");
   });
 
-  it("restores an accidentally missing user instruction file from the clone and reports instruction_file_emptied", async () => {
+  it("deletes a user instruction file everywhere, but writes it back when its agent folder was replaced", async () => {
     const { mac, win } = pair();
     put(mac.claudeMd, "important global rules\n");
     await mac.sync();
     await win.sync();
     expect(read(win.claudeMd)).toBe("important global rules\n");
 
-    rmSync(mac.claudeMd);
-    const r = await mac.sync();
-    expect(codes(r)).toEqual(["instruction_file_emptied"]);
+    const claudeDir = dirname(mac.claudeMd);
+    const keep = readdirSync(claudeDir).filter((n) => n !== "CLAUDE.md");
+    rmSync(claudeDir, { recursive: true });
+    mkdirSync(claudeDir);
+    for (const n of keep) mkdirSync(join(claudeDir, n));
+    expect((await mac.sync()).needsYou).toEqual([]);
     expect(read(mac.claudeMd)).toBe("important global rules\n");
 
+    rmSync(mac.claudeMd);
+    expect((await mac.sync()).needsYou).toEqual([]);
+    expect(read(mac.claudeMd)).toBeNull();
     expect((await win.sync()).needsYou).toEqual([]);
-    expect(read(win.claudeMd)).toBe("important global rules\n");
+    expect(read(win.claudeMd)).toBeNull();
   });
 
   it("syncs project instructions into recorded checkouts (without search_roots) and across linked worktrees", async () => {

@@ -1,0 +1,52 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`store engine golden run > leaves the memory repo and both devices exactly as recorded 1`] = `
+{
+  "clone": {
+    ".conflicts/project-instructions/github.com%2Fo%2Fgold/CLAUDE.local.md.win.<stamp>.md": "a78ed8d3b848",
+    ".deleted/<stamp>.win.bc72df13.json": "5bfe55e4e0f6",
+    "claude/home%2Fp/MEMORY.md": "a9ac1c8a9add",
+    "claude/home%2Fp/a.md": "ee0a616edee8",
+    "memory.toml": "present",
+    "pi/home%2Fp/MEMORY.md": "25830f47de9f",
+    "pi/home%2Fp/x.md": "603e1a554af6",
+    "project-instructions/github.com%2Fo%2Fgold/.claude/CLAUDE.md": "e8f65341bac5",
+    "project-instructions/github.com%2Fo%2Fgold/CLAUDE.local.md": "a6ff5a66e19a",
+    "user-instructions/claude/CLAUDE.md": "7dba071fb09e",
+  },
+  "mac": {
+    ".claude/CLAUDE.md": "7dba071fb09e",
+    ".claude/projects/<p>/memory/MEMORY.md": "a9ac1c8a9add",
+    ".claude/projects/<p>/memory/a.md": "ee0a616edee8",
+    ".pi/agent/memory/<p>/MEMORY.md": "25830f47de9f",
+    ".pi/agent/memory/<p>/x.md": "603e1a554af6",
+    "repos/gold/.claude/CLAUDE.md": "e8f65341bac5",
+    "repos/gold/.git/info/exclude": "fb0da7321795",
+    "repos/gold/CLAUDE.local.md": "a6ff5a66e19a",
+    "wt/gold-wt/.claude/CLAUDE.md": "e8f65341bac5",
+    "wt/gold-wt/CLAUDE.local.md": "a6ff5a66e19a",
+  },
+  "runs": [
+    [],
+    [],
+    [],
+    [
+      "instruction_conflict",
+    ],
+    [],
+    [],
+  ],
+  "win": {
+    ".claude/CLAUDE.md": "7dba071fb09e",
+    ".claude/projects/<p>/memory/MEMORY.md": "a9ac1c8a9add",
+    ".claude/projects/<p>/memory/a.md": "ee0a616edee8",
+    ".pi/agent/memory/<p>/MEMORY.md": "25830f47de9f",
+    ".pi/agent/memory/<p>/x.md": "603e1a554af6",
+    "repos/gold/.claude/CLAUDE.md": "e8f65341bac5",
+    "repos/gold/.git/info/exclude": "fb0da7321795",
+    "repos/gold/CLAUDE.local.md": "a6ff5a66e19a",
+    "wt/gold-wt/.claude/CLAUDE.md": "e8f65341bac5",
+    "wt/gold-wt/CLAUDE.local.md": "a6ff5a66e19a",
+  },
+}
+`;

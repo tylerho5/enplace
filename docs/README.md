@@ -19,6 +19,7 @@ Read the guides in order to set up `enplace`, or jump straight to the topic you 
 
 - [The dashboard](dashboard.md) covers `enplace ui`, `enplace serve`, plan confirmation, hub serving, and device tokens.
 - [Sync and triggers](sync-and-triggers.md) explains the sync pipeline, timers, file watcher, git hooks, locking, and settle windows.
+- [File sync](file-sync.md) covers syncing files and folders you choose, under home or inside one project, and the credential guard.
 - [Memory and instruction sync](memory-sync.md) covers memory topologies, mirror fallback, conflict resolution, custom stores, and instruction file sync.
 - [Safety and platforms](safety-and-platforms.md) lists what `enplace` never touches, how credentials are stored, and OS-specific details.
 

@@ -1,3 +1,4 @@
+import { USER_INSTRUCTIONS } from "../../src/memory/files.js";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -263,7 +264,7 @@ describe("memory daemon watchers", () => {
     let n = 0;
     const c: MemoryConfig = {
       ...cfg(join(root, "missing")),
-      stores: [{ kind: "files", id: "user-instructions", scope: "user", enabled: true }],
+      stores: [USER_INSTRUCTIONS],
     };
     const d = start(h, async () => { n++; }, c);
     const w = h.watchers.find((x) => x.path === claudeDir);
@@ -288,7 +289,7 @@ describe("memory daemon watchers", () => {
     let n = 0;
     const c: MemoryConfig = {
       ...cfg(join(root, "missing")),
-      stores: [{ kind: "files", id: "user-instructions", scope: "user", enabled: true }],
+      stores: [USER_INSTRUCTIONS],
       instructions: {
         "my-agent": { user: { dir: "~/.my-agent", files: ["MY_RULES.md"] }, enabled: true },
       },

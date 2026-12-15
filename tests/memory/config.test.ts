@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { loadDevice } from "../../src/device.js";
 import { CLAUDE_SPEC } from "../../src/memory/claude.js";
 import { parseMemoryConfig } from "../../src/memory/config.js";
-import { PROJECT_INSTRUCTIONS, USER_INSTRUCTIONS } from "../../src/memory/files.js";
+import { FILES, PROJECT_INSTRUCTIONS, USER_INSTRUCTIONS } from "../../src/memory/files.js";
 import { expandPath } from "../../src/memory/spec.js";
 import { tempDir } from "../helpers/git.js";
 
@@ -48,7 +48,7 @@ describe("memory.toml", () => {
     expect(c.devices.workstation).toEqual({ ssh: "workstation", bareRepo: "~/agent-memory.git" });
     expect(c.devices.pro).toEqual({});
     expect(c.storeErrors).toEqual([]);
-    expect(c.stores.map((s) => s.id)).toEqual(["claude", "pi", "user-instructions", "project-instructions"]);
+    expect(c.stores.map((s) => s.id)).toEqual(["claude", "pi", "user-instructions", "project-instructions", "files"]);
     expect(c.stores[1]).toEqual({
       kind: "folders",
       id: "pi",
@@ -62,6 +62,7 @@ describe("memory.toml", () => {
       index: "MEMORY.md",
       exclude: [".consolidate-lock", "dreams.jsonl"],
       enabled: false,
+      conflicts: "resolver",
     });
     expect(c.excludePaths).toEqual(["~/.t3/scratch/**", "/tmp/**", "/private/tmp/**", "/var/folders/**", "/private/var/folders/**", "%TEMP%/**"]);
     expect(c.excludeFolders).toEqual(["~/.claude/projects/-private-tmp-*/memory"]);
@@ -91,7 +92,7 @@ describe("memory.toml", () => {
 
   it("claude is built in and a table only overrides fields", () => {
     const base = 'central = "device:a"\n';
-    expect(parseMemoryConfig(base).stores).toEqual([CLAUDE_SPEC, USER_INSTRUCTIONS, PROJECT_INSTRUCTIONS]);
+    expect(parseMemoryConfig(base).stores).toEqual([CLAUDE_SPEC, USER_INSTRUCTIONS, PROJECT_INSTRUCTIONS, FILES]);
     expect(parseMemoryConfig(base + "[stores.claude]\nenabled = false").stores[0]).toEqual({ ...CLAUDE_SPEC, enabled: false });
     expect(parseMemoryConfig(base + '[stores.claude]\nroot = "/x"').stores[0]).toEqual({ ...CLAUDE_SPEC, root: "/x" });
   });
@@ -108,7 +109,7 @@ describe("memory.toml", () => {
     const text = SPEC_EXAMPLE.replace(/^project .*\n/m, "");
     const c = parseMemoryConfig(text);
     expect(c.storeErrors).toEqual([{ id: "pi", error: expect.stringContaining("project") }]);
-    expect(c.stores.map((s) => s.id)).toEqual(["claude", "user-instructions", "project-instructions"]);
+    expect(c.stores.map((s) => s.id)).toEqual(["claude", "user-instructions", "project-instructions", "files"]);
   });
 
   it.each([
@@ -117,6 +118,37 @@ describe("memory.toml", () => {
   ])("an instruction store table takes only enabled: %s", (line, want) => {
     const c = parseMemoryConfig(`central = "device:a"\n[stores.project-instructions]\n${line}\n`);
     expect({ stores: c.stores.filter((s) => s.id === "project-instructions"), storeErrors: c.storeErrors }).toEqual(want);
+  });
+
+  it.each([
+    ['paths = { "~" = [".pi/agent/my-memory/"], "github.com/o/r" = ["notes\\\\todo.md"] }', {
+      stores: [{ ...FILES, placement: { from: "paths", paths: { "~": [".pi/agent/my-memory"], "github.com/o/r": ["notes/todo.md"] } } }], storeErrors: [],
+    }],
+    ['paths = [".claude/plans"]', { stores: [], storeErrors: [{ id: "files", error: expect.stringContaining("project key") }] }],
+    ['paths = { "a/~/b" = ["x"] }', { stores: [], storeErrors: [{ id: "files", error: expect.stringContaining("invalid key") }] }],
+    ['paths = { "~" = [".claude/*.md"] }', { stores: [], storeErrors: [{ id: "files", error: expect.stringContaining("glob") }] }],
+    ['paths = { "github.com/o/r" = [".git/config"] }', { stores: [], storeErrors: [{ id: "files", error: expect.stringContaining("not a valid") }] }],
+    ['paths = { "~" = ["../outside"] }', { stores: [], storeErrors: [{ id: "files", error: expect.stringContaining("not a valid") }] }],
+    ['root = "/x"', { stores: [], storeErrors: [{ id: "files", error: expect.stringContaining("enabled and paths") }] }],
+  ])("the files store takes paths under home or per project: %s", (line, want) => {
+    const c = parseMemoryConfig(`central = "device:a"\n[files]\n${line}\n`);
+    expect({ stores: c.stores.filter((s) => s.id === "files"), storeErrors: c.storeErrors }).toEqual(want);
+  });
+
+  it("refuses a guard setting, since the credential guard runs for every store", () => {
+    for (const v of ["true", "false"]) {
+      expect(parseMemoryConfig(`central = "device:a"\n[stores.claude]\nguard = ${v}\n`).storeErrors).toEqual([{ id: "claude", error: expect.stringContaining("cannot be turned off") }]);
+    }
+  });
+
+  it.each([".docker", ".kube/config", ".config/gh", ".ssh/known_hosts", ".AWS"])("refuses the synced path %s, which is or sits in a credential folder", (path) => {
+    const c = parseMemoryConfig(`central = "device:a"\n[files.paths]\n"~" = [${JSON.stringify(path)}]\n`);
+    expect(c.storeErrors).toEqual([{ id: "files", error: expect.stringContaining("a folder that holds credentials") }]);
+  });
+
+  it("refuses the files store under [stores], where versions that predate it would read it as a broken memory store", () => {
+    const c = parseMemoryConfig(`central = "device:a"\n[stores.files.paths]\n"~" = ["notes"]\n`);
+    expect(c.storeErrors).toEqual([{ id: "files", error: expect.stringContaining("top-level [files]") }]);
   });
 
   it.each([

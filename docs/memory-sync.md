@@ -2,9 +2,13 @@
 
 `enplace` syncs per-project agent memory and untracked instruction files across devices using a local clone (`memory_repo` in `~/.config/enplace/device.toml`) that meets either at a shared git remote or at a hub device hosting the central bare repo over SSH. Claude Code memory and standard instruction files work out of the box.
 
+Memory sync is built on [file sync](file-sync.md): each memory store is a set of folders the same engine copies through the same repo, with merge rules for memory facts. If your memory lives in a folder no store knows, such as one a custom agent extension writes, sync that folder with `enplace files add <folder>`.
+
 ## How project keys work
 
 `enplace` copies each store's memory folders into the memory git repo keyed by project, then copies other devices' updates back out.
+
+Every store lays out the repo the same way: `<store>/<key>/<path>`. The key is one folder name, with each `/` written as `%2F`, so `claude/github.com%2Fyou%2Fapp/MEMORY.md` is the `MEMORY.md` of `github.com/you/app`. Commands that take a repo path, such as `memory rm`, also accept the key as it reads (`claude/github.com/you/app`). A device on this version moves files from the older nested layout on its first sync and pushes the move, so update every device; an older version cannot read the new layout.
 
 - A git checkout's key is its `origin` remote identity (for example `github.com/you/app`).
 - A folder inside your home directory with no remote uses `home/<path>`.
@@ -79,15 +83,19 @@ enplace memory install <repo-url>
 - Clients and devices using a shared remote double the delay after each sync that reports no changes. Remote changes and edits outside watched folders can take up to five minutes to arrive on an idle device. A sync that applies changes restores the initial interval.
 - Set `timing.poll_seconds.hub` or `timing.poll_seconds.remote` to change the initial interval. Failed syncs also back off. The watcher respects initial intervals longer than five minutes.
 
+`install`, `sync`, `status`, `check-store`, `conflicts`, `deleted`, `restore` and `rm` also run as `enplace files <command>`.
+
 | Command | What it does |
 |---|---|
 | `memory install <repo-url>` | Clone the repo to `~/agent-memory`, add this device to `memory.toml`, configure the hub if applicable, run a first sync, and restart the watcher when `--watch` is on. |
 | `memory sync` | Run one pass: copy in, pull, merge, push, copy out. |
-| `memory status` | Show stores, held memory, unresolved folders, and conflict copies (exits `1` when any need attention). |
+| `memory status` | Show stores, held memory, unresolved folders, conflict copies, and files deleted in the last 7 days (exits `1` when any need attention). |
 | `memory check-store <id>` | Show how a store spec resolves local folders without writing (`--config <path>` checks a `memory.toml` before install). |
 | `memory instructions list\|add\|remove` | List, register (`--user-dir`, `--user-file`, `--project-file`, `--disabled`), or remove custom instruction file specs. |
 | `memory conflicts list\|show\|resolve` | List conflict copies, diff a copy against its live file, or settle one (`--keep live`, `--keep copy`, or `--from <file>` with `-` for stdin). |
-| `memory rm <path>` | Delete a synced file or project folder (clone-relative path such as `claude/<key>/<file>` or `user-instructions/claude/CLAUDE.md`) everywhere. Deleting a folder needs `--yes`; `.conflicts`, `.git`, `memory.toml`, and whole stores are refused. |
+| `memory deleted` | List files deleted on every device in the last 30 days, newest first, with the device that deleted each (`--all` lists every recorded deletion). |
+| `memory restore <path>` | Bring a deleted file back on every device, or every deleted file under a folder (a path as `memory deleted` shows it, such as `claude/github.com/you/app/fact.md`). |
+| `memory rm <path>` | Delete a synced file or project folder (repo path such as `claude/<key>/<file>` or `user-instructions/claude/CLAUDE.md`) everywhere. Deleting a folder needs `--yes`; `.conflicts`, `.git`, `memory.toml`, and whole stores are refused. |
 
 Never edit or delete files inside the memory repo clone by hand.
 
@@ -102,7 +110,9 @@ folders = ["~/.claude/projects/-private-tmp-*/memory"]
 ```
 
 - Deleting a file from a memory folder deletes it on every device unless another device edited it first; in that case the edit wins and the file returns everywhere with no model call and no conflict copy.
-- If a project's memory folder loses all synced files (two or more) in one pass, `enplace` treats it as an accidentally wiped folder, restores the files from the clone, and reports `memory_folder_emptied` once. To delete an entire project's memory intentionally, run `enplace memory rm <store>/<key> --yes`.
+- A missing file counts as deleted only when it was already missing when the sync began and is still missing about two seconds later, so an editor that saves by removing a file and renaming a new one into place does not delete it.
+- Sync names each deletion on the device that made it and on the devices that apply it. Every deletion, including `memory rm`, leaves a record under `.deleted/` in the repo, and the repo's history keeps the last version, so `enplace memory restore <path>` brings a file back on every device.
+- Removing or replacing a whole folder is not a deletion. If a memory folder is gone, or is a new folder at the same path (for example one an agent made again after it was removed), the next sync writes its files back from the clone. To delete an entire project's memory everywhere, run `enplace memory rm <store>/<key> --yes`.
 
 ## Conflict resolution
 

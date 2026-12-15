@@ -10,6 +10,9 @@ import { isWithin, samePath } from "./keys.js";
 import { isText } from "./merge.js";
 import { isReady, memoryReady, type MemoryReady } from "./ready.js";
 import { identify, memorySync, type MemorySyncDeps } from "./sync.js";
+import { DELETED, recordDeletion } from "./deleted.js";
+import { credentialReason } from "./guard.js";
+import { decodeKey, encodeKey } from "./layout.js";
 
 export interface ConflictEntry {
   // Clone-relative path of the conflict copy.
@@ -31,7 +34,7 @@ export interface ConflictShown {
 }
 
 const CONFLICTS = ".conflicts";
-const PROTECTED_ROOTS = new Set([".git", "memory.toml", ".gitattributes", ".retired"]);
+const PROTECTED_ROOTS = new Set([".git", "memory.toml", ".gitattributes", ".retired", DELETED]);
 const COPY_NAME = /^(.+)\.([^/.]+)\.(\d{8}T\d{6}Z)(?:\.(\d+))?\.md$/;
 
 const slashes = (p: string) => p.replace(/\\/g, "/");
@@ -93,6 +96,7 @@ export function parseConflict(clone: string, rel: string): ConflictEntry {
   const path = slashes(rel);
   const parts = path.split("/");
   const store = parts[1] ?? "";
+  // .conflicts/<store>/<key>/<folders...>/<file>.<device>.<stamp>.md, with the key one segment.
   const dirParts = parts.slice(2, -1);
   const name = parts[parts.length - 1] ?? "";
   const m = COPY_NAME.exec(name);
@@ -108,7 +112,9 @@ export function parseConflict(clone: string, rel: string): ConflictEntry {
     file = !existsSync(at(clone, live)) && !rawFile.endsWith(".md") && existsSync(at(clone, `${live}.md`)) ? `${rawFile}.md` : rawFile;
   }
   const livePath = [store, ...dirParts, file].join("/");
-  return { path, livePath, store, key: dirParts.join("/"), file, device, timestamp, liveExists: existsSync(at(clone, livePath)) };
+  const key = decodeKey(dirParts[0] ?? "");
+  const relFile = [...dirParts.slice(1), file].join("/");
+  return { path, livePath, store, key, file: relFile, device, timestamp, liveExists: existsSync(at(clone, livePath)) };
 }
 
 function badPath(code: string, text: string, next: string): Result {
@@ -305,8 +311,17 @@ export async function memoryConflictsResolve(
       if (!isRegular(file)) {
         return refused("file_missing", { unchanged: `Nothing was changed. ${file} is not a file`, needs: "Pass --from <file> with a file that exists", next: `Run ${decide} ${quoteArg(target)} --from <file>` });
       }
-      if (!opts.dryRun) fromBuf = readFileSync(file);
+      fromBuf = readFileSync(file);
     }
+  }
+  // Merged content goes straight into the sync repo, so it passes the same credential guard as every synced file.
+  const heldBy = fromBuf === null ? null : credentialReason(entry.file, fromBuf);
+  if (heldBy !== null) {
+    return refused("memory_file_held", {
+      unchanged: `Nothing was changed. The content from ${fromLabel} was not written because ${heldBy}`,
+      needs: "Remove the credential from the merged content, then resolve again",
+      next: `Run ${decide} ${quoteArg(target)} --from <file>`,
+    });
   }
 
   const after = opts.keep === "live" ? "live file kept, conflict copy removed"
@@ -341,14 +356,12 @@ export async function memoryConflictsResolve(
   return result("applied", { changed, effect: [eff, ...synced.effect], unchanged: synced.unchanged, needsYou: synced.needsYou, next: synced.next });
 }
 
-function countFiles(dir: string): number {
-  let n = 0;
-  for (const e of readdirSync(dir, { withFileTypes: true })) {
-    if (e.isSymbolicLink()) continue;
-    if (e.isDirectory()) n += countFiles(join(dir, e.name));
-    else if (e.isFile()) n++;
-  }
-  return n;
+function filesUnder(dir: string, prefix: string): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+    if (e.isSymbolicLink()) return [];
+    if (e.isDirectory()) return filesUnder(join(dir, e.name), `${prefix}/${e.name}`);
+    return e.isFile() ? [`${prefix}/${e.name}`] : [];
+  });
 }
 
 function removeTarget(ready: MemoryReady, target: string): { rel: string } | Result {
@@ -375,6 +388,18 @@ function removeTarget(ready: MemoryReady, target: string): { rel: string } | Res
   }
   if (PROTECTED_ROOTS.has(root.toLowerCase())) return unsafe(`${root} is memory repo bookkeeping, not synced memory`);
   if (segments.length < 2) return unsafe(`${rel} is a whole store; name a file or a project folder inside it, such as ${rel}/<key>`);
+  // A key may be written as it reads (claude/github.com/o/r/x.md); the repo keeps it as one segment.
+  if (!existsSync(at(clone, rel))) {
+    const rest = segments.slice(1).join("/");
+    let keys: string[] = [];
+    try {
+      keys = readdirSync(at(clone, root));
+    } catch {
+      keys = [];
+    }
+    const key = keys.map(decodeKey).filter((k) => rest === k || rest.startsWith(`${k}/`)).sort((a, b) => b.length - a.length)[0];
+    if (key !== undefined) rel = [root, encodeKey(key), ...(rest === key ? [] : [rest.slice(key.length + 1)])].join("/");
+  }
   if (hasLink(clone, rel)) return unsafe(`${rel} is or sits under a symlink`);
   if (!existsSync(at(clone, rel))) {
     return refused("memory_path_missing", { unchanged: `Nothing was removed. ${rel} is not in the memory repo`, needs: `Check the path in ${clone}`, next: `Run ${NAME} memory status` });
@@ -392,7 +417,7 @@ export async function memoryRm(target: string, opts: { dryRun?: boolean; yes?: b
   const segments = rel.split("/");
   const abs = at(clone, rel);
   const isDir = lstatSync(abs).isDirectory();
-  const count = isDir ? countFiles(abs) : 1;
+  const count = isDir ? filesUnder(abs, rel).length : 1;
 
   const eff: Effect = {
     item: rel, agent: segments[0]!, scope: segments.slice(1).join("/"), layer: "memory",
@@ -411,8 +436,10 @@ export async function memoryRm(target: string, opts: { dryRun?: boolean; yes?: b
   const locked = await withLock(async () => {
     if (!existsSync(abs)) return { missing: true as const };
     await identify(clone, device.device);
+    const when = (deps.now ?? deps.clock ?? (() => new Date()))();
+    for (const f of lstatSync(abs).isDirectory() ? filesUnder(abs, rel) : [rel]) recordDeletion(clone, f, readFileSync(at(clone, f)), device.device, when);
     rmSync(abs, { recursive: true, force: true });
-    await stage(clone, [rel]);
+    await stage(clone, [rel, DELETED]);
     await commitStaged(clone, `${NAME}: remove ${rel} from memory`);
     return { missing: false as const };
   }, { name: "memory.lock" });

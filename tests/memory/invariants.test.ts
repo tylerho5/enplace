@@ -60,7 +60,7 @@ afterEach(() => {
 });
 
 describe("mergeFetched: a modify/delete conflict keeps the edit", () => {
-  const dir = "claude/github.com/o/r";
+  const dir = "claude/github.com%2Fo%2Fr";
   let a: string;
   let b: string;
   const commit = (clone: string, msg: string, push = false) => {
@@ -164,7 +164,7 @@ describe("copyIn on a folder store", () => {
   let env: Record<string, string>;
 
   const native = (name: string) => join(dir, "pi", name);
-  const cloneFile = (rel: string) => join(clone, "pi/home/a", rel);
+  const cloneFile = (rel: string) => join(clone, "pi/home%2Fa", rel);
   function mapFolder(name: string, key = "home/a") {
     const folder = native(name);
     mkdirSync(folder, { recursive: true });
@@ -201,7 +201,7 @@ describe("copyIn on a folder store", () => {
       kind: "folders", id: "pi", root: join(dir, "pi"), folders: "*",
       project: { strategy: "file", path: "{folder}/.project" },
       folderFor: { template: "{root}/{slug}", slug: { replace: [["[^A-Za-z0-9]", "-"]] } },
-      index: "MEMORY.md", exclude: [], enabled: true,
+      index: "MEMORY.md", exclude: [], enabled: true, conflicts: "resolver",
     };
     state = loadMemoryState(join(dir, "memory.json"));
   });
@@ -215,7 +215,7 @@ describe("copyIn on a folder store", () => {
     const out = await copyIn(clone, [spec], state, NOW, "laptop");
     expect(out.conflicts).toEqual([]);
     expect(read(cloneFile("sub/fact.md"))).toBe("remote edit");
-    expect(out.changed).toEqual(["pi/home/a/sub/fact.md"]);
+    expect(out.changed).toEqual(["pi/home%2Fa/sub/fact.md"]);
 
     await copyOut(clone, out.changed, [spec], state, env, nowhere);
     expect(read(join(a!, "sub/fact.md"))).toBe("remote edit");
@@ -224,7 +224,7 @@ describe("copyIn on a folder store", () => {
   it("non-overlapping native and clone edits merge with merge3 and never reach the resolver", async () => {
     const base = "a\nb\nc\nd\ne\n";
     const [a] = sync(["a"], { "sub/fact.md": base });
-    const h = history({ "pi/home/a/sub/fact.md": [base] });
+    const h = history({ "pi/home%2Fa/sub/fact.md": [base] });
     await copyIn(clone, [spec], state, NOW, "laptop", undefined, h);
     put(cloneFile("sub/fact.md"), "a\nb\nc\nd\nE\n");
     put(join(a!, "sub/fact.md"), "A\nb\nc\nd\ne\n");
@@ -234,7 +234,7 @@ describe("copyIn on a folder store", () => {
     expect(collide).not.toHaveBeenCalled();
     expect(out.conflicts).toEqual([]);
     expect(read(cloneFile("sub/fact.md"))).toBe("A\nb\nc\nd\nE\n");
-    expect(h.edits.get("pi/home/a/sub/fact.md")).toBe(NOW.getTime());
+    expect(h.edits.get("pi/home%2Fa/sub/fact.md")).toBe(NOW.getTime());
   });
 
   it("an unbased older native ancestor fast-forwards to the newer clone without the resolver or a conflict copy", async () => {
@@ -242,7 +242,7 @@ describe("copyIn on a folder store", () => {
     put(join(a!, "sub/fact.md"), "old");
     utimesSync(join(a!, "sub/fact.md"), new Date("2026-01-01T00:00:00Z"), new Date("2026-01-01T00:00:00Z"));
     put(cloneFile("sub/fact.md"), "new");
-    const h = history({ "pi/home/a/sub/fact.md": ["old", "new"] }, Date.parse("2026-06-01T00:00:00Z"));
+    const h = history({ "pi/home%2Fa/sub/fact.md": ["old", "new"] }, Date.parse("2026-06-01T00:00:00Z"));
 
     const collide = vi.fn(async (_c: Collision) => "resolver output");
     const out = await copyIn(clone, [spec], state, NOW, "laptop", collide, h);
@@ -250,7 +250,7 @@ describe("copyIn on a folder store", () => {
     expect(out.conflicts).toEqual([]);
     expect(existsSync(join(clone, ".conflicts"))).toBe(false);
     expect(read(cloneFile("sub/fact.md"))).toBe("new");
-    expect(out.changed).toEqual(["pi/home/a/sub/fact.md"]);
+    expect(out.changed).toEqual(["pi/home%2Fa/sub/fact.md"]);
 
     await copyOut(clone, out.changed, [spec], state, env, nowhere);
     expect(read(join(a!, "sub/fact.md"))).toBe("new");
@@ -261,7 +261,7 @@ describe("copyIn on a folder store", () => {
     put(join(a!, "sub/fact.md"), "old");
     utimesSync(join(a!, "sub/fact.md"), new Date("2026-09-01T00:00:00Z"), new Date("2026-09-01T00:00:00Z"));
     put(cloneFile("sub/fact.md"), "new");
-    const h = history({ "pi/home/a/sub/fact.md": ["old", "new"] }, Date.parse("2026-06-01T00:00:00Z"));
+    const h = history({ "pi/home%2Fa/sub/fact.md": ["old", "new"] }, Date.parse("2026-06-01T00:00:00Z"));
     const collide = vi.fn(async (_c: Collision) => "kept by resolver");
     await copyIn(clone, [spec], state, NOW, "laptop", collide, h);
     expect(collide).toHaveBeenCalledTimes(1);
@@ -269,7 +269,7 @@ describe("copyIn on a folder store", () => {
 
   describe("two worktrees of one project", () => {
     const base = "a\nb\nc\nd\ne\n";
-    const rel = "pi/home/a/sub/fact.md";
+    const rel = "pi/home%2Fa/sub/fact.md";
 
     async function twoEdited(first: string, second: string) {
       const [w1, w2] = sync(["w1", "w2"], { "sub/fact.md": base });
@@ -324,14 +324,14 @@ describe("copyIn on a folder store", () => {
 
     const collide = async (c: Collision) => {
       if (c.file !== "MEMORY.md") return c.clone;
-      const present = readdirSync(join(clone, "pi/home/a")).filter((n) => n !== "MEMORY.md");
+      const present = readdirSync(join(clone, "pi/home%2Fa")).filter((n) => n !== "MEMORY.md");
       return mergeIndex(c.native ?? "", c.clone, new Set(present));
     };
     const out = await copyIn(clone, [spec], state, NOW, "laptop", collide);
     expect(existsSync(cloneFile("y.md"))).toBe(false);
     expect(read(cloneFile("MEMORY.md"))).toBe("- [X](x.md)\n- [Z](z.md)\n");
-    expect(out.changed).toContain("pi/home/a/MEMORY.md");
-    expect(out.changed).toContain("pi/home/a/y.md");
+    expect(out.changed).toContain("pi/home%2Fa/MEMORY.md");
+    expect(out.changed).toContain("pi/home%2Fa/y.md");
   });
 });
 
@@ -360,7 +360,7 @@ describe("discover across CLAUDE_CONFIG_DIR roots", () => {
   let state: MemoryState;
   const spec = (r: string): FolderStoreSpec => ({
     kind: "folders", id: "pi", root: r, folders: "*", project: { strategy: "file", path: "{folder}/.project" },
-    folderFor: { template: "{root}/{slug}", slug: { replace: [["[^A-Za-z0-9]", "-"]] } }, index: "MEMORY.md", exclude: [], enabled: true,
+    folderFor: { template: "{root}/{slug}", slug: { replace: [["[^A-Za-z0-9]", "-"]] } }, index: "MEMORY.md", exclude: [], enabled: true, conflicts: "resolver",
   });
   const cfgFor = (r: string) => ({ ...parseMemoryConfig('central = "device:hub"\n'), stores: [spec(r)], excludePaths: [] });
   const project = (name: string) => {
@@ -546,8 +546,8 @@ describe("memorySync", { timeout: 60_000 }, () => {
     const copy = r.needsYou.find((n) => n.reason_code === "memory_conflict_copy")!;
     expect(copy.action).toContain(".conflicts");
     expect(copy.action).toContain("memory conflicts show");
-    expect(copy.action).toMatch(/\.conflicts\/claude\/home\/proj\/x\.md\.[a-z]+\.\d{8}T\d{6}Z\.md/);
-    const files = readdirSync(join(b.clone, ".conflicts", "claude", "home", "proj"));
+    expect(copy.action).toMatch(/\.conflicts\/claude\/home%2Fproj\/x\.md\.[a-z]+\.\d{8}T\d{6}Z\.md/);
+    const files = readdirSync(join(b.clone, ".conflicts", "claude", "home%2Fproj"));
     expect(files).toHaveLength(1);
     expect(read(join(nativeB, "x.md"))).toBe(fact("from b"));
   });
@@ -568,7 +568,7 @@ describe("memorySync", { timeout: 60_000 }, () => {
 
     const third = join(root, "third");
     git(root, "clone", "-q", mirror, third);
-    put(join(third, "claude/home/other/y.md"), fact("third"));
+    put(join(third, "claude/home%2Fother/y.md"), fact("third"));
     git(third, "add", "-A");
     git(third, "commit", "-q", "--author", `x <x@${NAME}>`, "-m", `${NAME}: memory from x`);
     git(third, "push", "-q", "origin", "HEAD:refs/heads/main");

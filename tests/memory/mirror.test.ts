@@ -172,7 +172,7 @@ describe("memory mirror fallback", { timeout: 60_000 }, () => {
     expect(r.needsYou).toEqual([]);
     expect(unchangedCodes(r)).toContain("memory_using_mirror");
     expect(unchangedCodes(r)).not.toContain("memory_central_unreachable");
-    expect(g(mirror, "show", "main:claude/home/proj/x.md") + "\n").toBe(fact("x"));
+    expect(g(mirror, "show", "main:claude/home%2Fproj/x.md") + "\n").toBe(fact("x"));
     expect(loadMemoryState(a.stateFile).usingMirror?.since).toBeDefined();
     expect(g(a.clone, "remote").split("\n")).toContain("mirror");
     expect(unchangedCodes((await memoryStatus({})) as { unchanged: { reason_code: string }[] })).toContain("memory_using_mirror");
@@ -182,7 +182,7 @@ describe("memory mirror fallback", { timeout: 60_000 }, () => {
     expect(back.needsYou).toEqual([]);
     expect(unchangedCodes(back)).not.toContain("memory_using_mirror");
     expect(loadMemoryState(a.stateFile).usingMirror).toBeUndefined();
-    expect(g(hubBare, "show", "main:claude/home/proj/x.md") + "\n").toBe(fact("x"));
+    expect(g(hubBare, "show", "main:claude/home%2Fproj/x.md") + "\n").toBe(fact("x"));
     expect(unchangedCodes((await memoryStatus({})) as { unchanged: { reason_code: string }[] })).not.toContain("memory_using_mirror");
   });
 
@@ -228,7 +228,7 @@ describe("memory mirror fallback", { timeout: 60_000 }, () => {
     expect(r.needsYou).toEqual([]);
     expect(loadMemoryState(a.stateFile).usingMirror).toBeUndefined();
     expect(unchangedCodes((await memoryStatus({})) as { unchanged: { reason_code: string }[] })).not.toContain("memory_using_mirror");
-    expect(g(a.clone, "show", "HEAD:claude/home/proj/x.md") + "\n").toBe(fact("x"));
+    expect(g(a.clone, "show", "HEAD:claude/home%2Fproj/x.md") + "\n").toBe(fact("x"));
   });
 
   const ON = parseMemoryConfig(`central = "device:hub"\nmirror = "https://example.com/m.git"\nmirror_fallback = true\n[devices.hub]\nssh = "hub"\nbare_repo = "/h.git"\n`);
@@ -251,14 +251,14 @@ describe("memory mirror fallback", { timeout: 60_000 }, () => {
     await a.sync(at(0));
     hub(`all:${DOWN}`);
     expect(unchangedCodes(await a.sync(at(0)))).toContain("memory_using_mirror");
-    thirdParty("claude/home/proj/m.md", fact("m"));
+    thirdParty("claude/home%2Fproj/m.md", fact("m"));
 
     expect(unchangedCodes(await a.sync(at(30)))).toContain("memory_using_mirror");
     expect(read(join(claudeA, "m.md"))).toBeNull();
 
     put(join(claudeA, "y.md"), fact("y"));
     expect(unchangedCodes(await a.sync(at(40)))).toContain("memory_using_mirror");
-    expect(g(mirror, "show", "main:claude/home/proj/y.md") + "\n").toBe(fact("y"));
+    expect(g(mirror, "show", "main:claude/home%2Fproj/y.md") + "\n").toBe(fact("y"));
     expect(read(join(claudeA, "m.md"))).toBe(fact("m"));
   });
   it("the hub reads the mirror at most every mirror_poll_seconds, and always before it publishes", async () => {
@@ -267,23 +267,23 @@ describe("memory mirror fallback", { timeout: 60_000 }, () => {
     const { hubBare, mirror, h } = topology();
     const claudeH = h.claude(h.project("proj"));
     await h.sync(at(0));
-    thirdParty("claude/home/proj/m.md", fact("m"));
+    thirdParty("claude/home%2Fproj/m.md", fact("m"));
 
     const early = await h.sync(at(30));
-    expect(() => g(hubBare, "show", "main:claude/home/proj/m.md")).toThrow();
+    expect(() => g(hubBare, "show", "main:claude/home%2Fproj/m.md")).toThrow();
     expect(unchangedCodes(early)).not.toContain("memory_mirror_merged");
 
     const due = await h.sync(at(61));
-    expect(g(hubBare, "show", "main:claude/home/proj/m.md") + "\n").toBe(fact("m"));
+    expect(g(hubBare, "show", "main:claude/home%2Fproj/m.md") + "\n").toBe(fact("m"));
     expect(due.unchanged.find((u) => u.reason_code === "memory_mirror_merged")?.text).toContain("1 memory commit");
     expect(read(join(claudeH, "m.md"))).toBe(fact("m"));
 
-    thirdParty("claude/home/proj/m2.md", fact("m2"));
+    thirdParty("claude/home%2Fproj/m2.md", fact("m2"));
     const before = g(mirror, "rev-parse", "main");
     put(join(claudeH, "h.md"), fact("h"));
     await h.sync(at(70));
-    expect(g(mirror, "show", "main:claude/home/proj/h.md") + "\n").toBe(fact("h"));
-    expect(g(mirror, "show", "main:claude/home/proj/m2.md") + "\n").toBe(fact("m2"));
+    expect(g(mirror, "show", "main:claude/home%2Fproj/h.md") + "\n").toBe(fact("h"));
+    expect(g(mirror, "show", "main:claude/home%2Fproj/m2.md") + "\n").toBe(fact("m2"));
     g(mirror, "merge-base", "--is-ancestor", before, "main");
     expect(g(mirror, "rev-parse", "main")).toBe(g(hubBare, "rev-parse", "main"));
     expect(loadMemoryState(h.stateFile).mirroredHead).toBe(g(mirror, "rev-parse", "main"));
@@ -296,14 +296,14 @@ describe("memory mirror fallback", { timeout: 60_000 }, () => {
     const claudeH = h.claude(h.project("proj"));
     put(join(claudeH, "x.md"), fact("x"));
     await h.sync(at(0));
-    expect(g(mirror, "show", "main:claude/home/proj/x.md") + "\n").toBe(fact("x"));
+    expect(g(mirror, "show", "main:claude/home%2Fproj/x.md") + "\n").toBe(fact("x"));
 
-    thirdParty("claude/home/proj/x.md", fact("mirror edit"));
+    thirdParty("claude/home%2Fproj/x.md", fact("mirror edit"));
     put(join(claudeH, "x.md"), fact("hub edit"));
     const r = await h.sync(at(61));
     expect(r.needsYou).toEqual([]);
     expect(read(join(claudeH, "x.md"))).toBe(MERGED);
-    expect(g(mirror, "show", "main:claude/home/proj/x.md") + "\n").toBe(MERGED);
+    expect(g(mirror, "show", "main:claude/home%2Fproj/x.md") + "\n").toBe(MERGED);
   });
 
   it("a rejected mirror publish is merged and retried", async () => {
@@ -312,15 +312,15 @@ describe("memory mirror fallback", { timeout: 60_000 }, () => {
     await h.sync();
     let calls = 0;
     const beforeMirrorPush = async () => {
-      if (calls++ === 0) thirdParty("claude/home/proj/r.md", fact("r"));
+      if (calls++ === 0) thirdParty("claude/home%2Fproj/r.md", fact("r"));
     };
     put(join(claudeH, "h.md"), fact("h"));
 
     const r = await h.sync({ beforeMirrorPush });
     expect(calls).toBe(2);
     expect(r.needsYou).toEqual([]);
-    expect(g(mirror, "show", "main:claude/home/proj/h.md") + "\n").toBe(fact("h"));
-    expect(g(mirror, "show", "main:claude/home/proj/r.md") + "\n").toBe(fact("r"));
+    expect(g(mirror, "show", "main:claude/home%2Fproj/h.md") + "\n").toBe(fact("h"));
+    expect(g(mirror, "show", "main:claude/home%2Fproj/r.md") + "\n").toBe(fact("r"));
     expect(g(mirror, "rev-parse", "main")).toBe(g(hubBare, "rev-parse", "main"));
   });
 
@@ -359,8 +359,8 @@ describe("memory mirror fallback", { timeout: 60_000 }, () => {
     expect(r.needsYou[0]!.action).toContain("push --force");
     expect(r.needsYou[0]!.action).toContain(mirror);
     expect(r.needsYou[0]!.action).toContain(`push --force ${mirror} refs/heads/main`);
-    expect(g(hubBare, "show", "main:claude/home/proj/h.md") + "\n").toBe(fact("h"));
-    expect(g(hubBare, "show", "main:claude/home/proj/a.md") + "\n").toBe(fact("a"));
+    expect(g(hubBare, "show", "main:claude/home%2Fproj/h.md") + "\n").toBe(fact("h"));
+    expect(g(hubBare, "show", "main:claude/home%2Fproj/a.md") + "\n").toBe(fact("a"));
     expect(g(mirror, "rev-parse", "main")).toBe(before);
     expect(g(h.clone, "rev-list", "--max-parents=0", "HEAD").split("\n")).toHaveLength(1);
     expect(g(h.clone, "status", "--porcelain")).toBe("");
@@ -380,7 +380,7 @@ describe("memory mirror fallback", { timeout: 60_000 }, () => {
     const { hubBare, mirror, h, a, b, claudeA } = topology();
     const claudeH = h.claude(h.project("proj"));
     const claudeB = b.claude(b.project("proj"));
-    const rel = (f: string) => `main:claude/home/proj/${f}`;
+    const rel = (f: string) => `main:claude/home%2Fproj/${f}`;
     const has = (repo: string, f: string) => {
       try {
         g(repo, "cat-file", "-e", rel(f));

@@ -17,9 +17,12 @@ import { classifyRemote, lockHolderPid, remoteReasonLine, withLock } from "../re
 import type { SyncDeps } from "../sync.js";
 import { centralUrl, hubNetworkEnv, isHubUnreachable, mirrorDivergedAction } from "./central.js";
 import { loadMemoryConfig, type MemoryConfig } from "./config.js";
-import { conflictPath, copyIn, copyOut, forgetManifest, type Collision } from "./copy.js";
+import { DELETED, displayPath, readDeletion } from "./deleted.js";
+import { conflictPath, copyIn, copyOut, forgetManifest, missingFiles, type Collision } from "./copy.js";
 import { discover } from "./discover.js";
-import { fileHooks, registeredInstructions } from "./files.js";
+import { claimedRoots, fileHooks, registeredInstructions } from "./files.js";
+import { clonePath, keyDir, normalizeLayout } from "./layout.js";
+import { HOME_KEY, type FileStoreSpec } from "./spec.js";
 import { isExcluded, projectKey, samePath } from "./keys.js";
 import { decideFallback, mergeFetched, mergeIndex, type ConflictInput, type Resolution } from "./merge.js";
 import { isReady, memoryReady, type MemoryReady } from "./ready.js";
@@ -39,6 +42,7 @@ const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const REPORT_COPY_OUT_FAILURES_AFTER = 3;
 const STALE_INDEX_LOCK_MS = 2 * 60_000;
 const MIRROR_TIMEOUT_MS = 15_000;
+const DELETE_SETTLE_MS = 2_000;
 const MIRROR_RETRY_MS = 60_000;
 const MIRROR_RETRY_MAX_MS = 30 * 60_000;
 const MIRROR_REMOTE = "mirror";
@@ -142,7 +146,7 @@ async function commitTimed(clone: string, editTimes: Map<string, number>, nowMs:
   }
 }
 
-function readGitBlob(clone: string, oid: string): Promise<Buffer | null> {
+export function readGitBlob(clone: string, oid: string): Promise<Buffer | null> {
   return new Promise((resolve) => {
     execFile(
       "git",
@@ -181,7 +185,7 @@ interface Checkouts {
   keys: () => Promise<Map<string, string>>;
   // checkouts a session-hook sync recorded on this device, keyed like `keys`
   recorded: () => Promise<Map<string, string>>;
-  worktreesByKey: () => Promise<Map<string, string[]>>;
+  worktreesByKey: () => Promise<Map<string, { mains: string[]; dirs: string[] }>>;
 }
 const checkouts = new Map<string, Checkouts>();
 
@@ -193,7 +197,7 @@ function cachedCheckouts(device: Device, home: string, nowMs: number): { found: 
   let all: Promise<Checkout[]> | undefined;
   let keys: Promise<Map<string, string>> | undefined;
   let recorded: Promise<Map<string, string>> | undefined;
-  let worktreesByKey: Promise<Map<string, string[]>> | undefined;
+  let worktreesByKey: Promise<Map<string, { mains: string[]; dirs: string[] }>> | undefined;
   const keyed = async (paths: string[]) => {
     const out = new Map<string, string>();
     for (const p of paths) {
@@ -224,13 +228,13 @@ function cachedCheckouts(device: Device, home: string, nowMs: number): { found: 
     keys: () => (keys ??= (async () => keyed((await found.list()).map((c) => c.path)))()),
     recorded: () => (recorded ??= (async () => keyed(loadRecordedPaths()))()),
     worktreesByKey: () => (worktreesByKey ??= (async () => {
-      const out = new Map<string, string[]>();
+      const out = new Map<string, { mains: string[]; dirs: string[] }>();
       for (const c of await found.all()) {
         const key = await projectKey(c.path, home).catch(() => null);
         if (key === null) continue;
-        const dirs = c.worktrees.length ? c.worktrees : [c.path];
-        const cur = out.get(key) ?? [];
-        for (const d of dirs) if (!cur.some((x) => samePath(x, d))) cur.push(d);
+        const cur = out.get(key) ?? { mains: [], dirs: [] };
+        if (!cur.mains.some((x) => samePath(x, c.path))) cur.mains.push(c.path);
+        for (const d of c.worktrees.length ? c.worktrees : [c.path]) if (!cur.dirs.some((x) => samePath(x, d))) cur.dirs.push(d);
         out.set(key, cur);
       }
       return out;
@@ -251,9 +255,14 @@ function locator(cfg: MemoryConfig, env: Env, home: string, { found, fresh }: Re
     const p = join(home, ...parts.slice(1));
     return usable(existsSync(p) ? p : null);
   };
-  // File stores sync into every worktree of search_roots and recorded checkouts.
-  const locateCheckout = async (_store: string, key: string): Promise<string[] | null> => {
-    const dirs = ((await found.worktreesByKey()).get(key) ?? []).filter((d) => !isExcluded(d, cfg.excludePaths, env));
+  // A file store's folders for a key: home for "~", else the project's checkouts in search_roots and recorded ones,
+  // with their worktrees when the store places worktrees.
+  const locateCheckout = async (store: string, key: string): Promise<string[] | null> => {
+    const placement = cfg.stores.find((s): s is FileStoreSpec => s.id === store && s.kind === "files")?.placement;
+    if (placement?.from === "paths" && key === HOME_KEY) return [home];
+    const byKey = (await found.worktreesByKey()).get(key);
+    const worktrees = placement?.from === "checkouts" && placement.worktrees;
+    const dirs = ((worktrees ? byKey?.dirs : byKey?.mains) ?? []).filter((d) => !isExcluded(d, cfg.excludePaths, env));
     return dirs.length ? dirs : null;
   };
   return { locate, locateCheckout, retryHeld: (key: string) => fresh || isHome(key) };
@@ -326,6 +335,7 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
   let checkpointBlocked = false;
   const storeErrors = new Map<string, string[]>();
   const unchecked = new Map<string, string>();
+  const heldFiles = new Map<string, { store: string; reason: string }>();
   const skip = (id: string, error: string) => storeErrors.set(id, [...(storeErrors.get(id) ?? []), error]);
   const stoppedResult = () => result("no_change", { changedText: "Nothing.", unchanged: [note("memory_sync_stopped", "Memory sync stopped before its network exchange because the watcher is shutting down")] });
 
@@ -333,11 +343,18 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
     await clearStaleIndexLock(clone);
     await recoverMerge(clone);
     await identify(clone, self);
+    // Files a device wrote before one-segment keys move to them before anything reads the clone.
+    const relayout = async (): Promise<boolean> => {
+      if (normalizeLayout(clone, cfg.stores, state) === 0) return false;
+      await commitAll(clone, `${NAME}: move files to one-segment keys`);
+      return true;
+    };
+    await relayout();
     const home = env.HOME ?? env.USERPROFILE ?? homedir();
     let instructions = registeredInstructions(cfg.instructions, device.repo);
     const effectiveCfg: MemoryConfig = { ...cfg, instructions };
     const scan = cachedCheckouts(device, home, now().getTime());
-    const found = await discover(effectiveCfg, state, env, now(), scan.found.all);
+    const found = await discover(effectiveCfg, state, env, now(), scan.found.all, scan.found.worktreesByKey);
     for (const s of found.skipped) if (!s.absent) skip(s.id, s.error);
     for (const u of found.unchecked) unchecked.set(u.folder, u.store);
     const absent = new Set(found.skipped.filter((s) => s.absent).map((s) => s.id));
@@ -353,14 +370,14 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
       const spec = specs.find((s) => s.id === c.store);
       if (spec?.kind === "folders" && c.file === spec.index) {
         // Fact files copy in before the index, so the clone folder already lists every fact that should stay.
-        return mergeIndex(c.native ?? "", c.clone, new Set(filesIn(at(clone, `${c.store}/${c.key}`))));
+        return mergeIndex(c.native ?? "", c.clone, new Set(filesIn(at(clone, keyDir(c.store, c.key)))));
       }
       // A native delete never saw the clone's edit, so the edit stays.
       if (c.native === null) return c.clone;
       let theirsDevice = c.theirsDevice;
       let theirsTime = c.theirsTime !== undefined ? new Date(c.theirsTime).toISOString() : undefined;
       if (theirsDevice === undefined || theirsTime === undefined) {
-        const last = await runGit(clone, ["log", "-1", "--format=%an|%aI", "--", `${c.store}/${c.key}/${c.file}`]);
+        const last = await runGit(clone, ["log", "-1", "--format=%an|%aI", "--", clonePath(c.store, c.key, c.file)]);
         const cut = last.stdout.lastIndexOf("|");
         const known = last.status === 0 && cut > 0;
         theirsDevice ??= known ? last.stdout.slice(0, cut) : "unknown";
@@ -373,7 +390,7 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
         oursTime: new Date(c.nativeTime ?? now().getTime()).toISOString(),
         theirsTime,
       };
-      const res = spec?.kind === "files" ? NO_RESOLVER : await resolveConflict(input, cfg.resolver, run);
+      const res = spec?.conflicts === "newer" ? NO_RESOLVER : await resolveConflict(input, cfg.resolver, run);
       if (res.kind === "merged") return res.text;
       const decision = decideFallback(input);
       if (decision.displaced !== null) {
@@ -409,18 +426,25 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
     const onEditTime = (rel: string, mtimeMs: number) => editTimes.set(rel, mtimeMs);
     const links = new Set<string>();
     const copiedIn = new Set<string>();
+    // ENPLACE_DELETE_SETTLE_MS shortens the pause for tests.
+    const settleMs = Number(env.ENPLACE_DELETE_SETTLE_MS ?? DELETE_SETTLE_MS);
+    const pause = () => new Promise<void>((r) => setTimeout(r, Number.isFinite(settleMs) && settleMs > 0 ? settleMs : 0));
+    // One pause and one look at the manifest serve every store in the pass.
+    let paused: Promise<void> | undefined;
+    const settle = () => (paused ??= pause());
+    const goneAtStart = missingFiles(state);
     for (const spec of specs) {
       try {
-        const copied = await copyIn(clone, [spec], state, now(), self, collide, { lastChanged, hadVersion, readVersion, onEditTime });
+        const copied = await copyIn(clone, [spec], state, now(), self, collide, { lastChanged, hadVersion, readVersion, onEditTime }, settle, goneAtStart);
+        for (const d of copied.deleted ?? []) {
+          changed.push({ operation: "remove", item: d, summary: `Deleted ${displayPath(d)} on every device, since it is gone here; undo with ${NAME} memory restore ${quoteArg(displayPath(d))}` });
+        }
         for (const p of [...copied.changed, ...copied.conflicts]) copiedIn.add(p);
         for (const l of copied.linked) links.add(l);
+        for (const h of copied.held ?? []) heldFiles.set(h.file, h);
         fellBack.push(...copied.conflicts);
         for (const e of copied.emptied ?? []) {
-          if (e.file) {
-            needsYou.push(needs("instruction_file_emptied", `${e.folders.join(", ")} lost ${e.file}, so ${NAME} kept it in the clone and wrote it back instead of deleting it from the other copies and devices; to delete it everywhere, run ${NAME} memory rm ${quoteArg(e.clonePath ?? `${e.store}/${e.key}/${e.file}`)}`, { agent: e.store, scope: e.folders[0] }));
-          } else {
-            needsYou.push(needs("memory_folder_emptied", `${e.folders.join(", ")} lost all ${e.files} memory files it had synced, so ${NAME} kept them in the clone and wrote them back instead of deleting them everywhere; to delete them everywhere, run ${NAME} memory rm ${quoteArg(`${e.store}/${e.key}`)} --yes`, { agent: e.store, scope: e.folders[0] }));
-          }
+          needsYou.push(needs("instruction_file_emptied", `${e.folders.join(", ")} lost ${e.file}, so ${NAME} kept it in the clone and wrote it back instead of deleting it from the other copies and devices; to delete it everywhere, run ${NAME} memory rm ${quoteArg(e.clonePath)}`, { agent: e.store, scope: e.folders[0] }));
         }
       } catch (e) {
         skip(spec.id, `copy in failed: ${message(e)}`);
@@ -442,12 +466,21 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
 
     await pointRemote(clone, "origin", centralUrl(cfg, self, env));
     const resolveWith = (input: ConflictInput) =>
-      cfg.stores.some((s) => s.id === input.store && s.kind === "files") ? Promise.resolve(NO_RESOLVER) : resolveConflict(input, cfg.resolver, run);
+      cfg.stores.some((s) => s.id === input.store && s.conflicts === "newer") ? Promise.resolve(NO_RESOLVER) : resolveConflict(input, cfg.resolver, run);
     const fallbackWith = (input: ConflictInput) => applyFallback(clone, input, self, now());
-    const indexes = Object.fromEntries(cfg.stores.map((s) => [s.id, s.kind === "folders" ? s.index : null]));
+    const indexes = Object.fromEntries(cfg.stores.map((s) => [s.id, s.index ?? null]));
     const hubEnv = hubNetworkEnv(cfg, self, process.env, cfg.mirrorFallback ? await sshCommand(clone) : null);
-    const ex = await exchange(clone, "origin", resolveWith, fallbackWith, indexes, deps.beforePush, hubEnv, deps.signal);
+    let ex = await exchange(clone, "origin", resolveWith, fallbackWith, indexes, deps.beforePush, hubEnv, deps.signal);
     if (ex.state === "stopped") return stoppedResult();
+    // A move of pulled files is pushed in the same pass, so other devices take it over instead of making the same move and racing it.
+    if ((await relayout()) && ex.state === "ok") {
+      const first = ex;
+      const again = await exchange(clone, "origin", resolveWith, fallbackWith, indexes, deps.beforePush, hubEnv, deps.signal);
+      if (again.state === "stopped") return stoppedResult();
+      if (again.state === "ok") {
+        ex = { ...again, pushed: first.pushed + again.pushed, resolved: [...first.resolved, ...again.resolved], fellBack: [...first.fellBack, ...again.fellBack] };
+      }
+    }
     const tryMirror = cfg.mirrorFallback && cfg.mirror && cfg.central.kind === "device" && cfg.central.device !== self
       && ex.state === "offline" && ex.firstFetch && isHubUnreachable(ex.reason);
     let viaMirror: Exchange | null = null;
@@ -559,7 +592,7 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
           instructions = latest;
           const fileSpecs = specs.filter((s) => s.kind === "files");
           if (fileSpecs.length) {
-            const refreshed = await discover({ ...cfg, stores: fileSpecs, instructions }, state, env, now(), scan.found.all);
+            const refreshed = await discover({ ...cfg, stores: fileSpecs, instructions }, state, env, now(), scan.found.all, scan.found.worktreesByKey);
             for (const u of refreshed.unchecked) unchecked.set(u.folder, u.store);
           }
         }
@@ -596,6 +629,15 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
     }
     if (!onMirror) delete state.usingMirror;
 
+    if (localHead !== null && newHead !== null && newHead !== localHead) {
+      const arrived = (await must(clone, ["diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", localHead, newHead, "--", DELETED])).stdout.split("\0").filter(Boolean);
+      for (const rec of arrived) {
+        const d = readDeletion(clone, rec);
+        if (d === null || d.device === self) continue;
+        changed.push({ operation: "remove", item: d.path, summary: `${d.device} deleted ${displayPath(d.path)} on every device; undo with ${NAME} memory restore ${quoteArg(displayPath(d.path))}` });
+      }
+    }
+
     const diffs = new Map<string, Promise<string[]>>();
     const changedSince = (base: string) => {
       if (newHead === null) return Promise.resolve([]);
@@ -613,7 +655,7 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
           ? [...copiedIn].filter((p) => p.startsWith(`${spec.id}/`))
           : [...new Set([...(await changedSince(base)), ...copiedIn, ...pending])].filter((p) => p.startsWith(`${spec.id}/`));
         const r = spec.kind === "files"
-          ? await copyOut(clone, paths, [spec], state, env, locateCheckout, retryHeld, fileHooks(spec, env, (f) => unchecked.set(f, spec.id), instructions))
+          ? await copyOut(clone, paths, [spec], state, env, locateCheckout, retryHeld, fileHooks(spec, env, (f) => unchecked.set(f, spec.id), instructions, claimedRoots(cfg.stores, env)))
           : await copyOut(clone, paths, [spec], state, env, locate, retryHeld);
         out.written.push(...r.written);
         out.skipped.push(...r.skipped);
@@ -657,7 +699,10 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
     needsYou.push(...stuck);
     if (out.failed.length) unchanged.push(note("memory_copy_out_failed", `Could not write these native memory files; the next sync retries: ${out.failed.join(", ")}`, out.failed));
     for (const [folder, store] of unchecked) {
-      needsYou.push(needs("memory_tracked_check_failed", `Could not check which instruction files git tracks in ${folder}, so they were left alone; fix the checkout, then run ${NAME} memory sync`, { agent: store, scope: folder }));
+      needsYou.push(needs("memory_tracked_check_failed", `Could not check which synced files git tracks in ${folder}, so they were left alone; fix the checkout, then run ${NAME} memory sync`, { agent: store, scope: folder }));
+    }
+    for (const [file, { store, reason }] of heldFiles) {
+      needsYou.push(needs("memory_file_held", `${file} did not sync because ${reason}; edit it or move it out of the synced path, then run ${NAME} memory sync`, { agent: store, scope: file }));
     }
     if (links.size) unchanged.push(note("memory_symlink_skipped", `Symlinks in memory folders or the clone were skipped: ${[...links].join(", ")}`, [...links]));
     if (out.held.length) unchanged.push(note("memory_held", `Memory for projects not on this device stays in the clone: ${out.held.join(", ")}`, out.held));
@@ -666,7 +711,7 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
     const instrConflicts = fellBack.filter((p) => fileStoreIds.has(p.split("/")[1] ?? ""));
     const memoryConflicts = fellBack.filter((p) => !fileStoreIds.has(p.split("/")[1] ?? ""));
     if (instrConflicts.length) {
-      needsYou.push(needs("instruction_conflict", `Conflicting edits to instruction files could not be merged; kept the newer edit and saved the other version at ${instrConflicts.join(", ")}. Review each with ${NAME} memory conflicts show <path>, then run ${NAME} memory conflicts resolve <path> --keep live|copy|--from <file>`));
+      needsYou.push(needs("instruction_conflict", `Conflicting edits to instruction or synced files could not be merged; kept the newer edit and saved the other version at ${instrConflicts.join(", ")}. Review each with ${NAME} memory conflicts show <path>, then run ${NAME} memory conflicts resolve <path> --keep live|copy|--from <file>`));
     }
     if (memoryConflicts.length) {
       needsYou.push(needs("memory_conflict_copy", `Conflicting memory edits could not be merged; kept the newer edit and saved the other version at ${memoryConflicts.join(", ")}. Review each with ${NAME} memory conflicts show <path>, then run ${NAME} memory conflicts resolve <path> --keep live|copy|--from <file>`));

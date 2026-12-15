@@ -11,7 +11,10 @@ export const COMMANDS: Readonly<Record<string, string>> = {
   "source add": "<alias> <repo>", "source remove": "<alias>", "source on": "<alias>", "source off": "<alias>", "source mode": "<alias>",
   "source update": "<alias>", "source diff": "<alias>", "secret set": "<name>", "memory install": "<repo-url>", "memory sync": "", "memory status": "",
   "memory check-store": "<id>", "memory conflicts list": "", "memory conflicts show": "<conflict>", "memory conflicts resolve": "<conflict>",
-  "memory rm": "<path>", "memory instructions list": "", "memory instructions add": "<id>", "memory instructions remove": "<id>", serve: "", ui: "", watch: "", uninstall: "",
+  "memory rm": "<path>", "memory deleted": "", "memory restore": "<path>",
+  "files add": "<paths...>", "files remove": "<paths...>", "files list": "", "files install": "<repo-url>", "files sync": "", "files status": "",
+  "files check-store": "<id>", "files conflicts list": "", "files conflicts show": "<conflict>", "files conflicts resolve": "<conflict>",
+  "files deleted": "", "files restore": "<path>", "files rm": "<path>", "memory instructions list": "", "memory instructions add": "<id>", "memory instructions remove": "<id>", serve: "", ui: "", watch: "", uninstall: "",
 };
 const ARGS = new Map(Object.entries(COMMANDS));
 const COMMAND_NAMES = new Set([...ARGS.keys()].map((k) => k.split(" ")[0]!));

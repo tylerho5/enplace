@@ -8,7 +8,7 @@ import { checkoutAt, discoverCheckouts } from "../device.js";
 import { loadState, seenCheckouts } from "../state.js";
 import { readDevice, type SyncDeps } from "../sync.js";
 import { parseMemoryConfig, type MemoryConfig } from "./config.js";
-import { checkFileStore, registeredInstructions, type CheckedPlacement } from "./files.js";
+import { checkFileStore, registeredInstructions, usesCheckouts, type CheckedPlacement } from "./files.js";
 import { projectKey, projectRoot, samePath } from "./keys.js";
 import type { FileStoreSpec } from "./spec.js";
 import { isReady, memoryReady } from "./ready.js";
@@ -29,8 +29,8 @@ type Checked = Result & { folders?: CheckedFolder[] | CheckedPlacement[] };
 async function checkFiles(spec: FileStoreSpec, cfg: MemoryConfig, env: Env): Promise<Checked> {
   const loaded = readDevice();
   const device = "device" in loaded ? loaded.device : null;
-  const checkouts = spec.scope === "project" && device ? [...(await discoverCheckouts(device).catch(() => []))] : [];
-  if (spec.scope === "project") {
+  const checkouts = usesCheckouts(spec) && device ? [...(await discoverCheckouts(device).catch(() => []))] : [];
+  if (usesCheckouts(spec)) {
     let seen: string[] = [];
     try {
       seen = seenCheckouts(loadState()).map(([, p]) => p).filter((p) => existsSync(p));
@@ -50,12 +50,16 @@ async function checkFiles(spec: FileStoreSpec, cfg: MemoryConfig, env: Env): Pro
     item: p.folder, agent: spec.id, scope: "memory folder", layer: "memory", before: "-", state: "unchanged",
     after: p.key === null ? "excluded" : p.unchecked ? `${p.key}, tracked check failed` : `${p.key}, syncs ${list(p.syncs)}${p.tracked.length ? `; tracked ${list(p.tracked)}` : ""}`,
   }));
-  const needsYou = folders.filter((p) => p.unchecked).map((p) =>
-    needs("memory_tracked_check_failed", `Could not check which instruction files git tracks in ${p.folder}; fix the checkout`, { agent: spec.id, scope: p.folder }));
+  const needsYou = [
+    ...folders.filter((p) => p.unchecked).map((p) =>
+      needs("memory_tracked_check_failed", `Could not check which files git tracks in ${p.folder}; fix the checkout`, { agent: spec.id, scope: p.folder })),
+    ...folders.flatMap((p) => (p.held ?? []).map((h) =>
+      needs("memory_file_held", `${h.file} in ${p.folder} would not sync because ${h.reason}`, { agent: spec.id, scope: p.folder }))),
+  ];
   return {
     ...result("no_change", {
       effect, needsYou,
-      effectNote: "No instruction files found.",
+      effectNote: "No files found.",
       unchanged: [note("memory_check_readonly", "Nothing was written; this was a dry run")],
       next: [],
     }),

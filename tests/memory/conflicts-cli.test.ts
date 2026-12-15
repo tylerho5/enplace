@@ -100,31 +100,31 @@ afterEach(() => {
 });
 
 describe("enplace memory conflicts", { timeout: 60_000 }, () => {
-  it("list parses lossless names, non-.md files, %2F keys, legacy .md-stripped copies and hand-made files", async () => {
+  it("list parses lossless names, non-.md files, one-segment keys, legacy .md-stripped copies and hand-made files", async () => {
     const { mac } = setupPair();
     const c = mac.clone;
-    seed(c, ".conflicts/claude/github.com/o/r/fact.md.pro.20261126T120000Z.md", "copy");
-    seed(c, "claude/github.com/o/r/fact.md", "live");
+    seed(c, ".conflicts/claude/github.com%2Fo%2Fr/fact.md.pro.20261126T120000Z.md", "copy");
+    seed(c, "claude/github.com%2Fo%2Fr/fact.md", "live");
     seed(c, ".conflicts/project-instructions/github.com%2Fo%2Fr/.cursorrules.win-box.20261126T130000Z.2.md", "copy");
     seed(c, "project-instructions/github.com%2Fo%2Fr/.cursorrules", "live");
-    seed(c, ".conflicts/claude/github.com/o/r/old.pro.20261107T153000Z.md", "copy");
-    seed(c, "claude/github.com/o/r/old.md", "live");
-    seed(c, ".conflicts/claude/github.com/o/r/notes.md", "hand made");
+    seed(c, ".conflicts/claude/github.com%2Fo%2Fr/old.pro.20261107T153000Z.md", "copy");
+    seed(c, "claude/github.com%2Fo%2Fr/old.md", "live");
+    seed(c, ".conflicts/claude/github.com%2Fo%2Fr/notes.md", "hand made");
 
     const r = await mac.cli(["memory", "conflicts", "list", "--json"]);
     expect(r.code).toBe(0);
     const byPath = Object.fromEntries((json(r).conflicts as Json[]).map((e) => [e.path, e]));
     expect(Object.keys(byPath)).toHaveLength(4);
-    expect(byPath[".conflicts/claude/github.com/o/r/fact.md.pro.20261126T120000Z.md"]).toEqual({
-      path: ".conflicts/claude/github.com/o/r/fact.md.pro.20261126T120000Z.md", livePath: "claude/github.com/o/r/fact.md",
+    expect(byPath[".conflicts/claude/github.com%2Fo%2Fr/fact.md.pro.20261126T120000Z.md"]).toEqual({
+      path: ".conflicts/claude/github.com%2Fo%2Fr/fact.md.pro.20261126T120000Z.md", livePath: "claude/github.com%2Fo%2Fr/fact.md",
       store: "claude", key: "github.com/o/r", file: "fact.md", device: "pro", timestamp: "2026-11-26T12:00:00Z", liveExists: true,
     });
     expect(byPath[".conflicts/project-instructions/github.com%2Fo%2Fr/.cursorrules.win-box.20261126T130000Z.2.md"]).toMatchObject({
-      livePath: "project-instructions/github.com%2Fo%2Fr/.cursorrules", store: "project-instructions", key: "github.com%2Fo%2Fr",
+      livePath: "project-instructions/github.com%2Fo%2Fr/.cursorrules", store: "project-instructions", key: "github.com/o/r",
       file: ".cursorrules", device: "win-box", timestamp: "2026-11-26T13:00:00Z", liveExists: true,
     });
-    expect(byPath[".conflicts/claude/github.com/o/r/old.pro.20261107T153000Z.md"]).toMatchObject({ file: "old.md", livePath: "claude/github.com/o/r/old.md", liveExists: true });
-    expect(byPath[".conflicts/claude/github.com/o/r/notes.md"]).toMatchObject({ file: "notes.md", device: null, timestamp: null, liveExists: false });
+    expect(byPath[".conflicts/claude/github.com%2Fo%2Fr/old.pro.20261107T153000Z.md"]).toMatchObject({ file: "old.md", livePath: "claude/github.com%2Fo%2Fr/old.md", liveExists: true });
+    expect(byPath[".conflicts/claude/github.com%2Fo%2Fr/notes.md"]).toMatchObject({ file: "notes.md", device: null, timestamp: null, liveExists: false });
 
     const text = await mac.cli(["memory", "conflicts", "list"]);
     expect(text.stdout).toContain("memory conflicts show");
@@ -139,9 +139,9 @@ describe("enplace memory conflicts", { timeout: 60_000 }, () => {
 
   it("show takes .conflicts/, bare store and absolute paths and returns a diff with both contents", async () => {
     const { mac } = setupPair();
-    const rel = ".conflicts/claude/github.com/o/r/fact.md.pro.20261126T120000Z.md";
+    const rel = ".conflicts/claude/github.com%2Fo%2Fr/fact.md.pro.20261126T120000Z.md";
     seed(mac.clone, rel, "line one\ncopy side\n");
-    seed(mac.clone, "claude/github.com/o/r/fact.md", "line one\nlive side\n");
+    seed(mac.clone, "claude/github.com%2Fo%2Fr/fact.md", "line one\nlive side\n");
 
     for (const target of [rel, rel.slice(".conflicts/".length), join(mac.clone, ".conflicts", ...rel.split("/").slice(1))]) {
       const r = await mac.cli(["memory", "conflicts", "show", target, "--json"]);
@@ -161,16 +161,16 @@ describe("enplace memory conflicts", { timeout: 60_000 }, () => {
 
   it("show handles a missing live file and binary files", async () => {
     const { mac } = setupPair();
-    seed(mac.clone, ".conflicts/claude/github.com/o/r/gone.md.pro.20261126T120000Z.md", "archived\n");
-    const gone = json(await mac.cli(["memory", "conflicts", "show", "claude/github.com/o/r/gone.md.pro.20261126T120000Z.md", "--json"]));
+    seed(mac.clone, ".conflicts/claude/github.com%2Fo%2Fr/gone.md.pro.20261126T120000Z.md", "archived\n");
+    const gone = json(await mac.cli(["memory", "conflicts", "show", "claude/github.com%2Fo%2Fr/gone.md.pro.20261126T120000Z.md", "--json"]));
     expect(gone).toMatchObject({ live: null, copy: "archived\n", binary: false, diff: null });
     expect(gone.conflict.liveExists).toBe(false);
 
-    seed(mac.clone, ".conflicts/claude/github.com/o/r/img.bin.pro.20261126T120000Z.md", Buffer.from([0, 1, 2, 3]));
-    seed(mac.clone, "claude/github.com/o/r/img.bin", Buffer.from([0, 9, 9]));
-    const bin = json(await mac.cli(["memory", "conflicts", "show", "claude/github.com/o/r/img.bin.pro.20261126T120000Z.md", "--json"]));
+    seed(mac.clone, ".conflicts/claude/github.com%2Fo%2Fr/img.bin.pro.20261126T120000Z.md", Buffer.from([0, 1, 2, 3]));
+    seed(mac.clone, "claude/github.com%2Fo%2Fr/img.bin", Buffer.from([0, 9, 9]));
+    const bin = json(await mac.cli(["memory", "conflicts", "show", "claude/github.com%2Fo%2Fr/img.bin.pro.20261126T120000Z.md", "--json"]));
     expect(bin).toMatchObject({ live: null, copy: null, binary: true, diff: null });
-    const text = await mac.cli(["memory", "conflicts", "show", "claude/github.com/o/r/img.bin.pro.20261126T120000Z.md"]);
+    const text = await mac.cli(["memory", "conflicts", "show", "claude/github.com%2Fo%2Fr/img.bin.pro.20261126T120000Z.md"]);
     expect(text.stdout).toContain("4 bytes");
   });
 
@@ -228,6 +228,20 @@ describe("enplace memory conflicts", { timeout: 60_000 }, () => {
     expect(read(win.claudeMd)).toBe("merged by stdin\n");
   });
 
+  it("resolve --from refuses merged content that holds a credential, and never prints it", async () => {
+    const { win, conflict, copyText, liveText } = await userConflict();
+    const token = "ghp_" + "a1B2c3D4e5F6g7H8i9J0kLmN";
+    put(join(win.home, "merged.txt"), `merged rules\nGITHUB_TOKEN=${token}\n`);
+    for (const args of [["--from", "merged.txt"], ["--from", "merged.txt", "--dry-run"]]) {
+      const r = await win.cli(["memory", "conflicts", "resolve", conflict.path, ...args, "--json"]);
+      expect(r.code).toBe(2);
+      expect(JSON.stringify(json(r))).toContain("memory_file_held");
+      expect(r.stdout + r.stderr).not.toContain(token);
+    }
+    expect(read(join(win.clone, conflict.path))).toBe(copyText);
+    expect(read(join(win.clone, LIVE))).toBe(liveText);
+  });
+
   it("resolve --dry-run plans and writes nothing", async () => {
     const { win, conflict, copyText, liveText } = await userConflict();
     const r = await win.cli(["memory", "conflicts", "resolve", conflict.path, "--keep", "copy", "--dry-run", "--json"]);
@@ -239,9 +253,9 @@ describe("enplace memory conflicts", { timeout: 60_000 }, () => {
 
   it("resolve refuses bad flags, traversal and a conflict that does not exist, each with exit 2", async () => {
     const { mac } = setupPair();
-    const rel = ".conflicts/claude/github.com/o/r/fact.md.pro.20261126T120000Z.md";
+    const rel = ".conflicts/claude/github.com%2Fo%2Fr/fact.md.pro.20261126T120000Z.md";
     seed(mac.clone, rel, "copy");
-    seed(mac.clone, "claude/github.com/o/r/fact.md", "live");
+    seed(mac.clone, "claude/github.com%2Fo%2Fr/fact.md", "live");
     const secret = join(mac.clone, "memory.toml");
     const before = read(secret);
 
@@ -253,16 +267,16 @@ describe("enplace memory conflicts", { timeout: 60_000 }, () => {
       ["resolve", ".conflicts/../memory.toml", "--keep", "copy"],
       ["resolve", "../memory.toml", "--keep", "copy"],
       ["resolve", secret, "--keep", "copy"],
-      ["resolve", ".conflicts/claude/github.com/o/r/none.md.pro.20261126T120000Z.md", "--keep", "live"],
+      ["resolve", ".conflicts/claude/github.com%2Fo%2Fr/none.md.pro.20261126T120000Z.md", "--keep", "live"],
       ["show", ".conflicts/../memory.toml"],
-      ["show", "claude/github.com/o/r/none.md"],
+      ["show", "claude/github.com%2Fo%2Fr/none.md"],
     ]) {
       const r = await mac.cli(["memory", "conflicts", ...argv, "--json"]);
       expect(r.code, argv.join(" ")).toBe(2);
     }
     expect(read(secret)).toBe(before);
     expect(read(join(mac.clone, rel))).toBe("copy");
-    expect(read(join(mac.clone, "claude/github.com/o/r/fact.md"))).toBe("live");
+    expect(read(join(mac.clone, "claude/github.com%2Fo%2Fr/fact.md"))).toBe("live");
   });
 
   it("rm deletes a guarded user instruction file on every device", async () => {
@@ -288,7 +302,7 @@ describe("enplace memory conflicts", { timeout: 60_000 }, () => {
     expect(existsSync(join(win.clone, LIVE))).toBe(false);
   });
 
-  it("rm of a folder needs --yes, honours --dry-run, and deletes the folder everywhere after memory_folder_emptied", async () => {
+  it("rm of a folder needs --yes, honours --dry-run, and deletes the folder everywhere after it was replaced", async () => {
     const { mac, win } = setupPair();
     const macMem = mac.project("proj");
     for (const n of ["x", "y"]) put(join(macMem, `${n}.md`), fact(n));
@@ -298,43 +312,42 @@ describe("enplace memory conflicts", { timeout: 60_000 }, () => {
     await win.cli(["memory", "sync"]);
     expect(readdirSync(winMem).sort()).toEqual(["MEMORY.md", "x.md", "y.md"]);
 
-    for (const n of readdirSync(macMem)) rmSync(join(macMem, n));
-    const emptied = json(await mac.cli(["memory", "sync", "--json"]));
-    expect(codes(emptied)).toContain("memory_folder_emptied");
-    const action = (emptied.needs_you as { reason_code: string; action: string }[]).find((n) => n.reason_code === "memory_folder_emptied")!.action;
-    expect(action).toContain(`${NAME} memory rm claude/home/proj --yes`);
+    rmSync(macMem, { recursive: true });
+    mkdirSync(macMem);
+    await mac.cli(["memory", "sync"]);
+    expect(readdirSync(macMem).sort()).toEqual(["MEMORY.md", "x.md", "y.md"]);
 
     const bare = await mac.cli(["memory", "rm", "claude/home/proj", "--json"]);
     expect(bare.code).toBe(2);
     expect(json(bare).status).toBe("planned");
-    expect(existsSync(join(mac.clone, "claude/home/proj"))).toBe(true);
+    expect(existsSync(join(mac.clone, "claude/home%2Fproj"))).toBe(true);
     const dry = await mac.cli(["memory", "rm", "claude/home/proj", "--dry-run", "--json"]);
     expect(dry.code).toBe(0);
-    expect(existsSync(join(mac.clone, "claude/home/proj"))).toBe(true);
+    expect(existsSync(join(mac.clone, "claude/home%2Fproj"))).toBe(true);
 
     const r = await mac.cli(["memory", "rm", "claude/home/proj", "--yes", "--json"]);
     expect(r.code).toBe(0);
     expect(json(r).status).toBe("applied");
-    expect(existsSync(join(mac.clone, "claude/home/proj"))).toBe(false);
+    expect(existsSync(join(mac.clone, "claude/home%2Fproj"))).toBe(false);
     expect(readdirSync(macMem)).toEqual([]);
 
     await win.cli(["memory", "sync"]);
-    expect(existsSync(join(win.clone, "claude/home/proj"))).toBe(false);
+    expect(existsSync(join(win.clone, "claude/home%2Fproj"))).toBe(false);
     expect(readdirSync(winMem)).toEqual([]);
   });
 
   it("rm refuses unsafe paths with exit 2 and removes nothing", async () => {
     const { mac } = setupPair();
-    seed(mac.clone, ".conflicts/claude/home/proj/x.md.pro.20261126T120000Z.md", "copy");
-    seed(mac.clone, "claude/home/proj/x.md", "live");
-    for (const path of ["../outside", "claude/../memory.toml", ".git", ".git/config", "memory.toml", ".gitattributes", ".retired/claude/home.key", ".conflicts", ".conflicts/claude/home/proj/x.md.pro.20261126T120000Z.md", "claude", "claude/home/none.md", ""]) {
+    seed(mac.clone, ".conflicts/claude/home%2Fproj/x.md.pro.20261126T120000Z.md", "copy");
+    seed(mac.clone, "claude/home%2Fproj/x.md", "live");
+    for (const path of ["../outside", "claude/../memory.toml", ".git", ".git/config", "memory.toml", ".gitattributes", ".retired/claude/home.key", ".conflicts", ".conflicts/claude/home%2Fproj/x.md.pro.20261126T120000Z.md", "claude", "claude/home/none.md", ""]) {
       const r = await mac.cli(["memory", "rm", path, "--yes", "--json"]);
       expect(r.code, path).toBe(2);
     }
-    const conflict = json(await mac.cli(["memory", "rm", ".conflicts/claude/home/proj/x.md.pro.20261126T120000Z.md", "--json"]));
+    const conflict = json(await mac.cli(["memory", "rm", ".conflicts/claude/home%2Fproj/x.md.pro.20261126T120000Z.md", "--json"]));
     expect(codes(conflict)).toContain("use_conflicts_resolve");
     expect(read(join(mac.clone, "memory.toml"))).toContain("[devices.mac]");
-    expect(read(join(mac.clone, "claude/home/proj/x.md"))).toBe("live");
-    expect(existsSync(join(mac.clone, ".conflicts/claude/home/proj/x.md.pro.20261126T120000Z.md"))).toBe(true);
+    expect(read(join(mac.clone, "claude/home%2Fproj/x.md"))).toBe("live");
+    expect(existsSync(join(mac.clone, ".conflicts/claude/home%2Fproj/x.md.pro.20261126T120000Z.md"))).toBe(true);
   });
 });

@@ -5,7 +5,8 @@ import type { Checkout } from "../../src/device.js";
 import { parseMemoryConfig, type MemoryConfig } from "../../src/memory/config.js";
 import { copyIn, copyOut } from "../../src/memory/copy.js";
 import { discover } from "../../src/memory/discover.js";
-import { fileHooks, instructionConflicts, placements, PROJECT_INSTRUCTIONS, USER_INSTRUCTIONS } from "../../src/memory/files.js";
+import { FILES, fileHooks, instructionConflicts, placements, PROJECT_INSTRUCTIONS, USER_INSTRUCTIONS } from "../../src/memory/files.js";
+import { clonePath } from "../../src/memory/layout.js";
 import type { FileStoreSpec } from "../../src/memory/spec.js";
 import { loadMemoryState, type MemoryState } from "../../src/memory/state.js";
 import { git, tempDir } from "../helpers/git.js";
@@ -27,7 +28,7 @@ const put = (file: string, text: string) => {
   writeFileSync(file, text);
 };
 const read = (file: string) => (existsSync(file) ? readFileSync(file, "utf8") : null);
-const cloneOf = (store: string, key: string, name: string) => join(clone, store, ...key.split("/"), name);
+const cloneOf = (store: string, key: string, rel: string) => join(clone, ...clonePath(store, key, rel).split("/"));
 const checkout = (path: string): Checkout => ({ path, identity: null, worktrees: [path] });
 const hooks = (spec: FileStoreSpec) => fileHooks(spec, env, () => undefined);
 const nowhere = async () => null;
@@ -149,21 +150,21 @@ describe("project instructions", () => {
     git(app, "add", "CLAUDE.local.md");
     put(cloneOf(P.id, APP, "CLAUDE.local.md"), "v2");
 
-    const out = await copyOut(clone, [`${P.id}/${APP}/CLAUDE.local.md`], [P], state, env, nowhere, undefined, hooks(P));
+    const out = await copyOut(clone, [clonePath(P.id, APP, "CLAUDE.local.md")], [P], state, env, nowhere, undefined, hooks(P));
     expect(out.written).toEqual([]);
     expect(read(join(app, "CLAUDE.local.md"))).toBe("v1");
   });
 
-  it("clone names keep a nested file and a repo named .claude apart", async () => {
+  it("clone paths keep a nested file and a repo named .claude apart", async () => {
     const [you, dot] = [join(dir, "src/you"), join(dir, "src/dot")];
     put(join(you, ".claude/CLAUDE.md"), "nested");
     put(join(dot, "CLAUDE.md"), "repo");
     const map = (folder: string, key: string, names: string[]) =>
       (state.folders[`${P.id}:${folder}`] = { store: P.id, folder, key, status: "mapped", firstSeen: NOW.toISOString(), project: folder, names });
-    map(you, "github.com/you", [".claude%2FCLAUDE.md"]);
+    map(you, "github.com/you", [".claude/CLAUDE.md"]);
     map(dot, "github.com/you/.claude", ["CLAUDE.md"]);
     const { changed } = await copyIn(clone, [P], state, NOW, "dev");
-    expect(changed.sort()).toEqual([`${P.id}/github.com/you/.claude%2FCLAUDE.md`, `${P.id}/github.com/you/.claude/CLAUDE.md`]);
+    expect(changed.sort()).toEqual([clonePath(P.id, "github.com/you", ".claude/CLAUDE.md"), clonePath(P.id, "github.com/you/.claude", "CLAUDE.md")].sort());
 
     state = loadMemoryState(join(dir, "other.json"));
     const targets: Record<string, string> = { "github.com/you": repo(join(dir, "dst/you")), "github.com/you/.claude": repo(join(dir, "dst/dot")) };
@@ -198,9 +199,9 @@ describe("project instructions", () => {
     beforeEach(() => {
       app = repo(join(dir, "app"), `https://${APP}.git`);
       put(cloneOf(P.id, APP, "CLAUDE.local.md"), "local");
-      put(cloneOf(P.id, APP, ".claude%2FCLAUDE.md"), "nested");
+      put(cloneOf(P.id, APP, ".claude/CLAUDE.md"), "nested");
     });
-    const created = [`${P.id}/${APP}/.claude%2FCLAUDE.md`, `${P.id}/${APP}/CLAUDE.local.md`];
+    const created = [clonePath(P.id, APP, ".claude/CLAUDE.md"), clonePath(P.id, APP, "CLAUDE.local.md")];
     const out = () => copyOut(clone, created, [P], state, env, async () => app, undefined, hooks(P));
 
     it("lists each file copy out creates in its own block once, beside render's block", async () => {
@@ -225,5 +226,34 @@ describe("project instructions", () => {
       expect(r.failed.map((f) => f.file).sort()).toEqual([join(app, ".claude/CLAUDE.md"), join(app, "CLAUDE.local.md")]);
       expect(existsSync(join(app, "CLAUDE.local.md"))).toBe(false);
     });
+  });
+});
+
+describe("files store checkouts", () => {
+  const withPaths = (paths: Record<string, string[]>): FileStoreSpec => ({ ...FILES, placement: { from: "paths", paths } });
+
+  it("an empty paths table places no checkout and asks for none", async () => {
+    const app = repo(join(dir, "app"), `https://${APP}.git`);
+    let asked = 0;
+    const spec = withPaths({});
+    await discover({ ...cfg, stores: [spec] }, state, env, NOW, async () => (asked++, [checkout(app)]));
+    expect(asked).toBe(0);
+    expect(state.folders).toEqual({});
+    expect(placements(spec, env, [checkout(app)])).toEqual([]);
+  });
+
+  it("a home-only table places no checkout", () => {
+    expect(placements(withPaths({ "~": ["notes"] }), env, [checkout(join(dir, "app"))]).map((p) => p.key)).toEqual(["~"]);
+  });
+
+  it("listed project keys narrow discovery to the checkouts of those projects", async () => {
+    const app = repo(join(dir, "app"), `https://${APP}.git`);
+    const other = repo(join(dir, "other"), "https://github.com/o/other.git");
+    put(join(app, "notes", "a.md"), "a");
+    put(join(other, "notes", "b.md"), "b");
+    const spec = withPaths({ [APP]: ["notes"] });
+    const byKey = async () => new Map([[APP, { mains: [app] }], ["github.com/o/other", { mains: [other] }]]);
+    await discover({ ...cfg, stores: [spec] }, state, env, NOW, async () => [checkout(app), checkout(other)], byKey);
+    expect(Object.values(state.folders).map((f) => f.folder)).toEqual([app]);
   });
 });

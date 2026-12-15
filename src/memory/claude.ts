@@ -10,4 +10,5 @@ export const CLAUDE_SPEC: FolderStoreSpec = {
   index: "MEMORY.md",
   exclude: [".consolidate-lock"],
   enabled: true,
+  conflicts: "resolver",
 };
