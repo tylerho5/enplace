@@ -70,10 +70,10 @@ A file is held when:
 - **Its text holds a credential:**
   - a private key block, or one encoded in base64 (as a kubeconfig's `client-key-data` holds it)
   - a Docker registry login (`"auth"`, `"identitytoken"`) or an npm `_authToken`
-  - an `Authorization` header (`Basic`, `Token`, `Bearer`), a `curl -u user:password` login, an Azure `AccountKey=`, or a Slack webhook URL
+  - an `Authorization` header (`Basic`, `Token`, `Bearer`), a `curl -u user:password` login, a password passed to a command (`--password X`, `mysql -pX`, `docker login -p X`, `sshpass -p X`, `redis-cli -a X`), a password in XML (`<password>X</password>`, `<add key="DbPassword" value="X"/>`), an Azure `AccountKey=`, or a Slack webhook URL
   - a token with a known prefix or shape (GitHub, GitLab, Slack, AWS, Google, Stripe, OpenAI-style `sk-`, npm, PyPI, age, Vault, DigitalOcean, Hugging Face, SendGrid, Shopify, Mailgun, Linear, Notion, Telegram and Discord bots, Google `ya29.` access tokens), an Azure SAS signature, or a PuTTY key
   - a JSON web token or a bearer token
-  - a password in a URL
+  - a password in a URL, including one with no user (`redis://:password@host`)
   - an assignment to a secret name (`API_KEY=`, `SECRET_KEY=`, `secret_key_base:`, `"token":`) whose value mixes letters and digits, a password (`password:`, `DB_PASS=`) of 8 or more characters with a digit or symbol, a quoted passphrase of three or more words (or an unquoted one under a `passphrase` name), or any other name ending in `key` whose value looks generated
 - **It is not text**, such as an image, archive or database, since the guard cannot read inside it.
 - **It is larger than 1 MiB.**

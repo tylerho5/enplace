@@ -52,8 +52,7 @@ const random = (v: string) =>
 const decodesToLogin = (v: string) => /^[^\s:]+:\S+$/.test(Buffer.from(v, "base64").toString("latin1"));
 
 // A name that marks its value a password: any letter and a digit or symbol, 8 characters or more.
-// A bare "pass" is more often a test result (pass: status === 0) than a password, so it needs a prefix or suffix (DB_PASS, pass_db).
-const PASSWORD_NAME = /passw(?:or)?d|passphrase|pwd|[_.-]pass(?:$|[_.-])|^pass[_.-]/i;
+const PASSWORD_NAME = /passw(?:or)?d|passphrase|pwd|(?:^|[_.-])pass(?:$|[_.-])/i;
 // A name that marks its value a secret when the value is long and mixes letters and digits.
 const SECRET_NAME = /tokens?(?![a-z])|secrets?(?![a-z])|api[_-]?key|apikey|access[_-]?key|private[_-]?key|client[_-]?secret|auth[_-]?key|signing[_-]?key|encryption[_-]?key|master[_-]?key|credential/i;
 // Any other name ending in "key" ("key", ANTHROPIC_KEY) only when the value looks generated.
@@ -75,6 +74,8 @@ function isReference(v: string, password: boolean): boolean {
   if (/^arn:/i.test(v)) return true;
   const url = URL_RE.exec(v);
   if (url) return !url[1]!.includes("@") && !url[2]!.split(/[/?#&=;]/).some(generatedPart);
+  // Under a name that is not a password, any value that starts with a call is code: rows.filter((r) => r.pass).
+  if (!password && /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*[([]/.test(v)) return !/\d/.test(v);
   if (CALL.test(v) || DOTTED.test(v)) return !/\d/.test(v) && (!password || v.split(/[.([\]]/).some((p) => SOURCE.test(p)));
   const parts = v.split(/[/\\~]/);
   if (parts.some(generatedPart)) return false;
@@ -82,16 +83,25 @@ function isReference(v: string, password: boolean): boolean {
   return parts.length > 1 && !random(v.replace(/[/\\~.:_-]/g, ""));
 }
 
+const looksLikePassword = (v: string) => v.length >= 8 && /[A-Za-z]/.test(v) && /[^A-Za-z]/.test(v);
+
 function assignmentLooksSecret(name: string, value: string): boolean {
-  // Trailing JSON or code punctuation is not part of the value: {"password": $DB_PASSWORD}.
-  const v = value.replace(/[",;})\]]+$/, "");
-  if (placeholder(v) || isReference(v, PASSWORD_NAME.test(name))) return false;
+  const raw = value.replace(/[",;]+$/, "");
+  // A closing bracket ends JSON or code ({"password": $DB_PASSWORD}); it is dropped only to recognise a reference.
+  const v = raw.replace(/[})\]]+$/, "");
+  const password = PASSWORD_NAME.test(name);
+  // A bare "pass" is often a test result (pass: status === 0), so code under it is a reference as under any other name.
+  const bare = /^[-.]*pass$/i.test(name);
+  if (placeholder(v) || isReference(v, password && !bare)) return false;
   // git's signingkey names a public key id or a public key file.
   if (/^(?:user\.)?signingkey$/i.test(name)) return false;
-  if (PASSWORD_NAME.test(name)) return v.length >= 8 && /[A-Za-z]/.test(v) && /[^A-Za-z]/.test(v);
+  if (password) return looksLikePassword(raw);
   if (SECRET_NAME.test(name)) return v.length >= 16 && mixed(v);
   return KEY_NAME.test(name) && v.length >= 16 && random(v);
 }
+
+// A password given to a command: any --password flag, and the short flags of tools whose -p or -a takes one.
+const CLI_PASSWORD = /(?:--passw(?:or)?d(?:=|\s+)|\b(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)\b[^\n]{0,200}?\s-p(?=[^\s])|\b(?:sshpass|(?:docker|podman|nerdctl|helm\s+registry)\s+login)\b[^\n]{0,200}?\s-p\s+|\bredis-cli\b[^\n]{0,200}?\s-a\s+)["']?([^\s"']{6,256})/;
 
 // Each pattern names what it found; the matched text is never reported. Every pattern starts at a fixed point and bounds its
 // prefix, so a long run of word characters cannot make the scan quadratic.
@@ -144,8 +154,19 @@ const CREDENTIAL_TEXT: { what: string; re: RegExp; check?: (m: RegExpExecArray) 
       return v.split(/\s+/).length >= 3 && !placeholder(v) && (quoted || /passphrase/i.test(m[0]));
     },
   },
+  { what: "a password on a command line", re: CLI_PASSWORD, check: (m) => !placeholder(m[1]!) && looksLikePassword(m[1]!) },
+  {
+    what: "a credential in XML",
+    re: /<([A-Za-z0-9_.:-]{0,64}(?:passw(?:or)?d|passphrase|pwd|secret|token|api[_-]?key|access[_-]?key))>\s{0,8}([^<\s]{1,256})\s{0,8}<\/\1>/i,
+    check: (m) => assignmentLooksSecret(m[1]!, m[2]!),
+  },
+  {
+    what: "a credential in XML",
+    re: /\bkey\s*=\s*["']([A-Za-z0-9_.:-]{1,96})["']\s+value\s*=\s*["']([^"'\s]{1,256})["']/i,
+    check: (m) => assignmentLooksSecret(m[1]!, m[2]!),
+  },
   { what: "a bearer token", re: /\bBearer\s+([A-Za-z0-9._~+/-]{20,})/, check: (m) => mixed(m[1]!) },
-  { what: "a password in a URL", re: /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,31}:\/\/[^\s/:@]{1,256}:([^\s/@]{6,256})@/i, check: (m) => !/^[<{$]/.test(m[1]!) && /\d/.test(m[1]!) },
+  { what: "a password in a URL", re: /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,31}:\/\/[^\s/:@]{0,256}:([^\s/@]{6,256})@/i, check: (m) => !/^[<{$]/.test(m[1]!) && /\d/.test(m[1]!) },
 ];
 
 // Text as an editor saved it: UTF-16 (PowerShell 5.1's default) is decoded so its credentials match the patterns.

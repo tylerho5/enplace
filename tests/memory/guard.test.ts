@@ -137,7 +137,7 @@ describe("personal file credential guard", () => {
     ["git signing keys", "[user]\n\tsigningkey = ~/.ssh/id_ed25519.pub\n\tsigningkey = 3AA5C34371567BD2\n"],
     ["code that reads a secret", 'password = os.environ["DB_PASSWORD"]\npassword = req.body.password;\nDB_PASSWORD = process.env.DB_PASSWORD\npassword_hash = generate_password_hash(pw)\n'],
     ["password sources", "password = getpass.getpass(prompt)\npassword = settings.DB_PASSWORD\npassword = vault.read(path)\npasswordFile=/run/secrets/db_password\npassword: $DB_PASSWORD\npassword: ${DB_PASSWORD}\npassword_reset_url: https://app.example.com/account/reset\n`{\"user\": $API_USER, \"password\": $API_PASSWORD}`\n"],
-    ["a test result named pass", "results.push({ id: t.id, pass: result.status === 0 });\n"],
+    ["a test result named pass", "results.push({ id: t.id, pass: result.status === 0 });\nconst pass = rows.filter((r) => r.pass).length;\n"],
     ["prose about passwords", "The password field is required.\nRotate the passphrase yearly.\npassword: see the vault\n"],
     ["names, URLs and paths", "secret_id: prod/rds/analytics-2024\nsecret_arn: arn:aws:secretsmanager:us-east-1:123456789012:secret:prod/db-AbCdEf\ntoken_url: https://auth.example.com/oauth2/v1/token\ncredentials_path: ~/.config/app/credentials2.json\ntokenizer: cl100k_base_tokenizer_v2\npasswordFile=/run/secrets/db_password\n"],
   ])("lets references to secrets through: %s", (_what, text) => {
@@ -174,6 +174,31 @@ describe("personal file credential guard", () => {
   });
 
   it.each([
+    "pass: Hunter22!",
+    "login: admin  pass: Hunter22!",
+    "PASS=Hunter22x",
+    '{"pass": "Hunter22!"}',
+    "pass = Yk8xQ2mV9pL4wR8tY1nB6cZ3hF5jD0sG2a",
+    "password=Sunshine)",
+    "db_password: Wintertime]",
+    "REDIS_URL=redis://:Hunter22xy@cache:6379/0",
+    "broker_url = 'redis://:Hunter22xy@cache:6379/0'",
+    "mysql -u root -pHunter22x app",
+    "docker login -u deploy -p Hunter22x registry.example.com",
+    "sshpass -p 'Hunter22x' ssh deploy@host",
+    "redis-cli -h cache -a Hunter22xy ping",
+    "mysqldump --password Hunter22x app",
+    "<server><id>repo</id><password>Hunter22x</password></server>",
+    '<add key="DbPassword" value="Hunter22x" />',
+  ])("holds a password written as %s", (line) => {
+    expect(held("notes/setup.md", `${line}\n`)).toMatch(/looks like it holds/);
+  });
+
+  it("lets command lines and XML without a password through", () => {
+    expect(held("notes/setup.md", "ssh -p 2222 deploy@host\nmkdir -p /tmp/x\nmysql -u root -p app\ndocker login -u deploy --password-stdin\nredis-cli -h cache ping\n<password>${env.PW}</password>\n<add key=\"Timeout\" value=\"30s2x9\" />\n")).toBeNull();
+  });
+
+  it.each([
     'password = "correct horse battery staple"',
     "passphrase: correct horse battery staple",
   ])("holds a passphrase of several words: %s", (line) => {
@@ -185,7 +210,7 @@ describe("personal file credential guard", () => {
   });
 
     it("scans a file of one long run of characters in linear time", () => {
-    for (const ch of ["x", "a1", "a.", "x:", "eyJ", "eyJaaaaaaaaaaa.", "Authorization: Basic ", "https://a:", "-----BEGIN ", "a_key=", "sk-", "123456789:", "-u a:", "ya29.", "token=<x>&", "key-", "password=a/"]) {
+    for (const ch of ["x", "a1", "a.", "x:", "eyJ", "eyJaaaaaaaaaaa.", "Authorization: Basic ", "https://a:", "-----BEGIN ", "a_key=", "sk-", "123456789:", "-u a:", "ya29.", "token=<x>&", "key-", "password=a/", "mysql -p", "--password ", "<password>", 'key="a" value="', "redis://:"]) {
       const started = performance.now();
       held("plans/big.md", ch.repeat(Math.floor((1 << 20) / ch.length)));
       expect(performance.now() - started).toBeLessThan(2000);
