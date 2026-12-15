@@ -67,7 +67,7 @@ const CREDENTIAL_TEXT: { what: string; re: RegExp; check?: (m: RegExpExecArray) 
   { what: "a private key", re: /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY( BLOCK)?-----/ },
   {
     what: "an access token",
-    re: /(?<![A-Za-z0-9_-])(?:sk-|sk_live_|sk_test_|rk_live_|rk_test_|whsec_|ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|glpat-|xox[abprse]-|xapp-|AKIA|ASIA|AIza|npm_|pypi-|AGE-SECRET-KEY-)([A-Za-z0-9_-]{16,})/,
+    re: /(?<![A-Za-z0-9_-])(?:sk-|sk_live_|sk_test_|rk_live_|rk_test_|whsec_|ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|glpat-|xox[abprse]-|xapp-|AKIA|ASIA|AIza|npm_|pypi-|AGE-SECRET-KEY-|hvs\.|hvb\.|dop_v1_|doo_v1_|dor_v1_|hf_|GOCSPX-|shpat_|shpss_|shpca_|shppa_)([A-Za-z0-9_-]{16,})/,
     check: (m) => mixed(m[1]!),
   },
   {
@@ -80,7 +80,13 @@ const CREDENTIAL_TEXT: { what: string; re: RegExp; check?: (m: RegExpExecArray) 
   { what: "an npm auth token", re: /(?:^|[\s:])_auth(?:Token)?\s*=\s*["']?[^\s"'$<{]{8,}/m },
   { what: "an Azure account key", re: /\b(?:AccountKey|SharedAccessKey)\s*=\s*[A-Za-z0-9+/]{20,}={0,2}/ },
   { what: "a Slack webhook", re: /https:\/\/hooks\.slack\.com\/services\/T[A-Z0-9]{6,}\/B[A-Z0-9]{6,}\/[A-Za-z0-9]{16,}/ },
-  { what: "a JSON web token", re: /eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/ },
+  { what: "a JSON web token", re: /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/ },
+  { what: "a SendGrid key", re: /(?<![A-Za-z0-9_-])SG\.[A-Za-z0-9_-]{16,32}\.[A-Za-z0-9_-]{30,}/ },
+  { what: "a Mailgun key", re: /(?<![A-Za-z0-9_-])key-[0-9a-f]{32}(?![0-9a-f])/ },
+  { what: "a bot token", re: /(?<![A-Za-z0-9])\d{8,10}:AA[A-Za-z0-9_-]{30,}/ },
+  { what: "a bot token", re: /(?<![A-Za-z0-9_-])[MNO][A-Za-z0-9_-]{23,25}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,}/, check: (m) => mixed(m[0]) },
+  { what: "a shared access signature", re: /[?&]sig=[A-Za-z0-9%+/=]{20,}/ },
+  { what: "a PuTTY private key", re: /PuTTY-User-Key-File-\d/ },
   {
     what: "an Authorization header",
     re: /\bAuthorization["']?\s*[:=]\s*["']?(?:Basic|Token|Bearer|Digest|Bot)\s+([A-Za-z0-9+/=._~-]{8,})/i,
@@ -114,6 +120,8 @@ export function credentialReason(rel: string, data: Buffer): string | null {
   if (!SAMPLE.test(name) && CREDENTIAL_FILES.some((re) => re.test(name))) return "its name marks a credential file";
   if (data.length > MAX_PERSONAL_BYTES) return `it is larger than ${MAX_PERSONAL_BYTES / 1024 / 1024} MiB`;
   const text = textOf(data);
+  // The patterns read text, so a binary file (an archive, a database, an image) is held: nothing could vouch for it.
+  if (text.includes("\u0000")) return "it is not a text file, so the guard cannot check it";
   for (const { what, re, check } of CREDENTIAL_TEXT) {
     // Every match is checked, so a placeholder early in a file cannot hide a real credential after it.
     for (const m of text.matchAll(new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`))) {

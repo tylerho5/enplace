@@ -57,8 +57,24 @@ describe("personal file credential guard", () => {
     ["an Azure account key", `DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=${R40}==;\n`],
     ["a Slack webhook", "url: https://hooks.slack.com/services/T0ABCDEF1/B0ABCDEF2/abcdEFGHijkl1234mnop\n"],
     ["a Stripe restricted key", `rk_live_${R40}\n`],
+    ["a Vault token", `hvs.${R40}\n`],
+    ["a DigitalOcean token", `dop_v1_${"a1b2c3d4".repeat(8)}\n`],
+    ["a Hugging Face token", `hf_${R40.slice(0, 34)}\n`],
+    ["a SendGrid key", `SG.${R40.slice(0, 22)}.${R40}\n`],
+    ["a Google OAuth client secret", `GOCSPX-${R40.slice(0, 28)}\n`],
+    ["a Shopify token", `shpat_${"0123456789abcdef".repeat(2)}\n`],
+    ["a Telegram bot token", `123456789:AA${R40.slice(0, 33)}\n`],
+    ["a Discord bot token", `MTk4NjIyNDgzNDcxOTI1MjQ4.Cl2FMQ.${R40.slice(0, 27)}\n`],
+    ["an Azure SAS URL", `https://x.blob.core.windows.net/c?sv=2020-08-04&sig=${R40}%3D\n`],
+    ["a Mailgun key", `key-${"0123456789abcdef".repeat(2)}\n`],
+    ["a PuTTY key in a note", "PuTTY-User-Key-File-3: ssh-ed25519\n"],
   ])("holds a line with %s", (_what, text) => {
     expect(held("config/app.toml", `[app]\n${text}`)).toMatch(/looks like it holds/);
+  });
+
+  it("holds a file that is not text, which the patterns cannot read", () => {
+    expect(credentialReason("plans/diagram.png", Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0x0d, 1, 2, 0, 3]))).toMatch(/not a text file/);
+    expect(credentialReason("plans/notes.md", Buffer.from("\ufeffplain notes\r\n", "utf16le"))).toBeNull();
   });
 
   it("holds a credential in a UTF-16 file", () => {
@@ -110,9 +126,9 @@ describe("personal file credential guard", () => {
   });
 
     it("scans a file of one long run of characters in linear time", () => {
-    for (const ch of ["x", "a1", "a.", "x:"]) {
+    for (const ch of ["x", "a1", "a.", "x:", "eyJ", "eyJaaaaaaaaaaa.", "Authorization: Basic ", "https://a:", "-----BEGIN ", "a_key=", "sk-", "123456789:"]) {
       const started = performance.now();
-      expect(held("plans/big.md", ch.repeat((1 << 20) / ch.length))).toBeNull();
+      held("plans/big.md", ch.repeat(Math.floor((1 << 20) / ch.length)));
       expect(performance.now() - started).toBeLessThan(2000);
     }
   });

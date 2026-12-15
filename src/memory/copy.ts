@@ -5,7 +5,7 @@ import type { Env } from "../agents/registry.js";
 import { listedPaths, usesCheckouts, type FileHooks, type HeldFile } from "./files.js";
 import { clonePath, encodeKey, isKeyOf, keyDir, splitClonePath } from "./layout.js";
 import { recordDeletion } from "./deleted.js";
-import { heldReasonFor, MAX_PERSONAL_BYTES } from "./guard.js";
+import { credentialDir, heldReasonFor, MAX_PERSONAL_BYTES } from "./guard.js";
 import { matchGlob } from "./glob.js";
 import { samePath } from "./keys.js";
 import { isText, merge3, mergeIndex } from "./merge.js";
@@ -303,7 +303,9 @@ export async function copyIn(
         const dataOf = (file: string): Buffer => snaps.get(file)!.data!;
         // A file that may hold a credential takes no part, so it neither syncs nor reads as a deletion.
         const guarded = [...snaps].flatMap(([file, snap]) => {
-          const reason = snap.data === null ? (snap.held ?? null) : heldReasonFor(rel, snap.data);
+          const dir = credentialDir(slashes(file));
+          const reason = dir !== null ? `it sits in ${dir}, a folder that holds credentials`
+            : snap.data === null ? (snap.held ?? null) : heldReasonFor(rel, snap.data);
           return reason === null ? [] : [{ store: spec.id, file, reason }];
         });
         if (guarded.length) {

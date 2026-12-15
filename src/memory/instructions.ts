@@ -12,6 +12,7 @@ import { instructionConflicts, registeredInstructions } from "./files.js";
 import { isReady, memoryReady } from "./ready.js";
 import { parseInstructionSpec, type InstructionSpec } from "./spec.js";
 import { identify, memorySync, type MemorySyncDeps } from "./sync.js";
+import { credentialReason } from "./guard.js";
 
 export interface InstructionListRow {
   id: string;
@@ -156,6 +157,8 @@ export function commitMemoryToml(repo: string, device: string, edit: (current: s
     await identify(repo, device);
     const updated = edit(readFileSync(tomlPath, "utf8"));
     parseMemoryConfig(updated);
+    const held = credentialReason("memory.toml", Buffer.from(updated));
+    if (held !== null) throw new Error(`memory.toml was not changed, because the new text ${held.replace(/^it /, "")}`);
     writeAtomic(tomlPath, updated);
     const add = await runGit(repo, ["add", "--", "memory.toml"]);
     if (add.status !== 0) throw new Error(add.stderr.trim() || "git add failed");

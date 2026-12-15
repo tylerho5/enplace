@@ -71,10 +71,11 @@ A file is held when:
   - a private key block, or one encoded in base64 (as a kubeconfig's `client-key-data` holds it)
   - a Docker registry login (`"auth"`, `"identitytoken"`) or an npm `_authToken`
   - an `Authorization` header (`Basic`, `Token`, `Bearer`), an Azure `AccountKey=`, or a Slack webhook URL
-  - a token with a known prefix (GitHub, GitLab, Slack, AWS, Google, Stripe, OpenAI-style `sk-`, npm, PyPI, age)
+  - a token with a known prefix or shape (GitHub, GitLab, Slack, AWS, Google, Stripe, OpenAI-style `sk-`, npm, PyPI, age, Vault, DigitalOcean, Hugging Face, SendGrid, Shopify, Mailgun, Telegram and Discord bots), an Azure SAS signature, or a PuTTY key
   - a JSON web token or a bearer token
   - a password in a URL
   - an assignment to a secret name (`API_KEY=`, `SECRET_KEY=`, `secret_key_base:`, `"token":`) whose value mixes letters and digits, a password (`password:`, `DB_PASS=`) of 8 or more characters with a digit or symbol, or any other name ending in `key` whose value looks generated
+- **It is not text**, such as an image, archive or database, since the guard cannot read inside it.
 - **It is larger than 1 MiB.**
 
 The guard reads UTF-16 files as text, and it checks the same bytes that sync copies. `memory conflicts resolve --from` runs the guard on the merged content too.

@@ -179,8 +179,17 @@ describe("copyIn collisions", () => {
     expect(read(join(a!, "MEMORY.md"))).toBe("merged");
   });
 
+  it("copy in holds a binary native file, which the credential guard cannot read, and leaves the clone alone", async () => {
+    const folder = mapFolder("a");
+    put(join(folder, "img.bin"), Buffer.from([0, 0xff, 1]));
+    put(cloneFile("img.bin"), "text\n");
+    const out = await copyIn(clone, [spec], state, NOW, "laptop", async () => "resolved");
+    expect(out.held).toEqual([{ store: "pi", file: join(folder, "img.bin"), reason: expect.stringContaining("not a text file") }]);
+    expect(read(cloneFile("img.bin"))).toBe("text\n");
+    expect(out.conflicts).toEqual([]);
+  });
+
   it.each([
-    ["a binary native file", Buffer.from([0, 0xff, 1]), Buffer.from("text\n")],
     ["a binary clone file", Buffer.from("text\n"), Buffer.from([0xc3, 0x28, 2])],
   ])("copy in keeps %s byte for byte without the collide hook and files the clone version", async (_n, nativeData, cloneData) => {
     const folder = mapFolder("a");
