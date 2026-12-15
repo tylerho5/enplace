@@ -74,12 +74,12 @@ A file is held when:
   - a token with a known prefix or shape (GitHub, GitLab, Slack, AWS, Google, Stripe, OpenAI-style `sk-`, npm, PyPI, age, Vault, DigitalOcean, Hugging Face, SendGrid, Shopify, Mailgun, Linear, Notion, Telegram and Discord bots, Google `ya29.` access tokens), an Azure SAS signature, or a PuTTY key
   - a JSON web token or a bearer token
   - a password in a URL
-  - an assignment to a secret name (`API_KEY=`, `SECRET_KEY=`, `secret_key_base:`, `"token":`) whose value mixes letters and digits, a password (`password:`, `DB_PASS=`) of 8 or more characters with a digit or symbol, or any other name ending in `key` whose value looks generated
+  - an assignment to a secret name (`API_KEY=`, `SECRET_KEY=`, `secret_key_base:`, `"token":`) whose value mixes letters and digits, a password (`password:`, `DB_PASS=`) of 8 or more characters with a digit or symbol, a quoted passphrase of three or more words (or an unquoted one under a `passphrase` name), or any other name ending in `key` whose value looks generated
 - **It is not text**, such as an image, archive or database, since the guard cannot read inside it.
 - **It is larger than 1 MiB.**
 
 The guard reads UTF-16 files as text, and it checks the same bytes that sync copies. `memory conflicts resolve --from` runs the guard on the merged content too.
 
-Placeholders such as `API_KEY=<your key>` or `${{ secrets.TOKEN }}` pass, and so do values that point at a secret without holding it: an ARN, a path or URL with no generated-looking part, code with no digits that reads a secret (`os.environ["DB_PASSWORD"]`, `process.env.TOKEN`), and git's `signingkey`. For a password, only a path that starts with `/`, `~/`, `./`, `../`, a drive letter or `$` counts as a reference. A placeholder does not hide what follows it: in `?api_key=<key>&api_secret=...` the second value is still checked. Edit or move a held file, and the next sync picks it up.
+Placeholders such as `API_KEY=<your key>` or `${{ secrets.TOKEN }}` pass, and so do values that point at a secret without holding it: an ARN, a path or URL with no generated-looking part, code with no digits that reads a secret (`os.environ["DB_PASSWORD"]`, `process.env.TOKEN`), and git's `signingkey`. For a password, only a variable (`$DB_PASSWORD`, `${DB_PASSWORD}`), a path that starts with a folder (`/run/secrets/`, `~/`, `./`, `../`, a drive letter), or code that names where it reads from (`settings.DB_PASSWORD`, `getpass.getpass()`) counts as a reference, and a URL with a `user:password@` part never does. A placeholder does not hide what follows it: in `?api_key=<key>&api_secret=...` the second value is still checked. Edit or move a held file, and the next sync picks it up.
 
 A memory fact or instruction file that quotes a token is held the same way. Remove the token, and the next sync picks the file up.

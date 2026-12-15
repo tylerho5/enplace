@@ -136,6 +136,9 @@ describe("personal file credential guard", () => {
   it.each([
     ["git signing keys", "[user]\n\tsigningkey = ~/.ssh/id_ed25519.pub\n\tsigningkey = 3AA5C34371567BD2\n"],
     ["code that reads a secret", 'password = os.environ["DB_PASSWORD"]\npassword = req.body.password;\nDB_PASSWORD = process.env.DB_PASSWORD\npassword_hash = generate_password_hash(pw)\n'],
+    ["password sources", "password = getpass.getpass(prompt)\npassword = settings.DB_PASSWORD\npassword = vault.read(path)\npasswordFile=/run/secrets/db_password\npassword: $DB_PASSWORD\npassword: ${DB_PASSWORD}\npassword_reset_url: https://app.example.com/account/reset\n`{\"user\": $API_USER, \"password\": $API_PASSWORD}`\n"],
+    ["a test result named pass", "results.push({ id: t.id, pass: result.status === 0 });\n"],
+    ["prose about passwords", "The password field is required.\nRotate the passphrase yearly.\npassword: see the vault\n"],
     ["names, URLs and paths", "secret_id: prod/rds/analytics-2024\nsecret_arn: arn:aws:secretsmanager:us-east-1:123456789012:secret:prod/db-AbCdEf\ntoken_url: https://auth.example.com/oauth2/v1/token\ncredentials_path: ~/.config/app/credentials2.json\ntokenizer: cl100k_base_tokenizer_v2\npasswordFile=/run/secrets/db_password\n"],
   ])("lets references to secrets through: %s", (_what, text) => {
     expect(held("notes/setup.md", text)).toBeNull();
@@ -153,8 +156,28 @@ describe("personal file credential guard", () => {
     "GITHUB_TOKEN_URL=https://example.com/hooks/a1b2c3d4e5f6g7h8i9j0k1l2",
     "client_secret=abc123def456.ghi789jkl012",
     "api_key=decode(ab12cd34ef56gh78ij90kl12)",
+    "DB_PASSWORD=postgres://app:correct-horse-battery@db.internal/app",
+    "password: https://admin:SuperSecretPass!@db.example.com",
+    "redis_password=redis://:hunterhunter!@cache:6379",
+    "password=Hunter(two)!x",
+    "password = Winter[Snow]!",
+    "PASSWORD=my(secret)pass",
+    "db_password: Correct.Horse.Battery",
+    "smtp_password=Abc.Def.Ghij",
+    "password=/Xyzzy!plugh",
+    "password=~Tr0ub4dor&3",
+    "password=$ecretPass1",
+    "password: $uperSecret!",
+    "password=$ecur3Pass",
   ])("holds a secret that only looks like a reference: %s", (line) => {
-    expect(held("notes/config.md", `${line}\n`)).toMatch(/credential assignment/);
+    expect(held("notes/config.md", `${line}\n`)).toMatch(/looks like it holds/);
+  });
+
+  it.each([
+    'password = "correct horse battery staple"',
+    "passphrase: correct horse battery staple",
+  ])("holds a passphrase of several words: %s", (line) => {
+    expect(held("notes/config.md", `${line}\n`)).toMatch(/passphrase/);
   });
 
   it("finds a credential after a placeholder that matches the same pattern first", () => {

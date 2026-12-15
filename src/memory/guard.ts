@@ -42,14 +42,18 @@ const CREDENTIAL_FILES: RegExp[] = [
 ];
 
 const mixed = (s: string) => /[A-Za-z]/.test(s) && /\d/.test(s);
-const placeholder = (v: string) => /^[<{$%[(]/.test(v) || /^(x+|\*+|\.+|changeme|redacted|none|null|true|false)$/i.test(v);
+// A template or variable standing in for a value: <your-key>, {{ secrets.X }}, ${VAR}, $DB_PASSWORD, %VAR%.
+const placeholder = (v: string) =>
+  /^<[^<>]*>/.test(v) || /^\{\{|^\{[A-Za-z_][\w.]*\}/.test(v) || /^\$(?:\{|\(|[A-Za-z_]+$|[A-Z_][A-Z0-9_]*$)/.test(v) || /^%[A-Za-z_][\w]*%/.test(v)
+  || /^(x+|\*+|\.+|changeme|redacted|none|null|true|false)$/i.test(v);
 // A value shaped like generated key material: all three letter and digit classes, long hex, or long base64.
 const random = (v: string) =>
   (/[a-z]/.test(v) && /[A-Z]/.test(v) && /\d/.test(v)) || /^[0-9a-f]{32,}$/i.test(v) || (/^[A-Za-z0-9+/]{32,}={0,2}$/.test(v) && /\d/.test(v));
 const decodesToLogin = (v: string) => /^[^\s:]+:\S+$/.test(Buffer.from(v, "base64").toString("latin1"));
 
 // A name that marks its value a password: any letter and a digit or symbol, 8 characters or more.
-const PASSWORD_NAME = /passw(?:or)?d|passphrase|pwd|(?:^|[_.-])pass(?:$|[_.-])/i;
+// A bare "pass" is more often a test result (pass: status === 0) than a password, so it needs a prefix or suffix (DB_PASS, pass_db).
+const PASSWORD_NAME = /passw(?:or)?d|passphrase|pwd|[_.-]pass(?:$|[_.-])|^pass[_.-]/i;
 // A name that marks its value a secret when the value is long and mixes letters and digits.
 const SECRET_NAME = /tokens?(?![a-z])|secrets?(?![a-z])|api[_-]?key|apikey|access[_-]?key|private[_-]?key|client[_-]?secret|auth[_-]?key|signing[_-]?key|encryption[_-]?key|master[_-]?key|credential/i;
 // Any other name ending in "key" ("key", ANTHROPIC_KEY) only when the value looks generated.
@@ -58,20 +62,29 @@ const KEY_NAME = /key$/i;
 // A part of a path or URL that looks generated: long, mixing letters and digits, and either very long or without word separators.
 const generatedPart = (part: string) => part.length >= 12 && mixed(part) && (part.length >= 24 || !/[-_.]/.test(part));
 
-// A value that points at a secret rather than holding one: an ARN, a URL or path with no generated part, or code that reads a
-// secret (os.environ["X"], process.env.X, req.body.password) and holds no digit. A password's value counts only as an anchored path.
+// A call or subscript on a dotted name, with nothing after it: os.environ["X"], vault.read(path), getpass.getpass(prompt).
+const CALL = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*(?:\([^()[\]]*\)?|\[[^()[\]]*\]?)$/;
+const DOTTED = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$/;
+// A part naming where a secret is read from, which is what lets code under a password name count as a reference.
+const SOURCE = /pass|secret|env|config|setting|body|param|self|vault|keyring|credential|getpass|option|request/i;
+const URL_RE = /^[a-z][a-z0-9+.-]{0,31}:\/\/([^\s/]*)(.*)$/i;
+
+// A value that points at a secret rather than holding one. Generated-looking text and a URL with a login never count. For a
+// password name, only a path that starts with a folder separator, or code that names where it reads from, counts.
 function isReference(v: string, password: boolean): boolean {
   if (/^arn:/i.test(v)) return true;
-  const url = /^[a-z][a-z0-9+.-]{0,31}:\/\/([^\s@/]*)(.*)$/i.exec(v);
-  if (url) return !url[2]!.split(/[/?#&=;]/).some(generatedPart);
-  if (/[([]/.test(v) || /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$/.test(v)) return !/\d/.test(v);
+  const url = URL_RE.exec(v);
+  if (url) return !url[1]!.includes("@") && !url[2]!.split(/[/?#&=;]/).some(generatedPart);
+  if (CALL.test(v) || DOTTED.test(v)) return !/\d/.test(v) && (!password || v.split(/[.([\]]/).some((p) => SOURCE.test(p)));
   const parts = v.split(/[/\\~]/);
-  if (password) return /^(?:[/~$]|\.\.?\/|[A-Za-z]:[/\\])/.test(v) && !parts.some(generatedPart);
-  return parts.length > 1 && !parts.some(generatedPart) && !random(v.replace(/[/\\~.:_-]/g, ""));
+  if (parts.some(generatedPart)) return false;
+  if (password) return /^(?:\/[^/\s]+\/|~\/|\.\.?\/|[A-Za-z]:[/\\])/.test(v);
+  return parts.length > 1 && !random(v.replace(/[/\\~.:_-]/g, ""));
 }
 
 function assignmentLooksSecret(name: string, value: string): boolean {
-  const v = value.replace(/[",;]+$/, "");
+  // Trailing JSON or code punctuation is not part of the value: {"password": $DB_PASSWORD}.
+  const v = value.replace(/[",;})\]]+$/, "");
   if (placeholder(v) || isReference(v, PASSWORD_NAME.test(name))) return false;
   // git's signingkey names a public key id or a public key file.
   if (/^(?:user\.)?signingkey$/i.test(name)) return false;
@@ -120,6 +133,16 @@ const CREDENTIAL_TEXT: { what: string; re: RegExp; check?: (m: RegExpExecArray) 
     what: "a credential assignment",
     re: /(?<![A-Za-z0-9])["']?([A-Za-z0-9_.-]{0,64}(?:token|secret|pass(?:word|wd|phrase)?|pwd|key|credentials?)[A-Za-z0-9_.-]{0,32})["']?\s*[:=]\s*["']?([^\s"'`]{8,256})/gi,
     check: (m) => assignmentLooksSecret(m[1]!, m[2]!),
+  },
+  {
+    what: "a passphrase",
+    re: /(?<![A-Za-z0-9])["']?[A-Za-z0-9_.-]{0,64}(?:passw(?:or)?d|passphrase|pwd)["']?\s*[:=]\s*(?:(["'])([^"'\n]{8,200})\1|([^"'\n]{8,200}))/i,
+    check: (m) => {
+      const v = (m[2] ?? m[3] ?? "").trim();
+      const quoted = m[2] !== undefined;
+      // An unquoted line counts only under a passphrase name, where prose is unlikely; a quoted one under any password name.
+      return v.split(/\s+/).length >= 3 && !placeholder(v) && (quoted || /passphrase/i.test(m[0]));
+    },
   },
   { what: "a bearer token", re: /\bBearer\s+([A-Za-z0-9._~+/-]{20,})/, check: (m) => mixed(m[1]!) },
   { what: "a password in a URL", re: /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,31}:\/\/[^\s/:@]{1,256}:([^\s/@]{6,256})@/i, check: (m) => !/^[<{$]/.test(m[1]!) && /\d/.test(m[1]!) },
