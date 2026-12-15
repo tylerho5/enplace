@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { renderScope } from "../helpers/render-scope.js";
 import { discoverCheckouts, type Device } from "../../src/device.js";
 import { parsePolicy } from "../../src/policy/parse.js";
 import { applyLinks, planLinks } from "../../src/render/links.js";
@@ -62,7 +63,7 @@ async function render(text: string): Promise<Rendered> {
   const { policy, errors } = parsePolicy(text, readdirSync(lib));
   expect(errors).toEqual([]);
   const state = loadState();
-  const links = await planLinks(policy, device(), "all", state);
+  const links = await planLinks(policy, device(), await renderScope(device()), state);
   const linkRes = await applyLinks(links.actions, state);
   const out: Rendered = { needsYou: [...links.needsYou, ...linkRes.needsYou], unchanged: [...links.unchanged] };
   for (const co of await discoverCheckouts(device())) {

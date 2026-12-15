@@ -14,6 +14,8 @@ flowchart LR
 
 Sync runs whenever you invoke `enplace sync`, whenever a CLI command edits `enplace.toml`, and from any background trigger you enabled with `enplace install`.
 
+Intake, capture and rendering share one list of checkouts per run. Sync saves each worktree's Git index listing under `~/.cache/enplace/indexes`. The listing contains paths, blob IDs, modes, stages and flags. If the index changes or a saved listing is unreadable, enplace asks Git again. A dry run can read this cache and never updates it.
+
 ## Background triggers
 
 Each trigger is optional and stored under `[triggers]` in `~/.config/enplace/device.toml`:
@@ -26,7 +28,11 @@ The watcher first checks the skills repo remote with `git ls-remote` after 30 se
 
 ## Locking and failure recovery
 
-A lock prevents overlapping syncs on the same device. If another sync already holds the lock, the new run prints `Sync skipped.` and exits `2` (`status: "refused"` with lock holder `pid` under `--json`).
+If Git fails to list the checkouts, sync stops before intake, capture and rendering. Fix the reported checkout and run `enplace sync` again.
+
+A lock prevents overlapping syncs on the same device. A manual sync waits up to 60 seconds. If the lock is still held, it prints `Sync skipped.` and exits `2` (`status: "refused"` with lock holder `pid` under `--json`).
+
+The watcher keeps one pending sync when the lock is busy. It retries after five seconds and doubles the delay up to one minute. Later edits join the pending sync.
 
 If the pull cannot proceed because the local skills clone is dirty, ahead, diverged, or offline, `enplace` preserves the last known good rendered state and `enplace status` reports the reason.
 

@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { renderScope } from "./helpers/render-scope.js";
 import { capture, toDef, type CaptureOptions } from "../src/capture.js";
 import type { Device } from "../src/device.js";
 import type { Runner } from "../src/exec.js";
@@ -68,7 +69,7 @@ const fakeClaude: Runner = async (_cmd, args, opts = {}) => {
 async function render(text: string, dev = device()) {
   const { policy } = parsePolicy(text, []);
   const state = loadState();
-  const plan = await planMcp(policy, dev, "all", state, { getSecret: async (n) => secrets[n] ?? null });
+  const plan = await planMcp(policy, dev, await renderScope(dev), state, { getSecret: async (n) => secrets[n] ?? null });
   const result = await applyMcp(plan.actions, state, { run: fakeClaude });
   return [...plan.needsYou, ...result.needsYou];
 }
@@ -308,7 +309,7 @@ describe("capture", () => {
     setRemoved(state, loc, ["exa"]);
     saveState(state);
     const after = loadState();
-    await planMcp(parsePolicy(BASE, []).policy, device(), "all", after, { getSecret: async () => null });
+    await planMcp(parsePolicy(BASE, []).policy, device(), await renderScope(device()), after, { getSecret: async () => null });
     expect([ownedAt(after, loc), removedAt(after, loc)]).toEqual([{}, []]);
   });
 

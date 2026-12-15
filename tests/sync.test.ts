@@ -238,6 +238,25 @@ describe("sync", () => {
     expect(r.unchanged.map((u) => u.reason_code)).toContain(code);
   });
 
+  it("keeps the previous placement when discovery fails and retries on the next sync", async () => {
+    const project = join(root, "project");
+    const a = device("a", remote(), [project]);
+    a.use();
+    git(root, "init", "-q", project);
+    const config = join(project, ".git/config");
+    const good = readFileSync(config);
+    writeFileSync(config, "[invalid\n");
+    skillFolder(join(a.home, ".claude/skills"), "demo");
+    const failed = await sync({ scope: "all", quiet: true }, a.deps());
+    expect(failed.needsYou.map((n) => n.reason_code)).toContain("discovery_failed");
+    expect(failed.stages).toMatchObject({ capture: "not_run", render: "not_run" });
+    expect(lstatSync(join(a.home, ".claude/skills/demo")).isDirectory()).toBe(true);
+    writeFileSync(config, good);
+    const retried = await sync({ scope: "all", quiet: true }, a.deps());
+    expect(retried.stages.render).toBe("done");
+    expect(linkTarget(join(a.home, ".claude/skills/demo"))).toBe(realpathSync(join(a.clone, "demo")));
+  });
+
   it("a sync skipped on a held lock is refused, says nothing was checked and marks the JSON", async () => {
     const a = device("a", remote());
     a.use();

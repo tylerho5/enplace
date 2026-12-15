@@ -25,6 +25,7 @@ import { planPlugins } from "./render/plugins.js";
 import { withCommandLock } from "./repo.js";
 import { secretsFile } from "./secrets.js";
 import { parsePolicyAt } from "./sources/catalog.js";
+import { indexCacheDir } from "./gitindex.js";
 import { sourceCacheDir } from "./sources/cache.js";
 import { applyNative, planNative } from "./sources/native.js";
 import { loadState, saveState, stateFile, type State } from "./state.js";
@@ -175,8 +176,8 @@ const ARTIFACTS: Artifact[] = [
     id: "skill-links", layer: "link", purge: true,
     detect: (c) => detail(Object.keys(c.state.links).length, "owned skill link"),
     remove: async (c) => {
-      const { device } = await c.scoped();
-      const plan = await planLinks(c.emptied, device, "all", c.state, c.env, c.plugins());
+      const { device, checkouts } = await c.scoped();
+      const plan = await planLinks(c.emptied, device, { scope: "all", checkouts }, c.state, c.env, c.plugins());
       const res = await applyLinks(plan.actions.filter((a) => a.kind !== "link"), c.state, { prefer: device.linkKind });
       return asStep({ ...res, needsYou: [...plan.needsYou, ...res.needsYou] });
     },
@@ -233,8 +234,8 @@ const ARTIFACTS: Artifact[] = [
     release: (c) => drop(c.state.hashes, "mcp:"),
     remove: async (c) => {
       const step = emptyStep();
-      const { device } = await c.scoped();
-      const plan = await planMcp(c.emptied, device, "all", c.state, { env: c.env, getSecret: async () => null });
+      const { device, checkouts } = await c.scoped();
+      const plan = await planMcp(c.emptied, device, { scope: "all", checkouts }, c.state, { env: c.env, getSecret: async () => null });
       step.needsYou.push(...plan.needsYou);
       const excludes = plan.actions.filter((a) => a.kind === "exclude");
       for (const a of plan.actions.filter((x) => x.kind !== "exclude")) {
@@ -294,6 +295,7 @@ const ARTIFACTS: Artifact[] = [
   },
   // Kept links and a Claude marketplace can still point into the cache, so it goes only after every purge step finished.
   { ...fileArtifact("source-cache", "cache", sourceCacheDir, "the source cache"), purge: true },
+  fileArtifact("index-cache", "cache", indexCacheDir, "the Git index cache"),
   fileArtifact("watch-pid", "state", () => join(configDir(), WATCH_PID), "the watcher's pid file"),
   fileArtifact("serve-pid", "state", () => join(configDir(), SERVE_PID), "the dashboard server's pid file"),
   fileArtifact("dashboard-token", "state", tokenFile, "the dashboard token"),

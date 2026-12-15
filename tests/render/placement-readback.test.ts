@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { renderScope } from "../helpers/render-scope.js";
 import { checkoutAt, discoverCheckouts, type Checkout, type Device } from "../../src/device.js";
 import { parsePolicy } from "../../src/policy/parse.js";
 import { effective } from "../../src/policy/resolve.js";
@@ -97,7 +98,7 @@ async function render(text: string, scope: string = "all", repoSkills: string[] 
   expect(errors).toEqual([]);
   const state = loadState();
   const out: Rendered = { policy, changed: [], needsYou: [], untouched: [], outcomes: [] };
-  const links = await planLinks(policy, device(), scope, state);
+  const links = await planLinks(policy, device(), await renderScope(device(), scope), state);
   const linkRes = await applyLinks(links.actions, state);
   out.changed.push(...linkRes.changed);
   out.needsYou.push(...links.needsYou, ...linkRes.needsYou);
@@ -121,7 +122,7 @@ async function render(text: string, scope: string = "all", repoSkills: string[] 
     out.untouched.push(...ov.unchanged, ...ovRes.unchanged);
     out.outcomes.push(...ovRes.outcomes);
   }
-  const mcp = await planMcp(policy, device(), scope, state, { getSecret: async () => null });
+  const mcp = await planMcp(policy, device(), await renderScope(device(), scope), state, { getSecret: async () => null });
   const mcpRes = await applyMcp(mcp.actions, state, { run: fakeClaude(home) });
   out.changed.push(...mcpRes.changed);
   out.needsYou.push(...mcp.needsYou, ...mcpRes.needsYou);

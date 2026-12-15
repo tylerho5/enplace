@@ -3,7 +3,7 @@ import { cp, lstat, mkdir, readdir, realpath, rename, rm, writeFile } from "node
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import type { AgentDef } from "./agents/registry.js";
 import { runGit } from "./git.js";
-import { discoverCheckouts, expandHome, listLibrary, type Device } from "./device.js";
+import { discoverCheckouts, expandHome, listLibrary, type Checkout, type Device } from "./device.js";
 import { NAME, POLICY_FILE } from "./name.js";
 import type { Change, NeedsYou } from "./output.js";
 import { setReach } from "./policy/edit.js";
@@ -29,6 +29,7 @@ export interface IntakeCandidate {
 }
 
 export interface IntakeOptions {
+  checkouts?: Checkout[];
   state?: State;
   settle?: boolean;
 }
@@ -196,7 +197,7 @@ export async function scanIntake(
     }
   }
 
-  for (const co of await discoverCheckouts(device)) {
+  for (const co of opts.checkouts ?? await discoverCheckouts(device)) {
     const scope = `repo:${co.identity ?? co.path}`;
     for (const wt of co.worktrees) {
       const found = new Map<string, string[]>();

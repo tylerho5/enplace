@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, symlink
 import { dirname, join } from "node:path";
 import { parse } from "smol-toml";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { renderScope } from "../helpers/render-scope.js";
 import { readCodexRegion } from "../../src/agents/codex.js";
 import { checkoutAt, discoverCheckouts, type Device } from "../../src/device.js";
 import type { Runner } from "../../src/exec.js";
@@ -98,7 +99,7 @@ async function render(text: string) {
   const unchanged: { items: string[]; reason_code: string }[] = [];
   const outcomes: { item: string; agent: string; scope: string; before: string; after: string; state: string }[] = [];
 
-  const links = await planLinks(policy, device(), "all", state);
+  const links = await planLinks(policy, device(), await renderScope(device()), state);
   const linkRes = await applyLinks(links.actions, state);
   changed.push(...linkRes.changed);
   needsYou.push(...links.needsYou, ...linkRes.needsYou);
@@ -119,7 +120,7 @@ async function render(text: string) {
     outcomes.push(...(ovRes.outcomes ?? []));
   }
 
-  const mcp = await planMcp(policy, device(), "all", state, { getSecret: async () => null });
+  const mcp = await planMcp(policy, device(), await renderScope(device()), state, { getSecret: async () => null });
   const mcpRes = await applyMcp(mcp.actions, state, { run: fakeClaude });
   changed.push(...mcpRes.changed);
   needsYou.push(...mcp.needsYou, ...mcpRes.needsYou);

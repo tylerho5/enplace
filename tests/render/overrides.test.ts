@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { dirname, join } from "node:path";
 import { parse } from "smol-toml";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { renderScope } from "../helpers/render-scope.js";
 import { readCodexRegion } from "../../src/agents/codex.js";
 import { checkoutAt, type Device } from "../../src/device.js";
 import { parsePolicy } from "../../src/policy/parse.js";
@@ -169,7 +170,7 @@ describe("personal copy wins", () => {
     expect(needsYou).toEqual([]);
     expect(plan.actions.filter((a) => a.kind === "json")).toEqual([]);
     const { policy } = parsePolicy(text, readdirSync(lib));
-    const links = await planLinks(policy, device(), "all", loadState());
+    const links = await planLinks(policy, device(), await renderScope(device()), loadState());
     expect(links.actions.filter((a) => a.kind === "link" && a.skill === "pr")).toEqual([]);
   });
 
@@ -180,8 +181,8 @@ describe("personal copy wins", () => {
     const state = loadState();
     state.links[join(repo, ".agents/skills/pr")] = join(lib, "pr");
     const { policy } = parsePolicy(`[skills]\npr = { agents = ["antigravity", "claude"] }\n`, readdirSync(lib));
-    await planLinks(policy, device(), "all", state);
-    const again = await planLinks(policy, device(), "all", state);
+    await planLinks(policy, device(), await renderScope(device()), state);
+    const again = await planLinks(policy, device(), await renderScope(device()), state);
     expect(again.needsYou.filter((n) => n.reason_code === "cannot_enforce")).toEqual([]);
   });
 
@@ -227,8 +228,8 @@ describe("personal copy wins", () => {
     state.links[join(repo, ".agents/skills/pr")] = join(lib, "pr");
     const { policy, errors } = parsePolicy(`[skills]\npr = { agents = ["claude"], repo_copy = { agents = ["antigravity"], repos = ${HERE} } }\n`, readdirSync(lib));
     expect(errors).toEqual([]);
-    await planLinks(policy, device(), "all", state);
-    const again = await planLinks(policy, device(), "all", state);
+    await planLinks(policy, device(), await renderScope(device()), state);
+    const again = await planLinks(policy, device(), await renderScope(device()), state);
     expect(again.needsYou.filter((n) => n.reason_code === "cannot_enforce")).toEqual([]);
   });
 
@@ -252,7 +253,7 @@ describe("personal copy wins", () => {
     await run(text);
     const { policy } = parsePolicy(text, readdirSync(lib));
     const state = loadState();
-    await applyLinks((await planLinks(policy, device(), repo, state)).actions, state);
+    await applyLinks((await planLinks(policy, device(), await renderScope(device(), repo), state)).actions, state);
     expect(exclude()).toContain("/.pi/settings.json");
     expect(exclude()).toContain("/.agents/skills/gh");
     await run(text);
