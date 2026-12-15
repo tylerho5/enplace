@@ -10,7 +10,7 @@ import { renderOAuth } from "../agents/oauth.js";
 import { jsonMcpCodec, readMcpJson } from "../agents/pi.js";
 import { toDef } from "../capture.js";
 import { activeAgents, envDir, loadRegistry, projectTrusted, type Env } from "../agents/registry.js";
-import { checkoutAt, discoverCheckouts, expandHome, type Checkout, type Device } from "../device.js";
+import { expandHome, type Checkout, type Device } from "../device.js";
 import { runCommand, type Runner } from "../exec.js";
 import { EditConflictError, editFile, TrackedCheckError, TrackedPathError } from "../fsedit.js";
 import { setPath } from "../jsonedit.js";
@@ -30,7 +30,7 @@ import { gitPath, trackedPaths } from "../worktrees.js";
 import { deviceExternal } from "../inventory.js";
 import { shippedServers } from "../ships.js";
 import { applyConnectors, planConnectors, type ConnectorsAction } from "./connectors.js";
-import { inside, worktreeLookup, writeExclude, type ExcludeAction, type LinkScope } from "./links.js";
+import { inside, worktreeLookup, writeExclude, type ExcludeAction, type RenderScope } from "./links.js";
 import type { RenderOutcome } from "./outcome.js";
 import type { Overlaid } from "./overrides.js";
 
@@ -281,7 +281,7 @@ async function currentAt(a: Located, state: State): Promise<Hashes> {
 }
 
 export async function planMcp(
-  policy: Policy, device: Device, scope: LinkScope, state: State, opts: McpPlanOptions = {},
+  policy: Policy, device: Device, { scope, checkouts }: RenderScope, state: State, opts: McpPlanOptions = {},
 ): Promise<McpPlan> {
   const env = opts.env ?? process.env;
   const registry = loadRegistry(policy, env);
@@ -395,7 +395,6 @@ export async function planMcp(
   const wanted = (a: string, repo: string | null) =>
     effective(policy, a, repo).mcp.filter((n) => !ignored(a).includes(n) && !policy.repoOnly?.includes(`mcp:${n}`));
   const userNames = Object.fromEntries(agents.map((a) => [a, wanted(a, null)])) as Record<string, string[]>;
-  const checkouts: Checkout[] = scope === "all" ? await discoverCheckouts(device) : [await checkoutAt(scope)];
   const repoNames = Object.fromEntries(checkouts.map((co) => [
     co.path, Object.fromEntries(agents.map((a) => [a, wanted(a, co.identity)])),
   ])) as Record<string, Record<string, string[]>>;

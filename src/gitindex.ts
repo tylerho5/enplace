@@ -1,6 +1,10 @@
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { runGit } from "./git.js";
+import { NAME } from "./name.js";
 
 export interface IndexEntry {
   tag: string;
@@ -48,7 +52,7 @@ function gitDirOf(top: string): string | null {
 function stampOf(file: string): string | null {
   try {
     const s = statSync(file, { bigint: true });
-    return `${s.ino}:${s.mtimeNs}:${s.size}`;
+    return `${s.dev}:${s.ino}:${s.ctimeNs}:${s.mtimeNs}:${s.size}`;
   } catch {
     return null;
   }
@@ -107,17 +111,41 @@ const views = new Map<string, { stamp: string; view: IndexView | null }>();
 const loading = new Map<string, Promise<IndexView | null>>();
 const blobs = new Map<string, string>();
 
-async function load(at: Located, stamp: string, maxBuffer: number): Promise<IndexView | null> {
+export const indexCacheDir = () => join(homedir(), ".cache", NAME, "indexes");
+
+function readListing(file: string, header: string, maxBuffer: number): string | null {
+  try {
+    const text = gunzipSync(readFileSync(file), { maxOutputLength: header.length + maxBuffer }).toString("utf8");
+    return text.startsWith(header) ? text.slice(header.length) : null;
+  } catch {
+    return null;
+  }
+}
+
+function trySaveListing(file: string, text: string): void {
+  try {
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    writeFileSync(file, gzipSync(text, { level: 1 }), { mode: 0o600 });
+  } catch {}
+}
+
+async function load(at: Located, stamp: string, maxBuffer: number, save: boolean): Promise<IndexView | null> {
+  const file = join(indexCacheDir(), createHash("sha256").update(at.index).digest("hex"));
+  const header = stamp + "\n";
+  const saved = readListing(file, header, maxBuffer);
+  const cached = saved === null ? null : parse(at.top, saved);
+  if (cached) return cached;
   const r = await runGit(at.top, ["ls-files", "-s", "-v", "-z"], { maxBuffer }).catch(() => null);
-  const view = r?.status === 0 ? parse(at.top, r.stdout) : null;
-  views.set(at.top, { stamp, view });
+  if (r?.status !== 0) return null;
+  const view = parse(at.top, r.stdout);
+  if (save && view && stampOf(at.index) === stamp) trySaveListing(file, header + r.stdout);
   return view;
 }
 
 const seen = (view: IndexView | null, at: Located): IndexAt | null => (view ? { view, prefix: at.prefix } : null);
 
 // null when there is no worktree, git fails, or the listing is over the size cap; callers then ask git directly.
-export async function indexView(dir: string, opts: { maxBytes?: number } = {}): Promise<IndexAt | null> {
+export async function indexView(dir: string, opts: { maxBytes?: number; save?: boolean } = {}): Promise<IndexAt | null> {
   const at = locate(dir);
   const stamp = at && stampOf(at.index);
   if (!at || stamp === null) return null;
@@ -126,7 +154,10 @@ export async function indexView(dir: string, opts: { maxBytes?: number } = {}): 
   const id = `${at.top}\0${stamp}`;
   let pending = loading.get(id);
   if (!pending) {
-    pending = load(at, stamp, opts.maxBytes ?? MAX_LISTING).finally(() => loading.delete(id));
+    pending = load(at, stamp, opts.maxBytes ?? MAX_LISTING, opts.save ?? false).then((view) => {
+      views.set(at.top, { stamp, view });
+      return view;
+    }).finally(() => loading.delete(id));
     loading.set(id, pending);
   }
   return seen(await pending, at);
@@ -141,10 +172,10 @@ export function peekIndexView(dir: string): IndexAt | null {
   return hit?.stamp === stamp ? seen(hit.view, at) : null;
 }
 
-export async function warmIndexViews(dirs: string[]): Promise<void> {
+export async function warmIndexViews(dirs: string[], opts: { save?: boolean } = {}): Promise<void> {
   const queue = [...new Set(dirs)];
   const next = async () => {
-    for (let d = queue.shift(); d !== undefined; d = queue.shift()) await indexView(d);
+    for (let d = queue.shift(); d !== undefined; d = queue.shift()) await indexView(d, opts);
   };
   await Promise.all(Array.from({ length: Math.min(POOL, queue.length) }, next));
 }

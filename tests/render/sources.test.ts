@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { renderScope } from "../helpers/render-scope.js";
 import type { Device } from "../../src/device.js";
 import { applyLinks, planLinks } from "../../src/render/links.js";
 import { planUserOverrides } from "../../src/render/overrides.js";
@@ -61,7 +62,7 @@ async function sync(text: string) {
   const { policy, errors } = parsePolicyAt(lib, text);
   expect(errors).toEqual([]);
   const state = loadState();
-  const plan = await planLinks(policy, device(), "all", state);
+  const plan = await planLinks(policy, device(), await renderScope(device()), state);
   const result = await applyLinks(plan.actions, state);
   return { plan, result, needsYou: [...plan.needsYou, ...result.needsYou] };
 }

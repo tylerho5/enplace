@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { renderScope } from "../helpers/render-scope.js";
 import { capture } from "../../src/capture.js";
 import type { Device } from "../../src/device.js";
 import type { Runner } from "../../src/exec.js";
@@ -75,7 +76,7 @@ async function run(args: string[], mode: Mode = {}, hold = false) {
   const { policy: p, errors } = parsePolicy(policy(args), []);
   expect(errors).toEqual([]);
   const state = loadState();
-  const plan = await planMcp(p, device(), "all", state, { getSecret: async () => null, hold });
+  const plan = await planMcp(p, device(), await renderScope(device()), state, { getSecret: async () => null, hold });
   const res = await applyMcp(plan.actions, state, { run: fakeClaude(mode), hold });
   return { plan, res, state, needsYou: [...plan.needsYou, ...res.needsYou] };
 }
@@ -138,7 +139,7 @@ describe("a failed Claude update", () => {
     await run(["-y", "ctx2"], { failAdd: true });
     const state: State = loadState();
     const { policy: p } = parsePolicy(`[mcp.ctx]\ncommand = "npx"\n`, []);
-    const plan = await planMcp(p, device(), "all", state, { getSecret: async () => null });
+    const plan = await planMcp(p, device(), await renderScope(device()), state, { getSecret: async () => null });
     await applyMcp(plan.actions, state, { run: fakeClaude() });
     expect(pendingAddAt(state, LOC)).toEqual([]);
   });

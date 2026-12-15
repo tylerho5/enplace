@@ -188,7 +188,7 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
   const { scoped, checkouts, needsYou: unreadable } = await planningInputs(ctx, device, state, out.unchanged);
   out.needsYou.push(...unreadable);
 
-  for (const c of await scanIntake(scoped, registry, ctx.now(), { state })) {
+  for (const c of await scanIntake(scoped, registry, ctx.now(), { state, checkouts })) {
     if (c.kind === "adopt") for (const agent of c.agents) pending(`skill:${c.name}`, agent, "user", "harness folder", `skill:${c.name} would be adopted into the library`);
     else if (c.needsYou) out.needsYou.push(c.needsYou);
   }
@@ -198,7 +198,7 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
   out.needsYou.push(...cap.needsYou, ...cap.conflicts.map((c) => ({ reason_code: c.reason_code, agent: c.agent, scope: c.scope, action: c.action })));
 
   const plugins = pluginStates(policy, scoped, state, ctx.env);
-  const links = await planLinks(policy, scoped, "all", state, ctx.env, plugins);
+  const links = await planLinks(policy, scoped, { scope: "all", checkouts }, state, ctx.env, plugins);
   out.needsYou.push(...links.needsYou);
   const skills = new Set<string>();
   const agents = activeAgents(policy).filter((a) => registry[a]);
@@ -278,7 +278,7 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
     out.effect.push({ item: `skill:${x.skill}`, agent: "all", scope: x.repo, layer: "source", before: x.state, after: x.state, state: "unchanged" });
     out.needsYou.push({ reason_code: `export_${x.state}`, scope: x.repo, action: EXPORT_ACTIONS[x.state](x.skill, x.repo) });
   }
-  const mcp = await planMcp(policy, scoped, "all", state, { env: ctx.env, getSecret: ctx.getSecret });
+  const mcp = await planMcp(policy, scoped, { scope: "all", checkouts }, state, { env: ctx.env, getSecret: ctx.getSecret });
   out.needsYou.push(...mcp.needsYou);
   const servers = new Set(mcp.unchanged.flatMap((u) => u.items).filter((i) => i.startsWith("mcp:")));
   const drifted = new Set<string>();
@@ -416,7 +416,7 @@ export async function planSync(deps: SyncDeps, opts: { scope: "here" | "all"; wi
   const row = (item: string, agent: string, scope: string, layer: string, before: string, after: string) =>
     out.effect.push({ item, agent, scope, layer, before, after, state: planned });
 
-  for (const c of await scanIntake(scoped, registry, ctx.now(), { state })) {
+  for (const c of await scanIntake(scoped, registry, ctx.now(), { state, checkouts })) {
     if (c.kind !== "adopt") {
       if (c.needsYou) out.needsYou.push(c.needsYou);
       continue;
@@ -431,7 +431,7 @@ export async function planSync(deps: SyncDeps, opts: { scope: "here" | "all"; wi
   out.needsYou.push(...cap.needsYou, ...cap.conflicts.map((c) => ({ reason_code: c.reason_code, agent: c.agent, scope: c.scope, action: c.action })));
   for (const e of cap.effects) row(e.item, e.agent, e.scope, "policy", e.before, e.after);
 
-  const plannerScope = opts.scope === "all" ? "all" : here?.path ?? ctx.cwd;
+  const plannerScope = { scope: opts.scope, checkouts };
   const plugins = pluginStates(policy, scoped, state, ctx.env);
   const links = await planLinks(policy, scoped, plannerScope, state, ctx.env, plugins);
   out.needsYou.push(...links.needsYou);

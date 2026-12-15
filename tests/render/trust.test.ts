@@ -1,6 +1,7 @@
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { renderScope } from "../helpers/render-scope.js";
 import { checkoutAt, type Device } from "../../src/device.js";
 import { parsePolicy } from "../../src/policy/parse.js";
 import { applyLinks, planLinks } from "../../src/render/links.js";
@@ -59,9 +60,9 @@ async function run() {
   const { policy, errors } = parsePolicy(POLICY, readdirSync(lib));
   expect(errors).toEqual([]);
   const state = loadState();
-  const links = await planLinks(policy, device(), "all", state);
+  const links = await planLinks(policy, device(), await renderScope(device()), state);
   await applyLinks(links.actions, state);
-  const mcp = await planMcp(policy, device(), "all", state, { getSecret: async () => null });
+  const mcp = await planMcp(policy, device(), await renderScope(device()), state, { getSecret: async () => null });
   await applyMcp(mcp.actions, state, { run: async () => ({ status: 0, stdout: "", stderr: "" }) });
   const co = await checkoutAt(repo);
   return { needsYou: [...links.needsYou, ...mcp.needsYou], co };

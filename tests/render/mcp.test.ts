@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parse } from "smol-toml";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { renderScope } from "../helpers/render-scope.js";
 import { readCodexRegion } from "../../src/agents/codex.js";
 import type { Device } from "../../src/device.js";
 import type { Runner } from "../../src/exec.js";
@@ -113,7 +114,7 @@ async function run(text: string, opts: McpApplyOptions = {}) {
     if (locked.includes(n)) throw new SecretLocked(n, "the macOS keychain");
     return secrets[n] ?? null;
   };
-  const plan = await planMcp(policy, device(), "all", state, { getSecret, inBothStores: async (names) => names.filter((n) => doubled.includes(n)).map((name) => ({ name, store: "the macOS keychain", file: "/cfg/secrets.toml" })) });
+  const plan = await planMcp(policy, device(), await renderScope(device()), state, { getSecret, inBothStores: async (names) => names.filter((n) => doubled.includes(n)).map((name) => ({ name, store: "the macOS keychain", file: "/cfg/secrets.toml" })) });
   const result = await applyMcp(plan.actions, state, { run: fakeClaude, ...opts });
   const settled = await settleOverlays(state, () => true);
   saveState(state);
@@ -555,7 +556,7 @@ repo_copy = { ${CODEX}, ${ACME} }` }));
     write(codexUser(), "");
     const { policy, errors } = parsePolicy(defs({ ctx: ALL, datadog: ALL }), []);
     expect(errors).toEqual([]);
-    const plan = await planMcp(policy, device(), "all", state, { getSecret: async (n) => secrets[n] ?? null, hold: true });
+    const plan = await planMcp(policy, device(), await renderScope(device()), state, { getSecret: async (n) => secrets[n] ?? null, hold: true });
     await applyMcp(plan.actions, state, { run: fakeClaude, hold: true });
     const region = readCodexRegion(read(codexUser()));
     expect(region.mcp ?? "").not.toContain("[mcp_servers.ctx]");
@@ -613,7 +614,7 @@ describe("a repo-scoped plan started inside a checkout", () => {
     const before = process.cwd();
     process.chdir(dir);
     try {
-      const plan = await planMcp(policy, device(), dir, state, { getSecret: async () => null });
+      const plan = await planMcp(policy, device(), await renderScope(device(), dir), state, { getSecret: async () => null });
       expect(plan.actions.filter((a) => a.kind === "claude" && a.cwd === null)).toEqual([]);
     } finally {
       process.chdir(before);

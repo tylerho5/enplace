@@ -446,14 +446,13 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   const writable = pullState !== undefined && WRITABLE.includes(pullState) && !missingSkills;
   let registry = loadRegistry(policy, ctx.env);
   let agents = activeAgents(policy).filter((a) => registry[a]);
-  let checkouts: Checkout[] = [];
-  let discovered = true;
+  let checkouts: Checkout[];
   try {
     checkouts = await discoverCheckouts(scoped);
-    await warmIndexViews(checkouts.flatMap((c) => c.worktrees));
+    await warmIndexViews(checkouts.flatMap((c) => c.worktrees), { save: true });
   } catch (e) {
-    discovered = false;
-    out.needsYou.push({ reason_code: "discovery_failed", action: `Could not list the checkouts under ${scoped.searchRoots.join(", ")} (${safeMessage(e)}); repo scopes were skipped.` });
+    out.needsYou.push({ reason_code: "discovery_failed", action: `Could not list the checkouts under ${scoped.searchRoots.join(", ")} (${safeMessage(e)}); sync stopped before capture and rendering.` });
+    return finish(ctx, device, out, notes, pullState, false, "discovery_failed");
   }
   const now = ctx.now();
 
@@ -528,7 +527,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
           out.counts.adopted_skills++;
         }
       }
-      for (const c of await scanIntake(scoped, registry, now, { state })) {
+      for (const c of await scanIntake(scoped, registry, now, { state, checkouts })) {
         if (c.kind !== "adopt") {
           if (c.needsYou) out.needsYou.push(c.needsYou);
           continue;
@@ -696,7 +695,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
 
   out.stages.render = "done";
   const keep = hereFilter(registry, agents, ctx.opts.scope, here);
-  const plannerScope = ctx.opts.scope === "all" ? "all" : here?.path ?? ctx.cwd;
+  const plannerScope = { scope: ctx.opts.scope, checkouts };
   const unit = async (agent: string, fn: () => Promise<void>, destination = `agent:${agent}`) => {
     try {
       await fn();
@@ -936,7 +935,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   await unit("all", async () => {
     const end = await settleOverlays(state, rendered, {
       unread: unreadOverlay(registry, agents, checkouts, ctx.env),
-      outside: ctx.opts.scope === "all" && discovered,
+      outside: ctx.opts.scope === "all",
     });
     renderNeeds.push(...end.needsYou);
     notes.push(...end.unchanged);
@@ -955,7 +954,6 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     out.stages.render === "done" &&
     !out.render.some((o) => o.state === "failed") &&
     !keptNeeds.some((n) => n.reason_code !== "pi_approval") &&
-    discovered &&
     !missingSkills;
   return finish(ctx, device, out, notes, pullState, renderClean, missingSkills ? "skill_missing" : undefined);
 }

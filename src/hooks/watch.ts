@@ -20,6 +20,7 @@ export const DEBOUNCE_MS = 5_000;
 export const BUILD_CHECK_MS = 60_000;
 export const POLL_MS = 30_000;
 export const MAX_POLL_MS = 10 * 60_000;
+export const MAX_BUSY_RETRY_MS = 60_000;
 
 export interface WatchTarget {
   path: string;
@@ -29,7 +30,7 @@ export interface WatchTarget {
 
 export interface WatchOptions {
   paths: () => Promise<WatchTarget[]>;
-  sync: () => Promise<unknown>;
+  sync: () => Promise<{ skipped?: { reason_code: string } } | void>;
   debounceMs?: number;
   settleMs?: number;
   watch?: typeof fsWatch;
@@ -48,28 +49,46 @@ export function startWatch(opts: WatchOptions): { close: () => void; poke: () =>
   const seen = new Map<string, string>();
   let timer: NodeJS.Timeout | undefined;
   let later: NodeJS.Timeout | undefined;
+  let retry: NodeJS.Timeout | undefined;
+  let busyBackoffMs = 0;
   let running = false;
   let pending = false;
   let closed = false;
 
   const schedule = () => {
-    if (closed) return;
+    if (closed || retry) return;
     clearTimeout(timer);
     timer = setTimeout(fire, debounce);
   };
-  const fire = async () => {
-    if (running) {
-      pending = true;
-      return;
-    }
-    running = true;
-    await opts.sync().catch(() => undefined);
+  const finish = () => {
     running = false;
-    await refresh();
     if (pending) {
       pending = false;
       schedule();
     }
+  };
+  const fire = async () => {
+    if (closed || retry) return;
+    if (running) {
+      pending = true;
+      return;
+    }
+    clearTimeout(timer);
+    running = true;
+    const result = await opts.sync().catch(() => undefined);
+    if (closed) return;
+    if (result?.skipped?.reason_code === "sync_busy") {
+      clearTimeout(timer);
+      busyBackoffMs = Math.min(Math.max(busyBackoffMs * 2, debounce), MAX_BUSY_RETRY_MS);
+      retry = setTimeout(() => {
+        retry = undefined;
+        void fire();
+      }, busyBackoffMs);
+    } else {
+      busyBackoffMs = 0;
+      await refresh();
+    }
+    finish();
   };
   const onEvent = (dir: string, name: string | null) => {
     const d = dirs.get(dir);
@@ -93,6 +112,7 @@ export function startWatch(opts: WatchOptions): { close: () => void; poke: () =>
   async function refresh() {
     if (closed) return;
     const targets = await opts.paths().catch(() => []);
+    if (closed) return;
     const want = new Map<string, Map<string, WatchTarget> | null>();
     for (const t of targets) {
       if (isDir(t.path)) {
@@ -132,11 +152,13 @@ export function startWatch(opts: WatchOptions): { close: () => void; poke: () =>
     }
   }
 
-  void refresh();
+  running = true;
+  void refresh().then(finish);
   return {
     poke: schedule,
     close() {
       closed = true;
+      clearTimeout(retry);
       clearTimeout(timer);
       clearTimeout(later);
       for (const d of dirs.values()) d.watcher.close();

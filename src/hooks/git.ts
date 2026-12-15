@@ -214,9 +214,10 @@ export async function renderWorktree(cwd: string, env: Env = process.env, lockWa
     const state = loadState();
     const parsed = parsePolicyAt(device.repo, readFileSync(join(device.repo, POLICY_FILE), "utf8"));
     if (parsed.errors.length) return;
-    const links = await planLinks(parsed.policy, device, wt, state, env);
-    await applyLinks(links.actions.filter((a) => a.kind === "exclude" || inside(wt, a.path)), state, { prefer: device.linkKind });
     const co = await checkoutAt(wt);
+    const scope = { scope: "here" as const, checkouts: [co] };
+    const links = await planLinks(parsed.policy, device, scope, state, env);
+    await applyLinks(links.actions.filter((a) => a.kind === "exclude" || inside(wt, a.path)), state, { prefer: device.linkKind });
     const here = (w: string) => sameDir(w, wt);
     // A file belongs to the deepest worktree holding it, so a primary worktree never writes into a nested one.
     const worktreeOf = worktreeLookup(co.worktrees);
@@ -232,7 +233,7 @@ export async function renderWorktree(cwd: string, env: Env = process.env, lockWa
     const agents = activeAgents(parsed.policy).filter((a) => registry[a]);
     const plug = await planPlugins({ policy: parsed.policy, inventory: plugins.inventory, registry, agents, state, checkout: co, env });
     await applyOverrides(plug.actions.filter((a) => a.kind === "plugin" && a.checkout && mine(a.file)), state);
-    const mcp = await planMcp(parsed.policy, device, wt, state, { env });
+    const mcp = await planMcp(parsed.policy, device, scope, state, { env });
     await applyMcp(mcp.actions.filter((a) => (a.kind === "json" || a.kind === "codex") && a.scope !== "user" && mine(a.file)), state);
     await settleOverlays(state, here);
     saveState(state);

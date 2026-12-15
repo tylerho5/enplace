@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { renderScope } from "./helpers/render-scope.js";
 import { checkoutAt, type Device } from "../src/device.js";
 import { editFile } from "../src/fsedit.js";
 import { gitHook } from "../src/hooks/git.js";
@@ -455,7 +456,7 @@ repos = ["github.com/o/app"]
       expect(errors).toEqual([]);
       const state = loadState();
       await preflightOverlays(state, () => true);
-      const plan = await planMcp(policy, device(), repo, state);
+      const plan = await planMcp(policy, device(), await renderScope(device(), repo), state);
       await applyMcp(plan.actions, state);
       await settleOverlays(state, () => true);
       saveState(state);
@@ -483,7 +484,7 @@ repos = ["github.com/o/app"]
       const { policy } = parsePolicy(MCP_POLICY, readdirSync(lib));
       const state = loadState();
       await preflightOverlays(state, () => true);
-      const plan = await planMcp(policy, device(), repo, state);
+      const plan = await planMcp(policy, device(), await renderScope(device(), repo), state);
       const mine = `{\n  "mcpServers": { "ctx": { "command": "mine" } }\n}\n`;
       write(mcpFile(), mine);
       const res = await applyMcp(plan.actions, state);
@@ -517,7 +518,7 @@ repos = ["github.com/o/app"]
       await preflightOverlays(state, () => true);
       const plan = await planOverrides(policy, device(), await checkoutAt(repo), state);
       await applyOverrides(plan.actions, state);
-      const mcp = await planMcp(policy, device(), repo, state);
+      const mcp = await planMcp(policy, device(), await renderScope(device(), repo), state);
       await applyMcp(mcp.actions, state);
       const registry = loadRegistry(policy);
       const agents = activeAgents(policy).filter((a) => registry[a]);
@@ -852,7 +853,7 @@ repos = ["github.com/o/app"]
       expect(errors).toEqual([]);
       const state = loadState();
       await preflightOverlays(state, () => true);
-      const plan = await planMcp(policy, device(), repo, state);
+      const plan = await planMcp(policy, device(), await renderScope(device(), repo), state);
       await applyMcp(plan.actions, state);
       await settleOverlays(state, () => true);
       saveState(state);

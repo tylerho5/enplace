@@ -2,10 +2,11 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSy
 import { rename, symlink, unlink } from "node:fs/promises";
 import { dirname, join, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { renderScope } from "../helpers/render-scope.js";
 import type { Device } from "../../src/device.js";
 import { parsePolicy } from "../../src/policy/parse.js";
 import { builtinAgents } from "../../src/agents/registry.js";
-import { applyLinks, createDirLink, planLinks, type LinkScope } from "../../src/render/links.js";
+import { applyLinks, createDirLink, planLinks } from "../../src/render/links.js";
 import { renderSkillManifests } from "../../src/render/skill-manifest.js";
 import { loadState } from "../../src/state.js";
 import { git, tempDir } from "../helpers/git.js";
@@ -58,9 +59,9 @@ function policyOf(text: string) {
   return policy;
 }
 
-async function sync(text: string, scope: LinkScope = "all") {
+async function sync(text: string, scope: string = "all") {
   const state = loadState();
-  const plan = await planLinks(policyOf(text), device(), scope, state);
+  const plan = await planLinks(policyOf(text), device(), await renderScope(device(), scope), state);
   const result = await applyLinks(plan.actions, state);
   return { plan, result, needsYou: [...plan.needsYou, ...result.needsYou], unchanged: [...plan.unchanged, ...result.unchanged] };
 }
@@ -103,7 +104,7 @@ describe("skill links", () => {
     git(repo, "commit", "-q", "-m", "track the skill links");
 
     const state = loadState();
-    const plan = await planLinks(policyOf(""), device(), "all", state);
+    const plan = await planLinks(policyOf(""), device(), await renderScope(device()), state);
     expect(plan.release.sort()).toEqual([link, claudeLink].sort());
     expect(plan.unchanged.map((u) => u.reason_code)).toEqual(["tracked_path", "tracked_path"]);
     const result = await applyLinks(plan.actions, state);
@@ -201,7 +202,7 @@ describe("skill links", () => {
     const text = `[skills]\nexecuting-plans = { agents = { except = ["codex"] } }\n`;
     const { policy, errors } = parsePolicy(text, readdirSync(lib), {}, undefined, ["executing-plans"]);
     expect(errors).toEqual([]);
-    const plan = await planLinks(policy, device(), "all", loadState());
+    const plan = await planLinks(policy, device(), await renderScope(device()), loadState());
     expect(plan.needsYou.map((n) => n.reason_code)).not.toContain("skill_missing");
   });
 

@@ -258,7 +258,7 @@ export async function importMachine(device: Device, opts: ImportOptions = {}): P
   const policy = parsed.policy;
 
   const plugins = pluginStates(policy, device, state, env);
-  const links = await planLinks(policy, device, "all", state, env, plugins);
+  const links = await planLinks(policy, device, { scope: "all", checkouts }, state, env, plugins);
   needsYou.push(...links.needsYou);
   const placed = new Set<string>();
   let ownedLinks = 0;

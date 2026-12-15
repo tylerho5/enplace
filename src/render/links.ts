@@ -3,7 +3,7 @@ import { lstat, mkdir, readFile, readlink, rename, rm, symlink, unlink, writeFil
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { safeMessage } from "../agents/mcpserver.js";
 import { activeAgents, loadRegistry, projectTrusted, type AgentDef, type Env, type ManualOnlyMarker } from "../agents/registry.js";
-import { checkoutAt, discoverCheckouts, expandHome, listLibrary, type Checkout, type Device } from "../device.js";
+import { expandHome, listLibrary, type Checkout, type Device } from "../device.js";
 import { mergeExclude } from "../gitexclude.js";
 import { trackedStatus } from "../fsedit.js";
 import { NAME } from "../name.js";
@@ -17,7 +17,10 @@ import { gitPath, trackedPaths } from "../worktrees.js";
 import type { RenderOutcome } from "./outcome.js";
 import { pluginSkills, pluginStates, type PluginState, type PluginStates, type SkillPlugin } from "./plugin-state.js";
 
-export type LinkScope = "all" | string;
+export interface RenderScope {
+  scope: "all" | "here";
+  checkouts: Checkout[];
+}
 
 export interface LinkAction {
   kind: "link";
@@ -198,7 +201,7 @@ const markerAction = (dir: string, m: ManualOnlyMarker) =>
     : `Add "${m.key}: ${m.value}" to the frontmatter of ${join(dir, "SKILL.md")}.`;
 
 export async function planLinks(
-  policy: Policy, device: Device, scope: LinkScope, state: State, env: Env = process.env,
+  policy: Policy, device: Device, { scope, checkouts }: RenderScope, state: State, env: Env = process.env,
   plugins: PluginStates = pluginStates(policy, device, state, env),
 ): Promise<LinkPlan> {
   const registry = loadRegistry(policy, env);
@@ -277,7 +280,6 @@ export async function planLinks(
     }
     return out;
   };
-  const checkouts: Checkout[] = scope === "all" ? await discoverCheckouts(device) : [await checkoutAt(scope)];
   onAt.set(null, await plugins.at(null));
   for (const co of checkouts) {
     if (co.identity === null) continue;

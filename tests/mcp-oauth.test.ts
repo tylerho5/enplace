@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { renderScope } from "./helpers/render-scope.js";
 import { runClaudeMcp } from "../src/agents/claude.js";
 import { readCodexMcp } from "../src/agents/codex.js";
 import type { NativeServer } from "../src/agents/mcpserver.js";
@@ -64,7 +65,7 @@ async function render(text: string) {
   const { policy, errors } = parsePolicy(text, []);
   expect(errors).toEqual([]);
   const state = loadState();
-  const plan = await planMcp(policy, device(), "all", state, { getSecret: async (n) => secrets[n] ?? null });
+  const plan = await planMcp(policy, device(), await renderScope(device()), state, { getSecret: async (n) => secrets[n] ?? null });
   const result = await applyMcp(plan.actions, state, { run: fakeClaude });
   return { plan, needsYou: [...plan.needsYou, ...result.needsYou] };
 }

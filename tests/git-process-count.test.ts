@@ -2,10 +2,12 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { checkoutAt, type Device } from "../src/device.js";
+import { clearIndexViews, indexCacheDir, indexView, warmIndexViews } from "../src/gitindex.js";
 import { parsePolicy } from "../src/policy/parse.js";
 import { planLinks } from "../src/render/links.js";
 import { planMcp } from "../src/render/mcp.js";
 import { planOverrides } from "../src/render/overrides.js";
+import { planSync } from "../src/status.js";
 import { loadState } from "../src/state.js";
 import { git, tempDir } from "./helpers/git.js";
 import { makeUpstream } from "./helpers/upstream.js";
@@ -47,6 +49,50 @@ function started(trace: string): Map<string, number> {
 }
 
 describe("git processes per sync", () => {
+  it("discovers each checkout once across intake, capture and rendering", async () => {
+    const repo = join(home, "code/app");
+    git(home, "clone", "-q", makeUpstream({ "README.md": "app" }).bare, repo);
+    git(repo, "config", "remote.origin.url", "git@github.com:o/app.git");
+    write(join(home, ".config/enplace/device.toml"), 'device = "t"\nrepo = "~/lib"\nsearch_roots = ["~/code"]\n');
+    write(join(home, "lib/enplace.toml"), POLICY);
+    write(join(home, "lib/pr/SKILL.md"), "pr\n");
+    const trace = join(home, "trace.json");
+    process.env.GIT_TRACE2_EVENT = trace;
+    const plan = await planSync({ getSecret: async () => null }, { scope: "all" });
+    expect(plan.status).toBe("planned");
+    expect(plan.effect.some((e) => e.scope === "repo:github.com/o/app")).toBe(true);
+    expect(started(trace).get("worktree")).toBe(1);
+  });
+
+  it("reuses unchanged indexes between runs and reads a changed worktree from Git", async () => {
+    const repo = join(home, "app");
+    const wt = join(home, "side");
+    git(home, "clone", "-q", makeUpstream({ "a.txt": "a" }).bare, repo);
+    git(repo, "worktree", "add", "-q", "-b", "side", wt);
+    await warmIndexViews([repo, wt]);
+    expect(existsSync(indexCacheDir())).toBe(false);
+    clearIndexViews();
+    await warmIndexViews([repo, wt], { save: true });
+    clearIndexViews();
+    git(wt, "update-index", "--skip-worktree", "a.txt");
+    const trace = join(home, "trace.json");
+    process.env.GIT_TRACE2_EVENT = trace;
+    expect((await indexView(repo))?.view.entries.get("a.txt")?.tag).toBe("H");
+    expect((await indexView(wt))?.view.entries.get("a.txt")?.tag).toBe("S");
+    expect(started(trace).get("ls-files")).toBe(1);
+  });
+
+  it("falls back to Git when a saved listing is truncated", async () => {
+    const repo = join(home, "app");
+    git(home, "clone", "-q", makeUpstream({ "a.txt": "a" }).bare, repo);
+    await warmIndexViews([repo], { save: true });
+    clearIndexViews();
+    const dir = indexCacheDir();
+    const file = join(dir, readdirSync(dir)[0]!);
+    writeFileSync(file, readFileSync(file).subarray(0, -1));
+    expect((await indexView(repo))?.view.entries.has("a.txt")).toBe(true);
+  });
+
   it("asks each worktree's index once, however many files planning checks", async () => {
     const lib = join(home, "lib");
     write(join(lib, "pr/SKILL.md"), "---\nname: pr\n---\nmine\n");
@@ -70,9 +116,9 @@ describe("git processes per sync", () => {
     const trace = join(tempDir(), "trace.json");
     process.env.GIT_TRACE2_EVENT = trace;
     const state = loadState();
-    await planLinks(policy, device, "all", state);
+    await planLinks(policy, device, { scope: "all", checkouts: [co] }, state);
     await planOverrides(policy, device, co, state);
-    await planMcp(policy, device, "all", state);
+    await planMcp(policy, device, { scope: "all", checkouts: [co] }, state);
     delete process.env.GIT_TRACE2_EVENT;
 
     const counts = started(trace);
