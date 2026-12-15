@@ -54,7 +54,7 @@ Set `enabled = false` under `[files]` to stop syncing all of them.
 
 The sync repo is a shared git repository. A file that may hold a credential therefore stays on the device where it is. The guard checks every file of every store (memory, instruction files and the paths you list), and no setting turns it off. Sync reports a held file under `Needs you` as `memory_file_held`, with the reason and line number but never the value.
 
-A synced path that is, or sits in, a folder that holds credentials is refused: `files add ~/.docker` fails, and so does a `memory.toml` that lists such a path. Those folders are `.ssh`, `.aws`, `.azure`, `.docker`, `.kube`, `.gnupg`, `.password-store`, `.terraform.d`, `.vault`, `.local/share/keyrings`, and `gcloud`, `gh`, `hub`, `op`, `doctl` and `helm` under `.config`. A path that only contains one, such as `~/.config`, may sync, but every file inside the credential folder is held.
+A synced path that is, or sits in, a folder that holds credentials is refused: `files add ~/.docker` fails, and so does a `memory.toml` that lists such a path. Those folders are `.ssh`, `.aws`, `.azure`, `.docker`, `.kube`, `.gnupg`, `.password-store`, `.terraform.d`, `.vault`, `.local/share/keyrings`, `gcloud`, `gh`, `hub`, `op`, `doctl` and `helm` under `.config`, and on Windows `gcloud` and `GitHub CLI` under `AppData/Roaming` and Windows' own credential and key folders. A path that only contains one, such as `~/.config`, may sync, but every file inside the credential folder is held.
 
 A file is held when:
 
@@ -70,11 +70,14 @@ A file is held when:
 - **Its text holds a credential:**
   - a private key block, or one encoded in base64 (as a kubeconfig's `client-key-data` holds it)
   - a Docker registry login (`"auth"`, `"identitytoken"`) or an npm `_authToken`
-  - a token with a known prefix (GitHub, GitLab, Slack, AWS, Google, OpenAI-style `sk-`, npm, PyPI)
+  - an `Authorization` header (`Basic`, `Token`, `Bearer`), an Azure `AccountKey=`, or a Slack webhook URL
+  - a token with a known prefix (GitHub, GitLab, Slack, AWS, Google, Stripe, OpenAI-style `sk-`, npm, PyPI, age)
   - a JSON web token or a bearer token
   - a password in a URL
-  - an assignment such as `API_KEY=...` whose value mixes letters and digits
+  - an assignment to a secret name (`API_KEY=`, `SECRET_KEY=`, `secret_key_base:`, `"token":`) whose value mixes letters and digits, a password (`password:`, `DB_PASS=`) of 8 or more characters with a digit or symbol, or any other name ending in `key` whose value looks generated
 - **It is larger than 1 MiB.**
+
+The guard reads UTF-16 files as text, and it checks the same bytes that sync copies. `memory conflicts resolve --from` runs the guard on the merged content too.
 
 Placeholders such as `API_KEY=<your key>` or `${{ secrets.TOKEN }}` pass. Edit or move a held file, and the next sync picks it up.
 

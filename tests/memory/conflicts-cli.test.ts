@@ -228,6 +228,20 @@ describe("enplace memory conflicts", { timeout: 60_000 }, () => {
     expect(read(win.claudeMd)).toBe("merged by stdin\n");
   });
 
+  it("resolve --from refuses merged content that holds a credential, and never prints it", async () => {
+    const { win, conflict, copyText, liveText } = await userConflict();
+    const token = "ghp_" + "a1B2c3D4e5F6g7H8i9J0kLmN";
+    put(join(win.home, "merged.txt"), `merged rules\nGITHUB_TOKEN=${token}\n`);
+    for (const args of [["--from", "merged.txt"], ["--from", "merged.txt", "--dry-run"]]) {
+      const r = await win.cli(["memory", "conflicts", "resolve", conflict.path, ...args, "--json"]);
+      expect(r.code).toBe(2);
+      expect(JSON.stringify(json(r))).toContain("memory_file_held");
+      expect(r.stdout + r.stderr).not.toContain(token);
+    }
+    expect(read(join(win.clone, conflict.path))).toBe(copyText);
+    expect(read(join(win.clone, LIVE))).toBe(liveText);
+  });
+
   it("resolve --dry-run plans and writes nothing", async () => {
     const { win, conflict, copyText, liveText } = await userConflict();
     const r = await win.cli(["memory", "conflicts", "resolve", conflict.path, "--keep", "copy", "--dry-run", "--json"]);

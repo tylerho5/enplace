@@ -11,6 +11,7 @@ import { isText } from "./merge.js";
 import { isReady, memoryReady, type MemoryReady } from "./ready.js";
 import { identify, memorySync, type MemorySyncDeps } from "./sync.js";
 import { DELETED, recordDeletion } from "./deleted.js";
+import { credentialReason } from "./guard.js";
 import { decodeKey, encodeKey } from "./layout.js";
 
 export interface ConflictEntry {
@@ -310,8 +311,17 @@ export async function memoryConflictsResolve(
       if (!isRegular(file)) {
         return refused("file_missing", { unchanged: `Nothing was changed. ${file} is not a file`, needs: "Pass --from <file> with a file that exists", next: `Run ${decide} ${quoteArg(target)} --from <file>` });
       }
-      if (!opts.dryRun) fromBuf = readFileSync(file);
+      fromBuf = readFileSync(file);
     }
+  }
+  // Merged content goes straight into the sync repo, so it passes the same credential guard as every synced file.
+  const heldBy = fromBuf === null ? null : credentialReason(entry.file, fromBuf);
+  if (heldBy !== null) {
+    return refused("memory_file_held", {
+      unchanged: `Nothing was changed. The content from ${fromLabel} was not written because ${heldBy}`,
+      needs: "Remove the credential from the merged content, then resolve again",
+      next: `Run ${decide} ${quoteArg(target)} --from <file>`,
+    });
   }
 
   const after = opts.keep === "live" ? "live file kept, conflict copy removed"

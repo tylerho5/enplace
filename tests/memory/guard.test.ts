@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { credentialReason } from "../../src/memory/guard.js";
+import { mkdtempSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { credentialReason, heldReason } from "../../src/memory/guard.js";
 
 const held = (rel: string, text: string) => credentialReason(rel, Buffer.from(text));
 
@@ -40,6 +43,41 @@ describe("personal file credential guard", () => {
     expect(held("plans/pasted.md", text)).toMatch(/looks like it holds/);
   });
 
+  const R40 = "Q7vX2mK9pL4wR8tY1nB6cZ3hF5jD0sG2aE7uI9oP";
+  it.each([
+    ["a SECRET_KEY line", `SECRET_KEY=${R40}\n`],
+    ["a prefixed secret key name", `STRIPE_SECRET_KEY=${R40}\n`],
+    ["a secret_key_base", `secret_key_base: ${"0123456789abcdef".repeat(8)}\n`],
+    ["a vendor key name", `ANTHROPIC_KEY=${R40}\n`],
+    ["a JSON key", `{"key": "${R40}"}\n`],
+    ["a Basic Authorization header", "Authorization: Basic dXNlcjpwYXNzMTIz\n"],
+    ["a token Authorization header", "Authorization: token abc123def456ghi789\n"],
+    ["a short password with symbols", "password: Tr0ub4dor&3\n"],
+    ["a DB password", "DB_PASS=hunter22x\n"],
+    ["an Azure account key", `DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=${R40}==;\n`],
+    ["a Slack webhook", "url: https://hooks.slack.com/services/T0ABCDEF1/B0ABCDEF2/abcdEFGHijkl1234mnop\n"],
+    ["a Stripe restricted key", `rk_live_${R40}\n`],
+  ])("holds a line with %s", (_what, text) => {
+    expect(held("config/app.toml", `[app]\n${text}`)).toMatch(/looks like it holds/);
+  });
+
+  it("holds a credential in a UTF-16 file", () => {
+    const text = "\ufeffGITHUB_TOKEN=ghp_a1B2c3D4e5F6g7H8i9J0kLmN\r\n";
+    expect(credentialReason("notes.ps1", Buffer.from(text, "utf16le"))).toMatch(/access token/);
+  });
+
+  it("checks the bytes on disk even when an edit keeps the size and mtime", () => {
+    const dir = mkdtempSync(join(tmpdir(), "guard-"));
+    const file = join(dir, "notes.md");
+    const clean = "token: aaaaaaaaaaaaaaaaaaaaaaaaaa\n";
+    writeFileSync(file, clean);
+    const { atime, mtime } = statSync(file);
+    expect(heldReason(file, "notes.md")).toBeNull();
+    writeFileSync(file, "token: ghp_a1B2c3D4e5F6g7H8i9J0k\n".slice(0, clean.length));
+    utimesSync(file, atime, mtime);
+    expect(heldReason(file, "notes.md")).toMatch(/looks like it holds/);
+  });
+
   it.each([
     ["a private key", "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n"],
     ["an access token", "token is ghp_a1B2c3D4e5F6g7H8i9J0kLmN\n"],
@@ -59,6 +97,7 @@ describe("personal file credential guard", () => {
     ["a package name", "Use sk-learn-metrics-helper for scoring.\n"],
     ["a public key file", "ssh-ed25519 AAAA"],
     ["a sample env file", "API_KEY=\n"],
+    ["ordinary config", '{"auth": "required", "primary_key": "id", "token_count": 1500}\ncache_key: v2-deps-{{ checksum }}\npassword: required\npassport: X12345678\nUse the password manager.\n'],
     ["a base64 public certificate", `ca: ${Buffer.from("-----BEGIN CERTIFICATE-----\nMIIB\n").toString("base64")}\n`],
     ["a folder named like a tool", "Notes on .dockerignore and the kube rollout\n"],
   ])("lets %s through", (what, text) => {

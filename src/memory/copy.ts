@@ -5,7 +5,7 @@ import type { Env } from "../agents/registry.js";
 import { listedPaths, usesCheckouts, type FileHooks, type HeldFile } from "./files.js";
 import { clonePath, encodeKey, isKeyOf, keyDir, splitClonePath } from "./layout.js";
 import { recordDeletion } from "./deleted.js";
-import { heldReason } from "./guard.js";
+import { heldReasonFor, MAX_PERSONAL_BYTES } from "./guard.js";
 import { matchGlob } from "./glob.js";
 import { samePath } from "./keys.js";
 import { isText, merge3, mergeIndex } from "./merge.js";
@@ -40,6 +40,24 @@ export function missingFiles(state: MemoryState): Set<string> {
 
 const skip = (spec: StoreSpec, rel: string) =>
   spec.kind === "folders" && (TEMP.test(basename(rel)) || spec.exclude.some((p) => matchGlob(p, rel) || matchGlob(p, basename(rel))));
+
+// A native file read once per pass: the guard scans these bytes and copy in copies the same bytes, so nothing unchecked syncs.
+type Snapshot = { data: Buffer } | { data: null; held?: string };
+function snapshot(file: string): Snapshot {
+  let st;
+  try {
+    st = statSync(file);
+  } catch {
+    return { data: null };
+  }
+  if (!st.isFile()) return { data: null };
+  if (st.size > MAX_PERSONAL_BYTES) return { data: null, held: `it is larger than ${MAX_PERSONAL_BYTES / 1024 / 1024} MiB` };
+  try {
+    return { data: readFileSync(file) };
+  } catch {
+    return { data: null, held: "it could not be read" };
+  }
+}
 
 // Commit times have one-second resolution, so a tie goes to the clone.
 export const isNewer = (nativeMs: number, cloneMs: number) => Math.floor(nativeMs / 1000) > Math.floor(cloneMs / 1000);
@@ -281,10 +299,11 @@ export async function copyIn(
         const holders = spec.kind === "files" ? folders.filter((f) => f.names?.includes(rel)) : folders;
         const cloneRel = clonePath(spec.id, key, rel);
         const cloneFile = at(clone, cloneRel);
+        const snaps = new Map(holders.map(({ folder }) => [at(folder, rel), snapshot(at(folder, rel))] as const));
+        const dataOf = (file: string): Buffer => snaps.get(file)!.data!;
         // A file that may hold a credential takes no part, so it neither syncs nor reads as a deletion.
-        const guarded = holders.flatMap(({ folder }) => {
-          const file = at(folder, rel);
-          const reason = heldReason(file, rel);
+        const guarded = [...snaps].flatMap(([file, snap]) => {
+          const reason = snap.data === null ? (snap.held ?? null) : heldReasonFor(rel, snap.data);
           return reason === null ? [] : [{ store: spec.id, file, reason }];
         });
         if (guarded.length) {
@@ -338,7 +357,8 @@ export async function copyIn(
         };
         const versions = holders.map(({ folder }) => {
           const file = at(folder, rel);
-          return { file, hash: sha(file) };
+          const { data } = snaps.get(file)!;
+          return { file, hash: data === null ? null : hashOf(data) };
         });
         const holderHashes = versions.map((v) => v.hash);
         const present = versions.filter((v) => v.hash !== null);
@@ -362,13 +382,13 @@ export async function copyIn(
         if (cloneChangedAt !== null) {
           const stale: typeof unbased = [];
           for (const v of unbased) {
-            if (!isNewer(v.mtime, cloneChangedAt) && (await history!.hadVersion(cloneRel, readFileSync(v.file)))) stale.push(v);
+            if (!isNewer(v.mtime, cloneChangedAt) && (await history!.hadVersion(cloneRel, dataOf(v.file)))) stale.push(v);
           }
           const filed = new Set<string>();
           for (const v of stale) {
             state.manifest[v.file] = v.hash;
             // A live clone fast-forwards the stale native copy in copy out; a deleted one archives the native copy.
-            if (cloneHash === null && !filed.has(v.hash)) fileConflict(spec.id, key, rel, readFileSync(v.file));
+            if (cloneHash === null && !filed.has(v.hash)) fileConflict(spec.id, key, rel, dataOf(v.file));
             filed.add(v.hash);
           }
           if (stale.length) changed.push(cloneRel);
@@ -395,10 +415,10 @@ export async function copyIn(
         const bases = edits.map((v) => state.manifest[v.file]);
         if (rel === spec.index && rest.length) {
           const names = new Set(namesIn(at(clone, keyDir(spec.id, key))));
-          const merged = rest.reduce((acc, v) => mergeIndex(acc, readFileSync(v.file, "utf8"), names), readFileSync(winner!.file, "utf8"));
+          const merged = rest.reduce((acc, v) => mergeIndex(acc, dataOf(v.file).toString("utf8"), names), dataOf(winner!.file).toString("utf8"));
           await setClone(Buffer.from(merged), winner!.mtime, bases, holderHashes);
         } else if (rest.length) {
-          let acc = readFileSync(winner!.file);
+          let acc = dataOf(winner!.file);
           let mergedAny = false;
           const winnerBase = state.manifest[winner!.file];
           const baseBuf = winnerBase && history?.readVersion ? await history.readVersion(cloneRel, winnerBase) : null;
@@ -407,7 +427,7 @@ export async function copyIn(
           for (const v of rest) {
             if (filed.has(v.hash)) continue;
             filed.add(v.hash);
-            const data = readFileSync(v.file);
+            const data = dataOf(v.file);
             const sharedBase = baseText !== null && state.manifest[v.file] === winnerBase ? baseText : null;
             if (sharedBase !== null && isText(acc) && isText(data)) {
               const m = await merge3(sharedBase, acc.toString("utf8"), data.toString("utf8"));
@@ -434,7 +454,7 @@ export async function copyIn(
           }
           await setClone(acc, mergedAny ? now.getTime() : winner!.mtime, [winnerBase], holderHashes);
         } else {
-          await setClone(readFileSync(winner!.file), winner!.mtime, [state.manifest[winner!.file]], holderHashes);
+          await setClone(dataOf(winner!.file), winner!.mtime, [state.manifest[winner!.file]], holderHashes);
         }
         for (const v of edits) state.manifest[v.file] = v.hash;
       }
