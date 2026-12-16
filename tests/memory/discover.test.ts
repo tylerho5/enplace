@@ -75,6 +75,7 @@ describe("discover", () => {
 
   it("a folder without a session file is pending, then mapped once the file exists, and is reported only after 10 minutes", async () => {
     makeFolder("--b--");
+    writeFileSync(join(folder("--b--"), "MEMORY.md"), "x");
     await discover(cfg, state, env, T0);
     expect(Object.values(state.folders)[0]).toMatchObject({ status: "pending", key: null });
     expect(unresolvedNeedsYou(state, later(9))).toEqual([]);
@@ -84,6 +85,32 @@ describe("discover", () => {
     await discover(cfg, state, env, later(11));
     expect(Object.values(state.folders)[0]).toMatchObject({ status: "mapped", key: "home/b", firstSeen: T0.toISOString() });
     expect(unresolvedNeedsYou(state, later(30))).toEqual([]);
+  });
+
+  it("a pending folder that holds no file is not reported until it holds one", async () => {
+    makeFolder("--b--");
+    mkdirSync(join(folder("--b--"), "sub"));
+    await discover(cfg, state, env, T0);
+    expect(unresolvedNeedsYou(state, later(30))).toEqual([]);
+    writeFileSync(join(folder("--b--"), "sub", "MEMORY.md"), "x");
+    expect(unresolvedNeedsYou(state, later(30))).toMatchObject([{ reason_code: "memory_folder_unresolved", scope: folder("--b--") }]);
+  });
+
+  it("a folder no session names maps to the known checkout or worktree whose folder name it is", async () => {
+    const main = project("code/app");
+    const tree = project("wt/app-1");
+    makeFolder(`--${main.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`);
+    makeFolder(`--${tree.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`);
+    const r = await discover(cfg, state, env, T0, async () => [{ path: main, identity: null, worktrees: [main, tree] }]);
+    expect(r.stores.pi!.map((f) => [f.status, f.project]).sort()).toEqual([["mapped", main], ["mapped", tree]]);
+  });
+
+  it("a folder whose name two checkouts share stays pending", async () => {
+    const dashed = project("x-y");
+    const nested = project("x/y");
+    makeFolder(`--${dashed.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`);
+    const two = async () => [dashed, nested].map((path) => ({ path, identity: null, worktrees: [] }));
+    expect((await discover(cfg, state, env, T0, two)).stores.pi).toMatchObject([{ status: "pending", key: null }]);
   });
 
   it.each([
