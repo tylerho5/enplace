@@ -6,23 +6,10 @@ Every coding agent stores skills, MCP servers, and plugins in a different path a
 
 `enplace` renders each agent's local configuration from your skills repo, captures local agent additions back into it, and carries changes between devices through git.
 
-```mermaid
-flowchart LR
-  Other["Other devices (via git)"] <--> Repo
-
-  subgraph Repo["Your skills git repo"]
-    Policy["enplace.toml"]
-    Library["Skill folders"]
-  end
-
-  Sources["Upstream skill repos"] --> Sync
-  Repo <--> Sync["enplace sync"]
-
-  Sync <--> Claude["Claude Code (~/.claude)"]
-  Sync <--> Codex["Codex (~/.codex)"]
-  Sync <--> Pi["Pi (~/.pi/agent)"]
-  Sync <--> Agy["Antigravity (~/.gemini/config)"]
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview-dark.png">
+  <img alt="enplace sync reads enplace.toml and skill folders from your skills git repo, pulls upstream skill repos, and syncs both ways with Claude Code, Codex, Pi, and Antigravity. Other devices share the repo through git." src="docs/images/overview-light.png" width="800">
+</picture>
 
 - **Declarative reach.** Each managed item in `enplace.toml` lists which agents and scopes (`user` or repos) receive it. Outside its entry it is off, and any item with no entry is unmanaged and left alone.
 - **Two-way capture.** New skill folders and native MCP servers added inside an agent flow back into your skills repo and push to your other devices.
