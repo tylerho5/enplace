@@ -19,6 +19,7 @@ Before writing the spec, inspect the agent's local files to learn:
   - `file`: reads a project path from a file inside the folder.
   - `command`: runs `run = [...]` and reads stdout. Every device runs commands (Windows included), so use `["node", "-e", "..."]`, never shell pipelines.
 - `folder_for`: maps a project root to a new memory folder, using `template` plus a `slug` rule (regex `replace` pairs, `prefix`, `suffix`), or `strategy = "command"`.
+- When `project` finds no project for a folder, the folder is matched against the checkouts the device knows: a checkout or worktree whose `folder_for` result is the folder owns it. Two checkouts with the same result leave the folder unresolved.
 - `index` (default `MEMORY.md`), `exclude` (files that never sync), `enabled`.
 - Escape hatch: if no declarative strategy fits, set `adapter = "adapters/<id>.mjs"` exporting `projectOf(folder)` and `folderFor(projectRoot)`.
 
@@ -52,4 +53,4 @@ exclude    = [".consolidate-lock", "dreams.jsonl"]
 ### Troubleshooting
 
 - `memory_roundtrip_mismatch`: `folder_for` applied to the resolved project path did not return the original folder. This usually happens in a store keyed by working directory when a folder was created inside a subdirectory. Delete or exclude those folders, or key the store by project root.
-- Unresolved folders appear in `enplace memory status`. Delete them or add a glob to `[exclude].folders` in `memory.toml`.
+- Unresolved folders that hold at least one file appear in `enplace memory status` after 10 minutes. Delete them or add a glob to `[exclude].folders` in `memory.toml`.
