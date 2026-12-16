@@ -623,6 +623,7 @@ describe("memorySync", { timeout: 30_000 }, () => {
   it("an unresolved folder is reported by memory status, not by sync", async () => {
     const { a } = pair();
     mkdirSync(join(a.home, ".pi/agent/memory/--nowhere--"), { recursive: true });
+    writeFileSync(join(a.home, ".pi/agent/memory/--nowhere--/MEMORY.md"), "x");
     const t0 = Date.parse("2026-01-01T00:00:00Z");
     const later = () => new Date(t0 + 11 * 60_000);
     await a.sync({ now: () => new Date(t0) });

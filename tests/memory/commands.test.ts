@@ -205,7 +205,9 @@ describe("memory status", () => {
     const clone = await installed();
     const state = loadMemoryState();
     state.held = ["github.com/o/r"];
-    state.folders["claude:old"] = { store: "claude", folder: "old", key: null, status: "pending", firstSeen: "2020-01-01T00:00:00.000Z" };
+    const old = join(home, "old");
+    put(join(old, "a.md"), "a");
+    state.folders[`claude:${old}`] = { store: "claude", folder: old, key: null, status: "pending", firstSeen: "2020-01-01T00:00:00.000Z" };
     saveMemoryState(state);
     put(join(clone, ".conflicts", "claude", "home", "x.md.pro.2026.md"), "x");
 
@@ -215,7 +217,7 @@ describe("memory status", () => {
     expect(body).toMatchObject({
       held: ["github.com/o/r"],
       conflicts: [".conflicts/claude/home/x.md.pro.2026.md"],
-      pending: [{ store: "claude", folder: "old" }],
+      pending: [{ store: "claude", folder: join(home, "old") }],
     });
     expect(body.lastSync).toHaveProperty("push");
     expect(body.stores).toEqual([
