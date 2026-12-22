@@ -8,7 +8,7 @@ import type { Device } from "../../src/device.js";
 import type { Runner } from "../../src/exec.js";
 import { NAME } from "../../src/name.js";
 import { parsePolicy } from "../../src/policy/parse.js";
-import { inspectOverlays, settleOverlays } from "../../src/overlay.js";
+import { inspectOverlays, parkOverlays, settleOverlays } from "../../src/overlay.js";
 import { applyMcp, planMcp, type McpApplyOptions } from "../../src/render/mcp.js";
 import { serverHash } from "../../src/agents/mcpserver.js";
 import { SecretLocked } from "../../src/secrets.js";
@@ -514,6 +514,66 @@ repo_copy = { ${CODEX}, ${ACME} }` }));
     expect(plan.unchanged.filter((u) => u.items.includes("mcp:datadog")).map((u) => u.reason_code)).toEqual(["credential_unreadable"]);
     expect(needsYou[0]!.action).not.toContain("secret set");
     expect(read(piUser())).toBe(before);
+  });
+
+  it("a locked credential is not reported when every entry already matches the policy", async () => {
+    const chat = (reach: string, port = 3118) => `[mcp.chat]\nurl = "https://chat.acme.com/mcp"\n${reach}\n[mcp.chat.oauth]\nclient_id = "app-1"\ncallback_port = ${port}\nclient_secret = "CHAT_SECRET"\n`;
+    secrets.CHAT_SECRET = "shh-1";
+    const policy = defs({ datadog: `agents = ["claude", "codex", "pi"]` }) + chat(`agents = ["claude", "codex", "pi"]`);
+    expect((await run(policy)).needsYou).toEqual([]);
+    const files = [claudeJson(), codexUser(), piUser()];
+    const before = files.map(read);
+
+    locked = ["DATADOG_TOKEN", "CHAT_SECRET"];
+    const same = await run(policy);
+    expect(same.needsYou).toEqual([]);
+    expect(same.plan.unchanged.filter((u) => u.reason_code !== "in_sync")).toEqual([]);
+    expect(files.map(read)).toEqual(before);
+
+    const changed = await run(policy.replace("3118", "4000"));
+    expect(changed.needsYou.map((n) => n.reason_code)).toEqual(["credential_unreadable"]);
+    expect(changed.needsYou[0]!.action).toContain("CHAT_SECRET");
+    expect(files.map(read)).toEqual(before);
+  });
+
+  it("a locked credential is reported while any agent still lacks the entry", async () => {
+    await run(defs({ datadog: PI }));
+    locked = ["DATADOG_TOKEN"];
+    const { needsYou } = await run(defs({ datadog: `agents = ["codex", "pi"]` }));
+    expect(needsYou.map((n) => n.reason_code)).toEqual(["credential_unreadable"]);
+  });
+
+  it("a locked credential is not reported for a parked tracked file", async () => {
+    const a = repo("a", "https://github.com/acme/a");
+    write(join(a, ".pi/mcp-adapter.json"), `{ "mcpServers": {} }\n`);
+    git(a, "add", "-A");
+    git(a, "commit", "-q", "-m", "team");
+    const policy = defs({ datadog: `${PI}\n${ACME}` });
+    await run(policy);
+    const state = loadState();
+    await parkOverlays(state, () => true, false);
+    saveState(state);
+    locked = ["DATADOG_TOKEN"];
+    const { needsYou, plan } = await run(policy);
+    expect(needsYou).toEqual([]);
+    expect(plan.unchanged.map((u) => u.reason_code)).toContain("overlay_parked");
+  });
+
+  it("a locked credential is reported when an entry was written without it", async () => {
+    secrets = {};
+    await run(defs({ datadog: PI }));
+    locked = ["DATADOG_TOKEN"];
+    expect((await run(defs({ datadog: PI }))).needsYou.map((n) => n.reason_code)).toEqual(["credential_unreadable"]);
+  });
+
+  it("a locked credential is reported when another credential of the same server changed", async () => {
+    secrets.OTHER_TOKEN = "one";
+    const policy = defs({ datadog: PI }).replace('"DATADOG_TOKEN"', '"DATADOG_TOKEN", "OTHER_TOKEN"');
+    await run(policy);
+    locked = ["DATADOG_TOKEN"];
+    expect((await run(policy)).needsYou).toEqual([]);
+    secrets.OTHER_TOKEN = "two";
+    expect((await run(policy)).needsYou.map((n) => n.reason_code)).toEqual(["credential_unreadable"]);
   });
 
   it("a credential held in both the platform store and the fallback file is reported once, with the file copy to delete", async () => {
