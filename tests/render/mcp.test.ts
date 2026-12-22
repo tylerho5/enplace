@@ -8,7 +8,7 @@ import type { Device } from "../../src/device.js";
 import type { Runner } from "../../src/exec.js";
 import { NAME } from "../../src/name.js";
 import { parsePolicy } from "../../src/policy/parse.js";
-import { inspectOverlays, settleOverlays } from "../../src/overlay.js";
+import { inspectOverlays, parkOverlays, settleOverlays } from "../../src/overlay.js";
 import { applyMcp, planMcp, type McpApplyOptions } from "../../src/render/mcp.js";
 import { serverHash } from "../../src/agents/mcpserver.js";
 import { SecretLocked } from "../../src/secrets.js";
@@ -541,6 +541,22 @@ repo_copy = { ${CODEX}, ${ACME} }` }));
     locked = ["DATADOG_TOKEN"];
     const { needsYou } = await run(defs({ datadog: `agents = ["codex", "pi"]` }));
     expect(needsYou.map((n) => n.reason_code)).toEqual(["credential_unreadable"]);
+  });
+
+  it("a locked credential is not reported for a parked tracked file", async () => {
+    const a = repo("a", "https://github.com/acme/a");
+    write(join(a, ".pi/mcp-adapter.json"), `{ "mcpServers": {} }\n`);
+    git(a, "add", "-A");
+    git(a, "commit", "-q", "-m", "team");
+    const policy = defs({ datadog: `${PI}\n${ACME}` });
+    await run(policy);
+    const state = loadState();
+    await parkOverlays(state, () => true, false);
+    saveState(state);
+    locked = ["DATADOG_TOKEN"];
+    const { needsYou, plan } = await run(policy);
+    expect(needsYou).toEqual([]);
+    expect(plan.unchanged.map((u) => u.reason_code)).toContain("overlay_parked");
   });
 
   it("a locked credential is reported when an entry was written without it", async () => {

@@ -699,6 +699,7 @@ export async function planMcp(
         reason: `${where(a)} leaves out ${gone.join(", ")}; it was removed there on this device`,
       });
     }
+    let unmet: string[] = [];
     // A credential that cannot be read must not strip a working reachable entry: keep what the agent has and say so.
     if (missingCred.size) {
       const ownedNow = ownedAt(state, loc);
@@ -710,7 +711,7 @@ export async function planMcp(
         const want = kept.includes(n) && native[n] ? withEntrySecrets.get(`${loc}\0${n}`)?.(native[n]!) : null;
         return !!want && serverHash(want) === ownedNow[n] && present[n] === ownedNow[n];
       }));
-      for (const n of locked) if (!current.has(n)) needsUnlock.add(n);
+      unmet = locked.filter((n) => !current.has(n));
       if (kept.length) {
         for (const n of kept) delete a.desired[n];
         a.hold = [...new Set([...(a.hold ?? []), ...kept])];
@@ -779,6 +780,7 @@ export async function planMcp(
         if (over.length) a.repoOver = over;
       }
     }
+    for (const n of unmet) needsUnlock.add(n);
     if (a.kind !== "claude" && a.overlay) {
       // Under an overlay the repo's own definition is turned off in place, whoever wrote the file's current entry.
       const readers = readersOf(a, t.base);
