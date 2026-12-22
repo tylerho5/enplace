@@ -27,7 +27,7 @@ import { classifyRemote, commitAndPush, commitLocal, dirtyPaths, ensureIgnore, f
 import { applyLinks, inside, planLinks, type Action, type ExcludeAction } from "./render/links.js";
 import { renderSkillManifests } from "./render/skill-manifest.js";
 import { applyMcp, planMcp, type McpAction } from "./render/mcp.js";
-import { applyOverrides, planOverrides, planUserOverrides, type OverrideAction } from "./render/overrides.js";
+import { applyOverrides, exactLost, planOverrides, planUserOverrides, type OverrideAction } from "./render/overrides.js";
 import { pluginStates } from "./render/plugin-state.js";
 import { planPlugins } from "./render/plugins.js";
 import { appendJournal, journalFile, utc, type JournalEvent } from "./journal.js";
@@ -709,7 +709,10 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   // Overlays in checkouts this sync renders; a gone worktree's record is dropped whatever the scope.
   const rendered = (wt: string) => checkouts.some((c) => c.worktrees.includes(wt));
   await unit("all", async () => {
-    const pre = await preflightOverlays(state, rendered);
+    const pre = await preflightOverlays(state, rendered, {
+      worktrees: checkouts.flatMap((c) => c.worktrees),
+      exact: () => exactLost(policy, scoped, checkouts, state, ctx.env),
+    });
     renderNeeds.push(...pre.needsYou);
     notes.push(...pre.unchanged);
     storeNote(out, saveState(state));

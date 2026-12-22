@@ -76,10 +76,12 @@ stateDiagram-v2
 |---|---|
 | `tracked_file_dirty` | The file already has uncommitted local changes |
 | `sparse_checkout` | The worktree uses git sparse checkout |
-| `skip_worktree_foreign` | Something other than `enplace` set the `skip-worktree` flag. Run `enplace take-over <file>` to let `enplace` edit it anyway |
+| `skip_worktree_foreign` | The file is marked `skip-worktree`, `enplace` has no record of setting the flag, and neither the file's content nor `enplace log` shows the edit is `enplace`'s. Run `enplace take-over <file>` to let `enplace` edit it anyway |
 | `overlay_hand_edited` | You edited the file after `enplace` applied its overlay, or while a sync was writing it |
 
 `enplace` never overwrites your own edits.
+
+If `enplace` loses its record of a file it flagged, the next sync recovers it. A file that holds exactly the edit `enplace` would make gets a plain record again. When `enplace log` shows `enplace` last set or managed the flag, `sync` takes the file over instead, says so once, and keeps every difference from the committed version as yours, so you remove by hand any entry you no longer want.
 
 ### Unblocking `git pull`, `checkout`, `rebase`, or `reset`
 

@@ -7,7 +7,7 @@ import { overlayFiles, parkOverlays, readOverlay, type ParkResult } from "../ove
 import { withCommandLock } from "../repo.js";
 import { loadState, saveState } from "../state.js";
 import { busy } from "./change.js";
-import { note, result, usage, type Invocation } from "./common.js";
+import { needs, note, result, usage, type Invocation } from "./common.js";
 
 const real = (p: string) => {
   try {
@@ -52,9 +52,11 @@ export async function parkCommand(inv: Invocation, files: string[], opts: { all:
     const res = await parkOverlays(state, (f, rec) => pick(f, rec.worktree), opts.undo);
     const blocked = saveState(state);
     const changed = parkChanges(res);
-    if (!changed.length) return result("no_change", { changedText: "Nothing.", unchanged: [note("no_overlay", "No overlay matched")], needsYou: blocked ? [blocked] : [] });
+    const needsYou = res.stuck.map((f) => needs("overlay_failed", `git did not clear skip-worktree on ${f}, so ${NAME}'s edit is still hidden from git. Stop any git process using that checkout and remove its .git/index.lock if one is left, then run ${NAME} park ${f} again`));
+    if (blocked) needsYou.push(blocked);
+    if (!changed.length) return result("no_change", { changedText: "Nothing.", unchanged: res.stuck.length ? [] : [note("no_overlay", "No overlay matched")], needsYou });
     return result("applied", {
-      changed, needsYou: blocked ? [blocked] : [],
+      changed, needsYou,
       next: res.undone.length ? [`${NAME} sync --here`] : res.released.length ? ["Commit or discard the kept changes."] : [],
     });
   }, inv.deps.lockWaitMs);

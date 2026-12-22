@@ -1,11 +1,14 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { CodexRegionError, releaseCodexRegion } from "./agents/codex.js";
 import { FormatError } from "./agents/mcpserver.js";
 import { editFile } from "./fsedit.js";
 import { runGit, type GitResult } from "./git.js";
 import { indexKey, indexView } from "./gitindex.js";
-import { appendJournal, utc } from "./journal.js";
+import { appendJournal, readJournal, utc } from "./journal.js";
+import { setMember } from "./jsonedit.js";
 import { localEdits, replay, shownPath, supported, type Conflict, type LocalEdit, type Owned } from "./localedit.js";
 import { NAME } from "./name.js";
 import type { NeedsYou, Unchanged } from "./output.js";
@@ -96,6 +99,14 @@ function dropEntries(state: State, file: string) {
   const { keys, hashes } = entryKeys(state, file);
   for (const k of keys) delete state.keys[k];
   for (const k of hashes) delete state.hashes[k];
+}
+
+// Forgets a file enplace let go of. The record stays while git still holds the flag or cannot say, so the next sync tries again.
+async function forget(state: State, file: string, rec: Overlay): Promise<boolean> {
+  const e = await indexEntry(rec.worktree, rec.rel);
+  if (e === undefined || e?.flag) return false;
+  putOverlay(state, file, null);
+  return true;
 }
 
 const relOf = (wt: string, file: string) => relative(wt, file).split(sep).join("/");
@@ -298,6 +309,43 @@ async function folded(state: State, file: string, rec: Overlay): Promise<Overlay
   }
 }
 
+export interface Lost {
+  worktree: string;
+  rel: string;
+  base: string;
+  wrote: string;
+}
+
+function inDiskOrder(next: string, disk: string, key: string): string {
+  const at = (text: string) => (JSON.parse(text) as Record<string, unknown>)[key];
+  const have = at(disk);
+  const sorted = (v: unknown) => (Array.isArray(v) ? v.map((e) => JSON.stringify(e)).sort() : v);
+  return isDeepStrictEqual(sorted(at(next)), sorted(have)) ? setMember(next, key, have) : next;
+}
+
+// A flagged file with no record that holds what `write` makes of the committed version, in any order of the entries
+// under `key`, is enplace's own edit, its record lost. Null for any other content.
+export async function lostOverlay(wt: string, file: string, state: State, key: string, write: (committed: string) => string | null | undefined): Promise<Lost | null> {
+  const rel = relOf(wt, file);
+  const e = await indexEntry(wt, rel);
+  if (!e?.flag || e.stage !== 0 || readOverlay(state, file)) return null;
+  const committed = await committedText(wt, rel);
+  const disk = readText(file);
+  if (committed === null || disk === null) return null;
+  try {
+    const next = write(committed);
+    if (!next || inDiskOrder(next, disk, key) !== disk) return null;
+  } catch {
+    return null;
+  }
+  return { worktree: wt, rel, base: e.blob, wrote: sha256(Buffer.from(disk, "utf8")) };
+}
+
+export function adoptOverlay(state: State, file: string, lost: Lost) {
+  putOverlay(state, file, { ...lost });
+  journal(file, "flagged", "overlay");
+}
+
 // Writes the committed file with your edits on it, and keeps the flag, which is yours.
 async function writeYours(file: string, rec: Overlay): Promise<{ text: string; edits: LocalEdit[]; conflicts: Conflict[] } | null> {
   const committed = await committedText(rec.worktree, rec.rel);
@@ -339,7 +387,7 @@ async function upstreamChanged(wt: string, rel: string, base: string): Promise<b
   return !!mb && (await blobAt(wt, mb, rel)) !== upBlob;
 }
 
-async function park(state: State, file: string, rec: Overlay, why: "upstream" | "manual"): Promise<boolean> {
+async function park(state: State, file: string, rec: Overlay, why: "upstream" | "manual"): Promise<"parked" | "released" | "stuck"> {
   const head = (await out(rec.worktree, ["rev-parse", "HEAD"])) ?? "";
   if (rec.yours) {
     // A pull needs the repo's version on disk; a manual park keeps your edits and only takes enplace's out.
@@ -347,17 +395,19 @@ async function park(state: State, file: string, rec: Overlay, why: "upstream" | 
     if (why === "upstream") {
       await flag(kept.worktree, kept.rel, false);
       await restore(kept.worktree, kept.rel);
-    } else if (!(await writeYours(file, kept))) return false;
+    } else if (!(await writeYours(file, kept))) return "released";
     dropEntries(state, file);
     putOverlay(state, file, { ...kept, wrote: rawHash(file) ?? kept.wrote, parked: { head, why } });
     journal(file, "overlay", "parked");
-    return true;
+    return "parked";
   }
   const mine = await takeOut(state, file, rec);
+  if (!mine && !(await forget(state, file, rec))) return "stuck";
   dropEntries(state, file);
-  putOverlay(state, file, mine ? { ...rec, parked: { head, why } } : null);
-  journal(file, "overlay", mine ? "parked" : "released");
-  return mine;
+  if (mine) putOverlay(state, file, { ...rec, parked: { head, why } });
+  const after = mine ? "parked" : "released";
+  journal(file, "overlay", after);
+  return after;
 }
 
 // A rebase, merge or cherry-pick that has stopped leaves the index in flux; a parked edit stays out until it ends.
@@ -369,10 +419,48 @@ async function operationInProgress(wt: string): Promise<boolean> {
   return false;
 }
 
+async function flaggedIn(wt: string): Promise<string[]> {
+  const at = await indexView(wt);
+  if (at && !at.prefix) return [...at.view.entries].flatMap(([rel, e]) => (e.tag.toUpperCase() === "S" ? [rel] : []));
+  const r = await runGit(wt, ["ls-files", "-v", "-z"], { maxBuffer: 256 * 1024 * 1024 }).catch(() => null);
+  return r?.status === 0 ? r.stdout.split("\0").filter((l) => /^s /i.test(l)).map((l) => l.slice(2)) : [];
+}
+
+export interface Recover {
+  worktrees: string[];
+  // Files a planner will record again as its own exact edit.
+  exact: () => Promise<ReadonlySet<string>>;
+}
+
+async function recoverFlagged(state: State, worktrees: string[], exact: Recover["exact"], report: OverlayReport) {
+  const flagged: string[] = [];
+  for (const wt of worktrees) {
+    for (const rel of await flaggedIn(wt)) {
+      const file = join(wt, rel);
+      if (!readOverlay(state, file) && existsSync(file)) flagged.push(file);
+    }
+  }
+  if (!flagged.length) return;
+  const last = new Map(readJournal().filter((e) => e.event === "overlay").map((e) => [e.item, e.after]));
+  const ours = flagged.filter((f) => last.get(f) === "overlay" || last.get(f) === "taken_over");
+  if (!ours.length) return;
+  const plain = await exact();
+  for (const file of ours) {
+    if (plain.has(file)) continue;
+    const release = ownedIn(state, file) ? undefined : releaseCodexRegion;
+    if ((await takeOverOverlay(state, file, false, release)).kind !== "taken") continue;
+    report.unchanged.push({
+      items: [], reason_code: "overlay_recovered",
+      reason: `${NAME} had lost its record of ${file}, so it took the file over and kept every difference from the committed version as yours, including any entry ${NAME} wrote itself; remove by hand what you do not want`,
+    });
+  }
+}
+
 // Before render: bring each record in line with what git and the file say now (pull, reset, a cleared flag),
-// and park a file upstream changed so the next pull succeeds.
-export async function preflightOverlays(state: State, inScope: (wt: string) => boolean): Promise<OverlayReport> {
+// and park a file upstream changed so the next pull succeeds. `recover` also takes back files whose record is lost.
+export async function preflightOverlays(state: State, inScope: (wt: string) => boolean, recover?: Recover): Promise<OverlayReport> {
   const report: OverlayReport = { needsYou: [], unchanged: [] };
+  if (recover) await recoverFlagged(state, recover.worktrees.filter(inScope), recover.exact, report);
   for (const file of overlayFiles(state)) {
     const rec = readOverlay(state, file);
     if (!rec) {
@@ -421,8 +509,8 @@ export async function preflightOverlays(state: State, inScope: (wt: string) => b
         if (e.flag) await flag(wt, rel, false);
       } else {
         if (e.flag) await flag(wt, rel, false);
+        if (!(await forget(state, file, rec))) continue;
         dropEntries(state, file);
-        putOverlay(state, file, null);
         report.needsYou.push({ reason_code: "overlay_hand_edited", action: `${file} changed after ${NAME} edited it and the repo moved on, so ${NAME} let go of it and git sees your version. Commit or discard it, then sync again.` });
         continue;
       }
@@ -443,8 +531,7 @@ export async function preflightOverlays(state: State, inScope: (wt: string) => b
     }
     if (!wrote && !(await asIndex())) continue;
     if (await upstreamChanged(wt, rel, rec.base)) {
-      await park(state, file, rec, "upstream");
-      report.unchanged.push(parkedNote(file));
+      if ((await park(state, file, rec, "upstream")) === "parked") report.unchanged.push(parkedNote(file));
     }
   }
   return report;
@@ -551,12 +638,14 @@ export async function settleOverlays(state: State, inScope: (wt: string) => bool
     }
     const items = ownedItems(state, file);
     if (unread) dropEntries(state, file);
-    if (!existsSync(rec.worktree) || !(await indexEntry(rec.worktree, rec.rel))) {
+    const e = existsSync(rec.worktree) ? await indexEntry(rec.worktree, rec.rel) : null;
+    if (e === undefined) continue;
+    if (e === null) {
       putOverlay(state, file, null);
       continue;
     }
     const mine = await takeOut(state, file, rec);
-    putOverlay(state, file, null);
+    if (!(await forget(state, file, rec))) continue;
     journal(file, "overlay", "released");
     if (!mine) report.needsYou.push({ reason_code: "overlay_hand_edited", action: `${file} changed after ${NAME} edited it; ${NAME} no longer needs the edit, so it let go of the file and git sees your version. Commit or discard it.` });
     else if (unread) report.unchanged.push(releasedNote(file, rec, items, unread));
@@ -598,8 +687,8 @@ export async function inspectOverlays(state: State, inScope: (wt: string) => boo
   return report;
 }
 
-// parkOverlays does not read git's answers. Of the overlay files given, those git still holds skip-worktree on,
-// with their records put back so the next park tries again.
+// A park that put the repo's version back does not read git's answer. Of the overlay files given, those git still
+// holds skip-worktree on, with their records put back so the next park tries again.
 export async function reopenFlagged(state: State, recs: { file: string; rec: Overlay }[]): Promise<string[]> {
   const stuck: string[] = [];
   for (const { file, rec } of recs) {
@@ -615,11 +704,12 @@ export interface ParkResult {
   parked: string[];
   released: { file: string; items: string[] }[];
   undone: string[];
+  stuck: string[];
 }
 
 // Parks the overlays `pick` selects; with undo, lets parked ones return at the next sync.
 export async function parkOverlays(state: State, pick: (file: string, rec: Overlay) => boolean, undo: boolean): Promise<ParkResult> {
-  const res: ParkResult = { parked: [], released: [], undone: [] };
+  const res: ParkResult = { parked: [], released: [], undone: [], stuck: [] };
   for (const file of overlayFiles(state)) {
     const rec = readOverlay(state, file);
     if (!rec || !pick(file, rec)) continue;
@@ -633,8 +723,10 @@ export async function parkOverlays(state: State, pick: (file: string, rec: Overl
     }
     if (rec.parked || !existsSync(rec.worktree)) continue;
     const items = ownedItems(state, file);
-    if (await park(state, file, rec, "manual")) res.parked.push(file);
-    else res.released.push({ file, items });
+    const outcome = await park(state, file, rec, "manual");
+    if (outcome === "parked") res.parked.push(file);
+    else if (outcome === "released") res.released.push({ file, items });
+    else res.stuck.push(file);
   }
   return res;
 }
@@ -642,7 +734,7 @@ export async function parkOverlays(state: State, pick: (file: string, rec: Overl
 export type TakeOverResult = { kind: "taken" | "already"; edits: number } | { kind: "refused"; needsYou: NeedsYou };
 
 // Takes over a tracked file whose skip-worktree flag you set: enplace may edit it, and your edit stays yours.
-export async function takeOverOverlay(state: State, given: string, dryRun = false): Promise<TakeOverResult> {
+export async function takeOverOverlay(state: State, given: string, dryRun = false, clean = (text: string) => text): Promise<TakeOverResult> {
   const no = (reason_code: string, action: string): TakeOverResult => ({ kind: "refused", needsYou: { reason_code, action } });
   if (!supported(given)) return no("takeover_unsupported", `${NAME} can take over JSON and TOML files only; ${given} is neither.`);
   const top = await out(dirname(given), ["rev-parse", "--show-toplevel"]);
@@ -661,14 +753,17 @@ export async function takeOverOverlay(state: State, given: string, dryRun = fals
   const committed = await committedText(wt, rel);
   const disk = readText(file);
   if (committed === null || disk === null) return no("takeover_unreadable", `${NAME} could not read ${file} or its committed version.`);
+  let text: string;
   let edits: LocalEdit[];
   try {
-    edits = localEdits(file, committed, disk);
+    text = clean(disk);
+    edits = localEdits(file, committed, text);
   } catch (err) {
-    if (err instanceof FormatError) return no("takeover_unreadable", `${file}: ${err.message}, so ${NAME} cannot tell your edit apart from the repo's.`);
+    if (err instanceof FormatError || err instanceof CodexRegionError) return no("takeover_unreadable", `${file}: ${err.message}, so ${NAME} cannot tell your edit apart from the repo's.`);
     throw err;
   }
-  putOverlay(state, file, { worktree: wt, rel, base: e.blob, wrote: sha256(Buffer.from(disk, "utf8")), yours: { edits } });
+  if (text !== disk && !dryRun) await editFile(file, (cur) => (cur === null ? undefined : clean(cur)), { overlay: async () => {} });
+  putOverlay(state, file, { worktree: wt, rel, base: e.blob, wrote: sha256(Buffer.from(text, "utf8")), yours: { edits } });
   if (!dryRun) journal(file, "flagged", "taken_over");
   return { kind: "taken", edits: edits.length };
 }
