@@ -296,6 +296,24 @@ export const outsideRegion = (text: string): string[] => {
   return Object.keys(readCodexMcp(text)).filter((n) => !(n in mine));
 };
 
+// Moves the region's definitions out as the file's own tables. Off switches stay, and one you changed throws.
+export function releaseCodexRegion(text: string): string {
+  let next = text;
+  const freed: string[] = [];
+  for (const [part, body] of Object.entries(readCodexRegion(text))) {
+    if (part !== MCP_DISABLED_PART) {
+      next = replaceCodexPart(next, part, "");
+      freed.push(body);
+    } else if (codexPartHash(body) !== codexPartHash(disabledServersBody(readDisabledPart(text)))) {
+      throw new FormatError(`the ${NAME} region holds an off switch you changed`);
+    }
+  }
+  if (!freed.length) return text;
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const gap = next === "" ? "" : next.endsWith("\n") ? eol : eol + eol;
+  return next + gap + freed.join("\n\n").split("\n").join(eol) + eol;
+}
+
 // Stamp for a region whose every table is owned (adopted by capture), so render may rewrite it.
 export function codexRegionStamp(text: string, owned: string[]): string | undefined {
   const part = readCodexRegion(text)[MCP_PART];

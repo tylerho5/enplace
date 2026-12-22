@@ -6,16 +6,17 @@ import { renderScope } from "./helpers/render-scope.js";
 import { checkoutAt, type Device } from "../src/device.js";
 import { editFile } from "../src/fsedit.js";
 import { gitHook } from "../src/hooks/git.js";
-import { readJournal } from "../src/journal.js";
-import { handBack, inspectOverlays, OverlayBusyError, OverlayHandEditedError, overlayGate, overlayWriter, parkOverlays, preflightOverlays, readOverlay, settleOverlays, takeOverOverlay } from "../src/overlay.js";
+import { journalFile, readJournal } from "../src/journal.js";
+import { handBack, inspectOverlays, lostOverlay, OverlayBusyError, OverlayHandEditedError, overlayGate, overlayWriter, parkOverlays, preflightOverlays, readOverlay, settleOverlays, takeOverOverlay } from "../src/overlay.js";
 import { unreadOverlay } from "../src/overlay-readers.js";
 import { parsePolicy } from "../src/policy/parse.js";
 import { activeAgents, loadRegistry } from "../src/agents/registry.js";
 import { writeInventory, type DeviceInventory } from "../src/inventory.js";
 import { applyMcp, planMcp } from "../src/render/mcp.js";
-import { applyOverrides, planOverrides } from "../src/render/overrides.js";
+import { applyOverrides, exactLost, planOverrides } from "../src/render/overrides.js";
 import { planPlugins } from "../src/render/plugins.js";
-import { loadState, saveState } from "../src/state.js";
+import { loadState, saveState, type State } from "../src/state.js";
+import { sync } from "../src/sync.js";
 import { git, tempDir } from "./helpers/git.js";
 import { makeUpstream, type Upstream } from "./helpers/upstream.js";
 
@@ -76,8 +77,8 @@ async function render(text = POLICY, at = repo, inventory?: DeviceInventory) {
   expect(errors).toEqual([]);
   const state = loadState();
   const all = () => true;
-  const pre = await preflightOverlays(state, all);
   const co = await checkoutAt(at);
+  const pre = await preflightOverlays(state, all, { worktrees: co.worktrees, exact: () => exactLost(policy, device(), [co], state, process.env) });
   const plan = await planOverrides(policy, device(), co, state);
   if (inventory) {
     const registry = loadRegistry(policy);
@@ -104,6 +105,12 @@ search_roots = [${JSON.stringify(join(home, "code"))}]
 };
 
 const codes = (xs: { reason_code: string }[]) => xs.map((x) => x.reason_code);
+
+const loseRecord = (file = piFile()) => {
+  const state: State = loadState();
+  for (const map of [state.keys, state.hashes]) for (const k of Object.keys(map)) if (k.includes(file)) delete map[k];
+  saveState(state);
+};
 
 describe("overlay on a tracked file", () => {
   it("edits a clean tracked file under skip-worktree and records the index blob", async () => {
@@ -146,12 +153,6 @@ describe("overlay on a tracked file", () => {
     expect(read(piFile())).toBe(BASE);
   });
 
-  const loseRecord = () => {
-    const state = loadState();
-    for (const k of Object.keys(state.keys)) if (k.includes(piFile())) delete state.keys[k];
-    saveState(state);
-  };
-
   it("takes its own edit back when the record of it is lost", async () => {
     await render();
     const mine = read(piFile());
@@ -166,14 +167,97 @@ describe("overlay on a tracked file", () => {
     expect(flagged()).toBe(false);
   });
 
-  it("leaves a flagged file with no record alone when it holds more than enplace's edit", async () => {
+  const shipAbc = () => {
+    write(join(lib, "abc/SKILL.md"), "---\nname: abc\n---\nmine\n");
+    up.commit({ ".agents/skills/abc/SKILL.md": "---\nname: abc\n---\nteam\n" });
+    git(repo, "pull", "-q");
+  };
+  const BOTH = "[skills]\nabc = {}\npr = {}\n";
+
+  it("takes its own edit back when the list grew in another order than one write makes", async () => {
+    shipAbc();
+    await render();
+    await render(BOTH);
+    const mine = read(piFile());
+    expect(JSON.parse(mine).skills).toEqual(["!pr", "!abc"]);
+    loseRecord();
+    const { state, needsYou, unchanged } = await render(BOTH);
+    expect(needsYou).toEqual([]);
+    expect(codes(unchanged)).not.toContain("overlay_recovered");
+    expect(read(piFile())).toBe(mine);
+    expect(readOverlay(state, piFile())).not.toBeNull();
+    expect(readOverlay(state, piFile())?.yours).toBeUndefined();
+  }, 60_000);
+
+  it("ignores the order of a map's entries too, and nothing else", async () => {
+    const written = (skills: object) => JSON.stringify({ theme: "dark", skillOverrides: skills }, null, 2) + "\n";
+    const lost = () => lostOverlay(repo, piFile(), loadState(), "skillOverrides", () => written({ abc: "off", pr: "off" }));
+    git(repo, "update-index", "--skip-worktree", "--", ".pi/settings.json");
+    write(piFile(), written({ pr: "off", abc: "off" }));
+    expect(await lost()).not.toBeNull();
+    write(piFile(), written({ pr: "on", abc: "off" }));
+    expect(await lost()).toBeNull();
+  });
+
+  it("takes over a file whose list is behind the policy when its record is lost, and says so once", async () => {
+    shipAbc();
     await render();
     loseRecord();
+    const { state, needsYou, unchanged } = await render(BOTH);
+    expect(needsYou).toEqual([]);
+    expect(unchanged.filter((u) => u.reason_code === "overlay_recovered").map((u) => u.reason)).toEqual([expect.stringContaining(piFile())]);
+    expect(JSON.parse(read(piFile())).skills).toEqual(["!pr", "!abc"]);
+    expect(readOverlay(state, piFile())?.yours).toBeDefined();
+    expect(codes((await render(BOTH)).unchanged)).not.toContain("overlay_recovered");
+    await render("");
+    expect(JSON.parse(read(piFile())).skills).toEqual(["!pr"]);
+  }, 60_000);
+
+  it("keeps your extra key when it takes over a file whose record is lost", async () => {
+    await render();
+    loseRecord();
+    write(piFile(), JSON.stringify({ ...JSON.parse(read(piFile())), editor: "vim" }, null, 2) + "\n");
+    const { needsYou } = await render();
+    expect(needsYou).toEqual([]);
+    expect(JSON.parse(read(piFile()))).toEqual({ theme: "dark", editor: "vim", skills: ["!pr"] });
+    await render("");
+    expect(JSON.parse(read(piFile()))).toMatchObject({ editor: "vim" });
+  });
+
+  it("refuses a flagged file with its own edits and no journal entry", async () => {
+    await render();
+    loseRecord();
+    rmSync(journalFile());
     const edited = JSON.stringify({ ...JSON.parse(read(piFile())), editor: "vim" }, null, 2) + "\n";
     write(piFile(), edited);
     expect(codes((await render()).needsYou)).toEqual(["skip_worktree_foreign"]);
     expect(read(piFile())).toBe(edited);
   });
+
+  it("recovers a lost record through sync, and reports only a take-over", async () => {
+    write(join(home, ".config/enplace/device.toml"), `device = "t"\nrepo = ${JSON.stringify(lib)}\nsearch_roots = [${JSON.stringify(join(home, "code"))}]\n\n[triggers]\ntimer = false\nwatch = false\ngit_hooks = false\nserve = false\n`);
+    write(join(lib, "enplace.toml"), POLICY);
+    git(lib, "init", "-q", "-b", "main");
+    git(lib, "add", "-A");
+    git(lib, "commit", "-qm", "seed");
+    const run = () => sync({ scope: "all", quiet: false }, {
+      env: process.env, cwd: home, getSecret: async () => null, setSecret: async () => undefined, managedSettingsFile: join(home, "managed-settings.json"),
+    });
+    const notes = async () => {
+      const r = await run();
+      expect(codes(r.needsYou)).not.toContain("skip_worktree_foreign");
+      return codes(r.unchanged).filter((c) => c === "overlay_recovered");
+    };
+    await run();
+    expect(flagged()).toBe(true);
+    loseRecord();
+    expect(await notes()).toEqual([]);
+    expect(readOverlay(loadState(), piFile())?.yours).toBeUndefined();
+    loseRecord();
+    write(piFile(), JSON.stringify({ ...JSON.parse(read(piFile())), editor: "vim" }, null, 2) + "\n");
+    expect(await notes()).toEqual(["overlay_recovered"]);
+    expect(await notes()).toEqual([]);
+  }, 60_000);
 
   it("keeps the record while git cannot clear the flag", async () => {
     const { state } = await render();
@@ -943,6 +1027,68 @@ repos = ["github.com/o/app"]
       saveState(state);
       expect(read(file)).toBe(mine);
       expect(flaggedAt(".codex/config.toml")).toBe(true);
+    }, 60_000);
+  });
+
+  describe("an MCP file whose record is lost", () => {
+    const servers = (agent: string, names: string[]) => `${POLICY}
+${agent === "helper" ? '[agents.helper]\nextends = "generic"\n' : ""}
+${names.map((n) => `[mcp.${n}]\ncommand = "npx"\nagents = ["${agent}"]\nrepos = ["github.com/o/app"]\n`).join("\n")}`;
+    const renderMcp = async (text: string) => {
+      const { policy, errors } = parsePolicy(text, readdirSync(lib));
+      expect(errors).toEqual([]);
+      const state = loadState();
+      const pre = await preflightOverlays(state, () => true, { worktrees: [repo], exact: async () => new Set() });
+      const plan = await planMcp(policy, device(), await renderScope(device(), repo), state);
+      const res = await applyMcp(plan.actions, state);
+      await settleOverlays(state, () => true);
+      saveState(state);
+      return { needs: codes([...pre.needsYou, ...plan.needsYou, ...res.needsYou]), notes: codes(pre.unchanged) };
+    };
+    const trustCodex = () => write(join(home, ".codex/config.toml"), `[projects.${JSON.stringify(repo)}]\ntrust_level = "trusted"\n`);
+
+    it.each([
+      [".mcp.json", "helper", JSON.stringify({ mcpServers: { team: { command: "team" } } }, null, 2) + "\n", (t: string) => Object.keys(JSON.parse(t).mcpServers)],
+      [".codex/config.toml", "codex", `[mcp_servers.team]\ncommand = "team"\n`, (t: string) => [...t.matchAll(/^\[mcp_servers\.(\w+)\]/gm)].map((m) => m[1]!)],
+    ])("recovers a tracked %s and keeps every server in it, also one the policy now adds", async (rel, agent, team, names) => {
+      trustCodex();
+      up.commit({ [rel]: team });
+      git(repo, "pull", "-q");
+      const file = join(repo, rel);
+      await renderMcp(servers(agent, ["ctx"]));
+      loseRecord(file);
+      expect(await renderMcp(servers(agent, ["ctx"]))).toEqual({ needs: [], notes: ["overlay_recovered"] });
+      expect(names(read(file)).sort()).toEqual(["ctx", "team"]);
+      expect(await renderMcp(servers(agent, ["ctx", "more"]))).toEqual({ needs: [], notes: [] });
+      expect(names(read(file)).sort()).toEqual(["ctx", "more", "team"]);
+      expect(git(repo, "status", "--porcelain")).toBe("");
+    }, 60_000);
+
+    it("recovers a Codex file whose region also turns a server off, and it stays valid", async () => {
+      trustCodex();
+      up.commit({ ".codex/config.toml": `[mcp_servers.team]\ncommand = "team"\n` });
+      git(repo, "pull", "-q");
+      const file = join(repo, ".codex/config.toml");
+      const text = `${servers("codex", ["ctx"])}\n[mcp.away]\ncommand = "a"\nagents = ["codex"]\nrepos = { except = ["github.com/o/app"] }\n`;
+      await renderMcp(text);
+      expect(read(file)).toContain("enabled = false");
+      loseRecord(file);
+      expect(await renderMcp(text)).toEqual({ needs: [], notes: ["overlay_recovered"] });
+      expect(await renderMcp(text)).toEqual({ needs: [], notes: [] });
+      expect(read(file)).toContain("[mcp_servers.ctx]");
+      expect(read(file).match(/\[mcp_servers\.away\]/g)).toHaveLength(1);
+    }, 60_000);
+
+    it("keeps an edit you made inside the Codex region", async () => {
+      trustCodex();
+      up.commit({ ".codex/config.toml": `[mcp_servers.team]\ncommand = "team"\n` });
+      git(repo, "pull", "-q");
+      const file = join(repo, ".codex/config.toml");
+      await renderMcp(servers("codex", ["ctx"]));
+      loseRecord(file);
+      write(file, read(file).replace('command = "npx"', 'command = "mine"'));
+      await renderMcp(servers("codex", ["ctx"]));
+      expect(read(file)).toContain('command = "mine"');
     }, 60_000);
   });
 

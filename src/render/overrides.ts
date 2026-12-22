@@ -360,7 +360,7 @@ export async function planOverrides(
           const on = entries.filter((e) => w.on.has(e));
           const a: JsonOverride = { kind: "json", file: w.file, key: w.key, shape: w.shape, entries, tracked: w.tracked, scope: scopeId, agent: w.agent, ...(on.length ? { on } : {}), ...(w.item ? { item: w.item } : {}) };
           const edit = editJson(a, { file: "", links: {}, keys: {}, hashes: {} });
-          const lost = await lostOverlay(wt, w.file, state, edit.transform);
+          const lost = await lostOverlay(wt, w.file, state, w.key, edit.transform);
           if (lost) {
             const overlay = { worktree: lost.worktree, rel: lost.rel, base: lost.base };
             plan.actions.push({ ...a, overlay, lost: { ...lost, owned: edit.owned, on: edit.on } });
@@ -406,6 +406,16 @@ export async function planOverrides(
     plan.actions.push({ kind: "exclude", file: await gitPath(co.path, "info/exclude"), worktrees: co.worktrees, paths: jsonFiles });
   }
   return plan;
+}
+
+export async function exactLost(policy: Policy, device: Device, checkouts: Checkout[], state: State, env: Env): Promise<Set<string>> {
+  const out = new Set<string>();
+  for (const co of checkouts) {
+    for (const a of (await planOverrides(policy, device, co, state, env)).actions) {
+      if (a.kind === "json" && a.lost) out.add(a.file);
+    }
+  }
+  return out;
 }
 
 async function readText(path: string): Promise<string | null> {

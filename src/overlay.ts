@@ -1,11 +1,14 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { CodexRegionError, releaseCodexRegion } from "./agents/codex.js";
 import { FormatError } from "./agents/mcpserver.js";
 import { editFile } from "./fsedit.js";
 import { runGit, type GitResult } from "./git.js";
 import { indexKey, indexView } from "./gitindex.js";
-import { appendJournal, utc } from "./journal.js";
+import { appendJournal, readJournal, utc } from "./journal.js";
+import { setMember } from "./jsonedit.js";
 import { localEdits, replay, shownPath, supported, type Conflict, type LocalEdit, type Owned } from "./localedit.js";
 import { NAME } from "./name.js";
 import type { NeedsYou, Unchanged } from "./output.js";
@@ -313,9 +316,16 @@ export interface Lost {
   wrote: string;
 }
 
-// A flagged file with no record that holds exactly what `write` makes of the committed version is enplace's own edit, its
-// record lost. Null for any other content, which stays yours.
-export async function lostOverlay(wt: string, file: string, state: State, write: (committed: string) => string | null | undefined): Promise<Lost | null> {
+function inDiskOrder(next: string, disk: string, key: string): string {
+  const at = (text: string) => (JSON.parse(text) as Record<string, unknown>)[key];
+  const have = at(disk);
+  const sorted = (v: unknown) => (Array.isArray(v) ? v.map((e) => JSON.stringify(e)).sort() : v);
+  return isDeepStrictEqual(sorted(at(next)), sorted(have)) ? setMember(next, key, have) : next;
+}
+
+// A flagged file with no record that holds what `write` makes of the committed version, in any order of the entries
+// under `key`, is enplace's own edit, its record lost. Null for any other content.
+export async function lostOverlay(wt: string, file: string, state: State, key: string, write: (committed: string) => string | null | undefined): Promise<Lost | null> {
   const rel = relOf(wt, file);
   const e = await indexEntry(wt, rel);
   if (!e?.flag || e.stage !== 0 || readOverlay(state, file)) return null;
@@ -323,7 +333,8 @@ export async function lostOverlay(wt: string, file: string, state: State, write:
   const disk = readText(file);
   if (committed === null || disk === null) return null;
   try {
-    if (write(committed) !== disk) return null;
+    const next = write(committed);
+    if (!next || inDiskOrder(next, disk, key) !== disk) return null;
   } catch {
     return null;
   }
@@ -406,10 +417,48 @@ async function operationInProgress(wt: string): Promise<boolean> {
   return false;
 }
 
+async function flaggedIn(wt: string): Promise<string[]> {
+  const at = await indexView(wt);
+  if (at && !at.prefix) return [...at.view.entries].flatMap(([rel, e]) => (e.tag.toUpperCase() === "S" ? [rel] : []));
+  const r = await runGit(wt, ["ls-files", "-v", "-z"], { maxBuffer: 256 * 1024 * 1024 }).catch(() => null);
+  return r?.status === 0 ? r.stdout.split("\0").filter((l) => /^s /i.test(l)).map((l) => l.slice(2)) : [];
+}
+
+export interface Recover {
+  worktrees: string[];
+  // Files a planner will record again as its own exact edit.
+  exact: () => Promise<ReadonlySet<string>>;
+}
+
+async function recoverFlagged(state: State, worktrees: string[], exact: Recover["exact"], report: OverlayReport) {
+  const flagged: string[] = [];
+  for (const wt of worktrees) {
+    for (const rel of await flaggedIn(wt)) {
+      const file = join(wt, rel);
+      if (!readOverlay(state, file) && existsSync(file)) flagged.push(file);
+    }
+  }
+  if (!flagged.length) return;
+  const last = new Map(readJournal().filter((e) => e.event === "overlay").map((e) => [e.item, e.after]));
+  const ours = flagged.filter((f) => last.get(f) === "overlay" || last.get(f) === "taken_over");
+  if (!ours.length) return;
+  const plain = await exact();
+  for (const file of ours) {
+    if (plain.has(file)) continue;
+    const release = ownedIn(state, file) ? undefined : releaseCodexRegion;
+    if ((await takeOverOverlay(state, file, false, release)).kind !== "taken") continue;
+    report.unchanged.push({
+      items: [], reason_code: "overlay_recovered",
+      reason: `${NAME} had lost its record of ${file}, so it took the file over and kept every difference from the committed version as yours, including any entry ${NAME} wrote itself; remove by hand what you do not want`,
+    });
+  }
+}
+
 // Before render: bring each record in line with what git and the file say now (pull, reset, a cleared flag),
-// and park a file upstream changed so the next pull succeeds.
-export async function preflightOverlays(state: State, inScope: (wt: string) => boolean): Promise<OverlayReport> {
+// and park a file upstream changed so the next pull succeeds. `recover` also takes back files whose record is lost.
+export async function preflightOverlays(state: State, inScope: (wt: string) => boolean, recover?: Recover): Promise<OverlayReport> {
   const report: OverlayReport = { needsYou: [], unchanged: [] };
+  if (recover) await recoverFlagged(state, recover.worktrees.filter(inScope), recover.exact, report);
   for (const file of overlayFiles(state)) {
     const rec = readOverlay(state, file);
     if (!rec) {
@@ -681,7 +730,7 @@ export async function parkOverlays(state: State, pick: (file: string, rec: Overl
 export type TakeOverResult = { kind: "taken" | "already"; edits: number } | { kind: "refused"; needsYou: NeedsYou };
 
 // Takes over a tracked file whose skip-worktree flag you set: enplace may edit it, and your edit stays yours.
-export async function takeOverOverlay(state: State, given: string, dryRun = false): Promise<TakeOverResult> {
+export async function takeOverOverlay(state: State, given: string, dryRun = false, clean = (text: string) => text): Promise<TakeOverResult> {
   const no = (reason_code: string, action: string): TakeOverResult => ({ kind: "refused", needsYou: { reason_code, action } });
   if (!supported(given)) return no("takeover_unsupported", `${NAME} can take over JSON and TOML files only; ${given} is neither.`);
   const top = await out(dirname(given), ["rev-parse", "--show-toplevel"]);
@@ -700,14 +749,17 @@ export async function takeOverOverlay(state: State, given: string, dryRun = fals
   const committed = await committedText(wt, rel);
   const disk = readText(file);
   if (committed === null || disk === null) return no("takeover_unreadable", `${NAME} could not read ${file} or its committed version.`);
+  let text: string;
   let edits: LocalEdit[];
   try {
-    edits = localEdits(file, committed, disk);
+    text = clean(disk);
+    edits = localEdits(file, committed, text);
   } catch (err) {
-    if (err instanceof FormatError) return no("takeover_unreadable", `${file}: ${err.message}, so ${NAME} cannot tell your edit apart from the repo's.`);
+    if (err instanceof FormatError || err instanceof CodexRegionError) return no("takeover_unreadable", `${file}: ${err.message}, so ${NAME} cannot tell your edit apart from the repo's.`);
     throw err;
   }
-  putOverlay(state, file, { worktree: wt, rel, base: e.blob, wrote: sha256(Buffer.from(disk, "utf8")), yours: { edits } });
+  if (text !== disk && !dryRun) await editFile(file, (cur) => (cur === null ? undefined : clean(cur)), { overlay: async () => {} });
+  putOverlay(state, file, { worktree: wt, rel, base: e.blob, wrote: sha256(Buffer.from(text, "utf8")), yours: { edits } });
   if (!dryRun) journal(file, "flagged", "taken_over");
   return { kind: "taken", edits: edits.length };
 }
