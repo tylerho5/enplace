@@ -16,6 +16,7 @@ import { pluginStates } from "../render/plugin-state.js";
 import { planPlugins } from "../render/plugins.js";
 import { applyMcp, planMcp } from "../render/mcp.js";
 import { withLockWait } from "../repo.js";
+import { dropReplaced } from "../replaced.js";
 import { loadState, saveState } from "../state.js";
 import { gitPath } from "../worktrees.js";
 import { emptyStep, launchCommand, quotePath, type Launch, type Spawner, type Step } from "./launch.js";
@@ -215,6 +216,7 @@ export async function renderWorktree(cwd: string, env: Env = process.env, lockWa
     const parsed = parsePolicyAt(device.repo, readFileSync(join(device.repo, POLICY_FILE), "utf8"));
     if (parsed.errors.length) return;
     const co = await checkoutAt(wt);
+    dropReplaced(state, co.worktrees.filter((w) => sameDir(w, wt)));
     const scope = { scope: "here" as const, checkouts: [co] };
     const links = await planLinks(parsed.policy, device, scope, state, env);
     await applyLinks(links.actions.filter((a) => a.kind === "exclude" || inside(wt, a.path)), state, { prefer: device.linkKind });
