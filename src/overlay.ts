@@ -387,7 +387,7 @@ async function upstreamChanged(wt: string, rel: string, base: string): Promise<b
   return !!mb && (await blobAt(wt, mb, rel)) !== upBlob;
 }
 
-async function park(state: State, file: string, rec: Overlay, why: "upstream" | "manual"): Promise<boolean> {
+async function park(state: State, file: string, rec: Overlay, why: "upstream" | "manual"): Promise<"parked" | "released" | "stuck"> {
   const head = (await out(rec.worktree, ["rev-parse", "HEAD"])) ?? "";
   if (rec.yours) {
     // A pull needs the repo's version on disk; a manual park keeps your edits and only takes enplace's out.
@@ -395,17 +395,19 @@ async function park(state: State, file: string, rec: Overlay, why: "upstream" | 
     if (why === "upstream") {
       await flag(kept.worktree, kept.rel, false);
       await restore(kept.worktree, kept.rel);
-    } else if (!(await writeYours(file, kept))) return false;
+    } else if (!(await writeYours(file, kept))) return "released";
     dropEntries(state, file);
     putOverlay(state, file, { ...kept, wrote: rawHash(file) ?? kept.wrote, parked: { head, why } });
     journal(file, "overlay", "parked");
-    return true;
+    return "parked";
   }
   const mine = await takeOut(state, file, rec);
+  if (!mine && !(await forget(state, file, rec))) return "stuck";
   dropEntries(state, file);
-  putOverlay(state, file, mine ? { ...rec, parked: { head, why } } : null);
-  journal(file, "overlay", mine ? "parked" : "released");
-  return mine;
+  if (mine) putOverlay(state, file, { ...rec, parked: { head, why } });
+  const after = mine ? "parked" : "released";
+  journal(file, "overlay", after);
+  return after;
 }
 
 // A rebase, merge or cherry-pick that has stopped leaves the index in flux; a parked edit stays out until it ends.
@@ -529,8 +531,7 @@ export async function preflightOverlays(state: State, inScope: (wt: string) => b
     }
     if (!wrote && !(await asIndex())) continue;
     if (await upstreamChanged(wt, rel, rec.base)) {
-      await park(state, file, rec, "upstream");
-      report.unchanged.push(parkedNote(file));
+      if ((await park(state, file, rec, "upstream")) === "parked") report.unchanged.push(parkedNote(file));
     }
   }
   return report;
@@ -686,8 +687,8 @@ export async function inspectOverlays(state: State, inScope: (wt: string) => boo
   return report;
 }
 
-// parkOverlays does not read git's answers. Of the overlay files given, those git still holds skip-worktree on,
-// with their records put back so the next park tries again.
+// A park that put the repo's version back does not read git's answer. Of the overlay files given, those git still
+// holds skip-worktree on, with their records put back so the next park tries again.
 export async function reopenFlagged(state: State, recs: { file: string; rec: Overlay }[]): Promise<string[]> {
   const stuck: string[] = [];
   for (const { file, rec } of recs) {
@@ -703,11 +704,12 @@ export interface ParkResult {
   parked: string[];
   released: { file: string; items: string[] }[];
   undone: string[];
+  stuck: string[];
 }
 
 // Parks the overlays `pick` selects; with undo, lets parked ones return at the next sync.
 export async function parkOverlays(state: State, pick: (file: string, rec: Overlay) => boolean, undo: boolean): Promise<ParkResult> {
-  const res: ParkResult = { parked: [], released: [], undone: [] };
+  const res: ParkResult = { parked: [], released: [], undone: [], stuck: [] };
   for (const file of overlayFiles(state)) {
     const rec = readOverlay(state, file);
     if (!rec || !pick(file, rec)) continue;
@@ -721,8 +723,10 @@ export async function parkOverlays(state: State, pick: (file: string, rec: Overl
     }
     if (rec.parked || !existsSync(rec.worktree)) continue;
     const items = ownedItems(state, file);
-    if (await park(state, file, rec, "manual")) res.parked.push(file);
-    else res.released.push({ file, items });
+    const outcome = await park(state, file, rec, "manual");
+    if (outcome === "parked") res.parked.push(file);
+    else if (outcome === "released") res.released.push({ file, items });
+    else res.stuck.push(file);
   }
   return res;
 }

@@ -3,11 +3,12 @@ import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { renderScope } from "./helpers/render-scope.js";
+import { parkCommand } from "../src/commands/park.js";
 import { checkoutAt, type Device } from "../src/device.js";
 import { editFile } from "../src/fsedit.js";
 import { gitHook } from "../src/hooks/git.js";
 import { journalFile, readJournal } from "../src/journal.js";
-import { handBack, inspectOverlays, lostOverlay, OverlayBusyError, OverlayHandEditedError, overlayGate, overlayWriter, parkOverlays, preflightOverlays, readOverlay, settleOverlays, takeOverOverlay } from "../src/overlay.js";
+import { handBack, inspectOverlays, lostOverlay, OverlayBusyError, OverlayHandEditedError, overlayGate, overlayWriter, ownedItems, parkOverlays, preflightOverlays, readOverlay, settleOverlays, takeOverOverlay } from "../src/overlay.js";
 import { unreadOverlay } from "../src/overlay-readers.js";
 import { parsePolicy } from "../src/policy/parse.js";
 import { activeAgents, loadRegistry } from "../src/agents/registry.js";
@@ -377,6 +378,32 @@ describe("overlay on a tracked file", () => {
     expect(flagged()).toBe(false);
     expect(read(piFile())).toBe(mine);
     expect(git(repo, "status", "--porcelain")).toBe("M .pi/settings.json");
+  });
+
+  it("claims no release while git cannot clear the flag on a hand-edited file, and releases it on the next park", async () => {
+    await render();
+    const mine = read(piFile()).replace("dark", "light");
+    write(piFile(), mine);
+    const park = () => parkCommand({ argv: [], flags: { json: false, dryRun: false, yes: false }, deps: { cwd: repo } }, [], { all: false, undo: false });
+    const releases = () => readJournal().filter((e) => e.event === "overlay" && e.after === "released").length;
+    const lock = join(repo, ".git/index.lock");
+    write(lock, "");
+
+    const first = await park();
+    expect(first.changed).toEqual([]);
+    expect(codes(first.needsYou)).toEqual(["overlay_failed"]);
+    expect(readOverlay(loadState(), piFile())).not.toBeNull();
+    expect(ownedItems(loadState(), piFile())).toEqual(["skill:pr"]);
+    expect(releases()).toBe(0);
+
+    rmSync(lock);
+    const second = await park();
+    expect(second.changed.map((c) => c.operation)).toEqual(["release"]);
+    expect(second.needsYou).toEqual([]);
+    expect(flagged()).toBe(false);
+    expect(read(piFile())).toBe(mine);
+    expect(readOverlay(loadState(), piFile())).toBeNull();
+    expect(releases()).toBe(1);
   });
 
   it("lets a reset that changes the file through once parked, and returns when HEAD moves", async () => {

@@ -283,7 +283,7 @@ const ARTIFACTS: Artifact[] = [
       }
       const open = openOverlays(c.state).filter((o) => !kept.has(o.file));
       const res = await parkOverlays(c.state, (f) => !kept.has(f), false);
-      // park takes git's refusal (a held index lock) as done, so the flags are read back.
+      // A park that restores a file takes git's refusal (a held index lock) as done, so the flags are read back.
       const stuck = await reopenFlagged(c.state, open);
       const step: Step = { ...emptyStep(), changed: [...handed, ...parkChanges(res).filter((x) => !stuck.includes(x.item))] };
       step.needsYou.push(...lost);
