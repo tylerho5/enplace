@@ -98,6 +98,14 @@ function dropEntries(state: State, file: string) {
   for (const k of hashes) delete state.hashes[k];
 }
 
+// Forgets a file enplace let go of. The record stays while git still holds the flag or cannot say, so the next sync tries again.
+async function forget(state: State, file: string, rec: Overlay): Promise<boolean> {
+  const e = await indexEntry(rec.worktree, rec.rel);
+  if (e === undefined || e?.flag) return false;
+  putOverlay(state, file, null);
+  return true;
+}
+
 const relOf = (wt: string, file: string) => relative(wt, file).split(sep).join("/");
 const sha256 = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
 const git = (wt: string, args: string[]): Promise<GitResult | null> => runGit(wt, args).catch(() => null);
@@ -298,6 +306,35 @@ async function folded(state: State, file: string, rec: Overlay): Promise<Overlay
   }
 }
 
+export interface Lost {
+  worktree: string;
+  rel: string;
+  base: string;
+  wrote: string;
+}
+
+// A flagged file with no record that holds exactly what `write` makes of the committed version is enplace's own edit, its
+// record lost. Null for any other content, which stays yours.
+export async function lostOverlay(wt: string, file: string, state: State, write: (committed: string) => string | null | undefined): Promise<Lost | null> {
+  const rel = relOf(wt, file);
+  const e = await indexEntry(wt, rel);
+  if (!e?.flag || e.stage !== 0 || readOverlay(state, file)) return null;
+  const committed = await committedText(wt, rel);
+  const disk = readText(file);
+  if (committed === null || disk === null) return null;
+  try {
+    if (write(committed) !== disk) return null;
+  } catch {
+    return null;
+  }
+  return { worktree: wt, rel, base: e.blob, wrote: sha256(Buffer.from(disk, "utf8")) };
+}
+
+export function adoptOverlay(state: State, file: string, lost: Lost) {
+  putOverlay(state, file, { ...lost });
+  journal(file, "flagged", "overlay");
+}
+
 // Writes the committed file with your edits on it, and keeps the flag, which is yours.
 async function writeYours(file: string, rec: Overlay): Promise<{ text: string; edits: LocalEdit[]; conflicts: Conflict[] } | null> {
   const committed = await committedText(rec.worktree, rec.rel);
@@ -421,8 +458,8 @@ export async function preflightOverlays(state: State, inScope: (wt: string) => b
         if (e.flag) await flag(wt, rel, false);
       } else {
         if (e.flag) await flag(wt, rel, false);
+        if (!(await forget(state, file, rec))) continue;
         dropEntries(state, file);
-        putOverlay(state, file, null);
         report.needsYou.push({ reason_code: "overlay_hand_edited", action: `${file} changed after ${NAME} edited it and the repo moved on, so ${NAME} let go of it and git sees your version. Commit or discard it, then sync again.` });
         continue;
       }
@@ -551,12 +588,14 @@ export async function settleOverlays(state: State, inScope: (wt: string) => bool
     }
     const items = ownedItems(state, file);
     if (unread) dropEntries(state, file);
-    if (!existsSync(rec.worktree) || !(await indexEntry(rec.worktree, rec.rel))) {
+    const e = existsSync(rec.worktree) ? await indexEntry(rec.worktree, rec.rel) : null;
+    if (e === undefined) continue;
+    if (e === null) {
       putOverlay(state, file, null);
       continue;
     }
     const mine = await takeOut(state, file, rec);
-    putOverlay(state, file, null);
+    if (!(await forget(state, file, rec))) continue;
     journal(file, "overlay", "released");
     if (!mine) report.needsYou.push({ reason_code: "overlay_hand_edited", action: `${file} changed after ${NAME} edited it; ${NAME} no longer needs the edit, so it let go of the file and git sees your version. Commit or discard it.` });
     else if (unread) report.unchanged.push(releasedNote(file, rec, items, unread));

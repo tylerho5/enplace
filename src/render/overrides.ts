@@ -15,7 +15,7 @@ import { agentLabel, type Change, type NeedsYou, type Unchanged } from "../outpu
 import { effective, repoChoice } from "../policy/resolve.js";
 import type { Policy } from "../policy/types.js";
 import { blobText, indexedText } from "../gitindex.js";
-import { OverlayBusyError, OverlayHandEditedError, overlayGate, overlayWriter, parkedReason } from "../overlay.js";
+import { adoptOverlay, lostOverlay, OverlayBusyError, OverlayHandEditedError, overlayGate, overlayWriter, parkedReason, type Lost } from "../overlay.js";
 import { saveState, type State } from "../state.js";
 import { mcpLocation, ownedAt } from "../surfaces.js";
 import { gitPath } from "../worktrees.js";
@@ -41,6 +41,8 @@ export interface JsonOverride {
   on?: string[];
   // set when the file is tracked and enplace edits it under skip-worktree
   overlay?: Overlaid;
+  // set when the file holds enplace's own edit but its record is gone: apply records it again
+  lost?: Lost & { owned: string[]; on: string[] };
   // the kind of item each entry names; skill when absent
   item?: "mcp";
 }
@@ -354,6 +356,17 @@ export async function planOverrides(
       const def = registry[w.agent]!;
       const gate = await overlayGate(wt, w.file, state, !def.requiresProjectTrust || projectTrusted(def, wt, env));
       if (gate.kind === "refused") {
+        if (gate.needsYou.reason_code === "skip_worktree_foreign" && entries.length) {
+          const on = entries.filter((e) => w.on.has(e));
+          const a: JsonOverride = { kind: "json", file: w.file, key: w.key, shape: w.shape, entries, tracked: w.tracked, scope: scopeId, agent: w.agent, ...(on.length ? { on } : {}), ...(w.item ? { item: w.item } : {}) };
+          const edit = editJson(a, { file: "", links: {}, keys: {}, hashes: {} });
+          const lost = await lostOverlay(wt, w.file, state, edit.transform);
+          if (lost) {
+            const overlay = { worktree: lost.worktree, rel: lost.rel, base: lost.base };
+            plan.actions.push({ ...a, overlay, lost: { ...lost, owned: edit.owned, on: edit.on } });
+            continue;
+          }
+        }
         plan.needsYou.push({ ...gate.needsYou, agent: w.agent, scope: scopeId });
         continue;
       }
@@ -700,6 +713,11 @@ export async function applyOverrides(actions: OverrideAction[], state: State): P
       if (a.kind === "json") {
         if (blocked.some((w) => inside(w, a.file))) continue;
         try {
+          if (a.lost) {
+            const { owned, on, ...lost } = a.lost;
+            adoptOverlay(state, a.file, lost);
+            writeOwned(state, a.file, a.key, owned, on);
+          }
           const edit = editJson(a, state);
           await editFile(a.file, edit.transform, a.overlay ? { overlay: overlayWriter(state, a.file, a.overlay) } : {});
           writeOwned(state, a.file, a.key, edit.owned, edit.on);

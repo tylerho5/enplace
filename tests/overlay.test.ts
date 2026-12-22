@@ -146,6 +146,50 @@ describe("overlay on a tracked file", () => {
     expect(read(piFile())).toBe(BASE);
   });
 
+  const loseRecord = () => {
+    const state = loadState();
+    for (const k of Object.keys(state.keys)) if (k.includes(piFile())) delete state.keys[k];
+    saveState(state);
+  };
+
+  it("takes its own edit back when the record of it is lost", async () => {
+    await render();
+    const mine = read(piFile());
+    loseRecord();
+    const { state, needsYou } = await render();
+    expect(needsYou).toEqual([]);
+    expect(read(piFile())).toBe(mine);
+    expect(readOverlay(state, piFile())).toMatchObject({ rel: ".pi/settings.json" });
+    expect(readOverlay(state, piFile())?.yours).toBeUndefined();
+    expect((await render("")).needsYou).toEqual([]);
+    expect(read(piFile())).toBe(BASE);
+    expect(flagged()).toBe(false);
+  });
+
+  it("leaves a flagged file with no record alone when it holds more than enplace's edit", async () => {
+    await render();
+    loseRecord();
+    const edited = JSON.stringify({ ...JSON.parse(read(piFile())), editor: "vim" }, null, 2) + "\n";
+    write(piFile(), edited);
+    expect(codes((await render()).needsYou)).toEqual(["skip_worktree_foreign"]);
+    expect(read(piFile())).toBe(edited);
+  });
+
+  it("keeps the record while git cannot clear the flag", async () => {
+    const { state } = await render();
+    const release = () => settleOverlays(state, () => true, { unread: () => ({ why: "agent" }) });
+    const lock = join(repo, ".git/index.lock");
+    write(lock, "");
+    await release();
+    expect(flagged()).toBe(true);
+    expect(readOverlay(state, piFile())).not.toBeNull();
+    rmSync(lock);
+    await release();
+    expect(flagged()).toBe(false);
+    expect(readOverlay(state, piFile())).toBeNull();
+    expect(read(piFile())).toBe(BASE);
+  });
+
   it("refuses when the agent does not trust the worktree", async () => {
     trust();
     expect(codes((await render()).needsYou)).toEqual(["pi_untrusted"]);
