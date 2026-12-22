@@ -516,6 +516,50 @@ repo_copy = { ${CODEX}, ${ACME} }` }));
     expect(read(piUser())).toBe(before);
   });
 
+  it("a locked credential is not reported when every entry already matches the policy", async () => {
+    const chat = (reach: string, port = 3118) => `[mcp.chat]\nurl = "https://chat.acme.com/mcp"\n${reach}\n[mcp.chat.oauth]\nclient_id = "app-1"\ncallback_port = ${port}\nclient_secret = "CHAT_SECRET"\n`;
+    secrets.CHAT_SECRET = "shh-1";
+    const policy = defs({ datadog: `agents = ["claude", "codex", "pi"]` }) + chat(`agents = ["claude", "codex", "pi"]`);
+    expect((await run(policy)).needsYou).toEqual([]);
+    const files = [claudeJson(), codexUser(), piUser()];
+    const before = files.map(read);
+
+    locked = ["DATADOG_TOKEN", "CHAT_SECRET"];
+    const same = await run(policy);
+    expect(same.needsYou).toEqual([]);
+    expect(same.plan.unchanged.filter((u) => u.reason_code !== "in_sync")).toEqual([]);
+    expect(files.map(read)).toEqual(before);
+
+    const changed = await run(policy.replace("3118", "4000"));
+    expect(changed.needsYou.map((n) => n.reason_code)).toEqual(["credential_unreadable"]);
+    expect(changed.needsYou[0]!.action).toContain("CHAT_SECRET");
+    expect(files.map(read)).toEqual(before);
+  });
+
+  it("a locked credential is reported while any agent still lacks the entry", async () => {
+    await run(defs({ datadog: PI }));
+    locked = ["DATADOG_TOKEN"];
+    const { needsYou } = await run(defs({ datadog: `agents = ["codex", "pi"]` }));
+    expect(needsYou.map((n) => n.reason_code)).toEqual(["credential_unreadable"]);
+  });
+
+  it("a locked credential is reported when an entry was written without it", async () => {
+    secrets = {};
+    await run(defs({ datadog: PI }));
+    locked = ["DATADOG_TOKEN"];
+    expect((await run(defs({ datadog: PI }))).needsYou.map((n) => n.reason_code)).toEqual(["credential_unreadable"]);
+  });
+
+  it("a locked credential is reported when another credential of the same server changed", async () => {
+    secrets.OTHER_TOKEN = "one";
+    const policy = defs({ datadog: PI }).replace('"DATADOG_TOKEN"', '"DATADOG_TOKEN", "OTHER_TOKEN"');
+    await run(policy);
+    locked = ["DATADOG_TOKEN"];
+    expect((await run(policy)).needsYou).toEqual([]);
+    secrets.OTHER_TOKEN = "two";
+    expect((await run(policy)).needsYou.map((n) => n.reason_code)).toEqual(["credential_unreadable"]);
+  });
+
   it("a credential held in both the platform store and the fallback file is reported once, with the file copy to delete", async () => {
     doubled = ["DATADOG_TOKEN"];
     const { needsYou } = await run(defs({ datadog: ALL }));

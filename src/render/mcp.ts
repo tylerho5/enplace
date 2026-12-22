@@ -6,7 +6,7 @@ import { claudeCurrent, readClaudeMcp, runClaudeMcp } from "../agents/claude.js"
 import { CodexRegionError, codexMcpCodec, codexMcpTables, codexTrusted, outsideRegion, readCodexMcp, removeCodexTables, setCodexMcpEnabled } from "../agents/codex.js";
 import type { Hashes, McpFileCodec, NativeServer, Servers } from "../agents/mcpserver.js";
 import { mapStrings, safeMessage, serverHash } from "../agents/mcpserver.js";
-import { renderOAuth } from "../agents/oauth.js";
+import { captureOAuth, renderOAuth } from "../agents/oauth.js";
 import { jsonMcpCodec, readMcpJson } from "../agents/pi.js";
 import { toDef } from "../capture.js";
 import { activeAgents, envDir, loadRegistry, projectTrusted, type Env } from "../agents/registry.js";
@@ -234,6 +234,24 @@ function nativeDef(def: McpDef, fmt: McpFormat, agent: string, secrets: Record<s
   return out;
 }
 
+// The credentials a native entry holds, or null when it lacks one its format would show.
+function secretsIn(def: McpDef, fmt: McpFormat, entry: NativeServer): Record<string, string> | null {
+  const out: Record<string, string> = {};
+  const env = (entry.env ?? {}) as Record<string, unknown>;
+  for (const n of def.env ?? []) {
+    const v = env[n];
+    if (typeof v !== "string") return null;
+    out[n] = v;
+  }
+  const name = def.oauth?.client_secret;
+  if (name !== undefined && fmt.oauth?.fields.client_secret.length) {
+    const c = captureOAuth(fmt.oauth, entry);
+    if (!("secret" in c) || c.secret === undefined) return null;
+    out[name] = c.secret;
+  }
+  return out;
+}
+
 // Ownership minus the servers the agent manages itself, so reconcile neither rewrites nor removes them.
 function ownedFor(a: Located, state: State): Hashes {
   const owned = ownedAt(state, locOf(a));
@@ -301,6 +319,9 @@ export async function planMcp(
   const missingClientSecret = new Set<string>();
   const lockedCred = new Set<string>();
   const absentCred = new Set<string>();
+  // Reported only for a server some destination needs the credential for.
+  const lockedNeeds: { server: string; key: string; need: NeedsYou }[] = [];
+  const needsUnlock = new Set<string>();
   const heldCode = (n: string) => lockedCred.has(n) && !absentCred.has(n) ? "credential_unreadable" : "credential_missing";
   const secretsFor = async (server: string, def: McpDef) => {
     const out: Record<string, string> = {};
@@ -314,15 +335,18 @@ export async function planMcp(
       missingCred.add(server);
       (v instanceof SecretLocked ? lockedCred : absentCred).add(server);
       if (n === def.oauth?.client_secret) missingClientSecret.add(server);
-      need(`secret\0${server}\0${n}`, v instanceof SecretLocked
-        ? {
+      const key = `secret\0${server}\0${n}`;
+      if (v instanceof SecretLocked) {
+        lockedNeeds.push({ server, key, need: {
           reason_code: "credential_unreadable",
           action: `mcp:${server} is configured. Its local credential ${n} is in ${v.store}, which this session cannot unlock (as over SSH), so agents that have an entry keep it. ${UNLOCK_ADVICE}`,
-        }
-        : {
+        } });
+      } else {
+        need(key, {
           reason_code: "credential_missing",
           action: `mcp:${server} is configured. Its local credential ${n} is missing; run ${NAME} secret set ${n} on this device, then sync again.`,
         });
+      }
     }
     return out;
   };
@@ -333,6 +357,8 @@ export async function planMcp(
     checkout: Checkout | null;
   }
   const targets = new Map<string, Target>();
+  // What `desired` would hold for a server if each credential it cannot read matches the one in the given entry.
+  const withEntrySecrets = new Map<string, (entry: NativeServer) => NativeServer | null>();
   const target = (t: Target) => {
     const key = locOf(t.action);
     if (!targets.has(key)) targets.set(key, t);
@@ -382,6 +408,10 @@ export async function planMcp(
         const d = policy.mcp[n]!;
         const secrets = await secretsFor(n, d);
         t.action.desired[n] = nativeDef(d, fmt, agent, secrets);
+        withEntrySecrets.set(`${locOf(t.action)}\0${n}`, (entry) => {
+          const held = secretsIn(d, fmt, entry);
+          return held && nativeDef(d, fmt, agent, { ...held, ...secrets });
+        });
         const cs = d.oauth?.client_secret;
         if (t.action.kind === "claude" && d.url && cs !== undefined && secrets[cs] !== undefined) {
           t.action.clientSecrets = { ...t.action.clientSecrets, [n]: secrets[cs] };
@@ -674,10 +704,21 @@ export async function planMcp(
       const ownedNow = ownedAt(state, loc);
       const present = await currentAt(a, state).catch(() => ({} as Hashes));
       const kept = Object.keys(a.desired).filter((n) => missingCred.has(n) && ownedNow[n] !== undefined && present[n] !== undefined);
+      const locked = Object.keys(a.desired).filter((n) => heldCode(n) === "credential_unreadable");
+      const native = locked.length ? await nativeAt(a).catch(() => ({} as Servers)) : {};
+      const current = new Set(locked.filter((n) => {
+        const want = kept.includes(n) && native[n] ? withEntrySecrets.get(`${loc}\0${n}`)?.(native[n]!) : null;
+        return !!want && serverHash(want) === ownedNow[n] && present[n] === ownedNow[n];
+      }));
+      for (const n of locked) if (!current.has(n)) needsUnlock.add(n);
       if (kept.length) {
         for (const n of kept) delete a.desired[n];
         a.hold = [...new Set([...(a.hold ?? []), ...kept])];
         for (const n of kept) {
+          if (current.has(n)) {
+            plan.unchanged.push({ items: [`mcp:${n}`], reason_code: "in_sync", reason: `${where(a)} already matches ${NAME}.toml` });
+            continue;
+          }
           plan.unchanged.push({
             items: [`mcp:${n}`], reason_code: heldCode(n),
             reason: `${where(a)} keeps the ${n} entry it has; its local credential could not be read, so the rest of the definition was not rewritten`,
@@ -815,6 +856,8 @@ export async function planMcp(
       excludes.set(t.checkout.path, x);
     }
   }
+
+  for (const l of lockedNeeds) if (needsUnlock.has(l.server) || absentCred.has(l.server)) need(l.key, l.need);
 
   if (scope === "all") {
     const claudeAgents = agents.map((a) => registry[a]!).filter((d) => d.mcp.format === "claude");
