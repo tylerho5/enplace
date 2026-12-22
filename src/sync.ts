@@ -34,6 +34,7 @@ import { appendJournal, journalFile, utc, type JournalEvent } from "./journal.js
 import { ownedItems, preflightOverlays, settleOverlays } from "./overlay.js";
 import { unreadOverlay } from "./overlay-readers.js";
 import { getSecret, setSecret } from "./secrets.js";
+import { dropReplaced } from "./replaced.js";
 import { loadState, saveState, seenCheckouts, type State } from "./state.js";
 import { clearRemoved } from "./surfaces.js";
 import { pinTree, pruneTrees } from "./sources/cache.js";
@@ -269,6 +270,7 @@ export async function planningInputs(ctx: Pick<Ctx, "opts" | "cwd">, device: Dev
   const { scoped, here, needsYou } = await scopeCheckouts(ctx, device, state, notes);
   const checkouts = await discoverCheckouts(scoped);
   await warmIndexViews(checkouts.flatMap((c) => c.worktrees));
+  dropReplaced(state, checkouts.flatMap((c) => c.worktrees));
   return { scoped, here, needsYou, checkouts };
 }
 
@@ -454,6 +456,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     out.needsYou.push({ reason_code: "discovery_failed", action: `Could not list the checkouts under ${scoped.searchRoots.join(", ")} (${safeMessage(e)}); sync stopped before capture and rendering.` });
     return finish(ctx, device, out, notes, pullState, false, "discovery_failed");
   }
+  if (dropReplaced(state, checkouts.flatMap((c) => c.worktrees))) storeNote(out, saveState(state));
   const now = ctx.now();
 
   let handEdited = false;
