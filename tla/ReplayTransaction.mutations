@@ -10,11 +10,11 @@ mutation the replay resets the clone instead of the scratch worktree
 # during the fetch was wiped before the snapshot was copied back.
 detects EditKept
 only replay-edit-other
--      ELSE /\ built' = TRUE /\ Go("replay", "guard") /\ UNCHANGED outcome
--   /\ UNCHANGED <<head, user, scratch, stray, over>>
-+      ELSE /\ built' = TRUE /\ Go("replay", "guard") /\ UNCHANGED outcome
+-      ELSE /\ built' = TRUE /\ Go("replay", "cleanup") /\ UNCHANGED outcome
+-   /\ UNCHANGED <<head, user, scratch, stray, swept, over>>
++      ELSE /\ built' = TRUE /\ Go("replay", "cleanup") /\ UNCHANGED outcome
 +   /\ edit' = IF edit = "kept" THEN "lost" ELSE edit
-+   /\ UNCHANGED <<head, committed, late, scratch, stray, over>>
++   /\ UNCHANGED <<head, committed, late, scratch, stray, swept, over>>
 
 mutation the result lands with a hard reset
 # `reset --hard <built>` instead of `reset --keep`: an edit to a file the
@@ -33,19 +33,44 @@ only rebase-commit
 +   /\ IF FALSE
 
 mutation a failed replay still lands
-# applyReplay's catch returns the scratch HEAD instead of null, so the clone
-# lands on the remote tip without the local commits.
+# integrateOwnCommits drops the `if (!built)` refusal (repo.ts:217), so a run
+# whose replay failed goes on to the guard and lands a result nobody built.
 detects LandsBuilt
 only replay-commit-fails
--      THEN /\ outcome' = "refused" /\ Go("replay", "cleanup") /\ UNCHANGED built
-+      THEN /\ outcome' = "refused" /\ Go("replay", "guard") /\ UNCHANGED built
+- AfterCleanup == IF outcome = "refused" THEN "refused" ELSE "guard"
++ AfterCleanup == "guard"
 
 mutation the finally keeps the scratch worktree
 # withScratch returns without `worktree remove`, so every run leaks one.
 detects ScratchGone
 only rebase-edit-other
--   /\ scratch' = FALSE /\ pc' = outcome
-+   /\ scratch' = scratch /\ pc' = outcome
+-   /\ scratch' = FALSE /\ Go("cleanup", AfterCleanup)
++   /\ scratch' = scratch /\ Go("cleanup", AfterCleanup)
+
+mutation a refused replay skips the cleanup
+# the worktree is removed in a finally (repo.ts:242-246), so a replay that
+# builds nothing still removes it. A cleanup placed after the build instead
+# is skipped by the early return.
+detects ScratchGone
+only replay-commit-fails
+-      THEN /\ outcome' = "refused" /\ Go("replay", "cleanup") /\ UNCHANGED built
++      THEN /\ outcome' = "refused" /\ Go("replay", "refused") /\ UNCHANGED built
+
+mutation the sweep removes every stray worktree
+# sweepScratch skips a worktree younger than ten minutes (repo.ts:263). Without
+# the age check it deletes the worktree of a sync that is still building.
+detects YoungStrayKept
+only rebase-stray-young
+-   /\ stray' = (stray /\ StrayYoung) /\ swept' = TRUE /\ Go("sweep", "add")
++   /\ stray' = FALSE /\ swept' = TRUE /\ Go("sweep", "add")
+
+mutation a detached HEAD is integrated
+# integrateOwnCommits refuses when `symbolic-ref -q HEAD` fails
+# (repo.ts:203-204). Without that, `reset --keep` moves a detached HEAD.
+detects DetachedLeft
+only detached
+-   /\ IF Detached
++   /\ IF FALSE
 
 mutation a refused landing reports landed
 # the caller ignores `reset --keep`'s exit status.
@@ -55,10 +80,10 @@ only rebase-edit-remote
 +      THEN /\ outcome' = "landed" /\ UNCHANGED head
 
 mutation the replay retries for ever
-# a replay that never reaches the guard keeps the run from ending.
+# a replay that never reaches the cleanup keeps the run from ending.
 detects Ends
 only replay-clean
--      ELSE /\ built' = TRUE /\ Go("replay", "guard") /\ UNCHANGED outcome
+-      ELSE /\ built' = TRUE /\ Go("replay", "cleanup") /\ UNCHANGED outcome
 +      ELSE /\ built' = TRUE /\ Go("replay", "replay") /\ UNCHANGED outcome
 
 mutation a clean replay refuses
