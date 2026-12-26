@@ -15,7 +15,7 @@ only no-failures
 +         /\ nextOwn' = [nextOwn EXCEPT ![cur] = "added"]
 
 mutation add-json runs over an entry that is already present
-# runClaudeMcp's present-check remove (claude.ts:107-119) is skipped, so add-json
+# runClaudeMcp's present-check remove (claude.ts:111-122) is skipped, so add-json
 # is called for a name the surface still defines and reports "already exists".
 detects NoAddOverPresent
 only one-failure
@@ -32,13 +32,51 @@ only one-failure
 + RemovalTarget(n) == owned[n] # "none" /\ pending[n] = FALSE /\ n \notin Ignored
 
 mutation an add failure after a remove records no marker
-# claude.ts:130/137 push res.pendingAdd, which mcp.ts:989 merges into the marker
+# claude.ts:133/137 push res.pendingAdd, which mcp.ts:989 merges into the marker
 # set. Dropping that leaves an owned absence with nothing to protect it.
 detects AbsenceAttributed
 only one-failure
 -         /\ nextPending' = [nextPending EXCEPT
 -                               ![cur] = cur \in removed \/ nextPending[cur]]
 +         /\ nextPending' = nextPending
+
+mutation a thrown add aborts the apply
+# runClaudeMcp rethrows instead of catching per call (claude.ts:135-138), so a
+# throw for a name this run did not remove leaves before anything is persisted,
+# and the marker of a server whose add had already failed is lost.
+detects AbsenceAttributed
+only two-throw
+-   /\ \/ /\ native' = [native EXCEPT ![cur] = "v2"]
++   /\ \/ /\ cur \notin removed
++         /\ throws > 0
++         /\ throws' = throws - 1
++         /\ pc' = "idle"
++         /\ cur' = NoName
++         /\ UNCHANGED <<todo, removals, removed, hold, holds, work, disk, hist,
++                        budget, restores, handAdds>>
++      \/ /\ native' = [native EXCEPT ![cur] = "v2"]
+
+mutation a thrown remove aborts the apply
+# The same rethrow from the present-check remove (claude.ts:118-121), which needs
+# a second owned entry: s1's failed add is forgotten when s2's remove throws.
+detects OwnAbsenceNotRecorded
+only two-throw-owned
+-   /\ \/ /\ native' = [native EXCEPT ![cur] = "none"]
++   /\ \/ /\ throws > 0
++         /\ throws' = throws - 1
++         /\ pc' = "idle"
++         /\ cur' = NoName
++         /\ UNCHANGED <<todo, removals, removed, hold, holds, work, disk, hist,
++                        budget, restores, handAdds>>
++      \/ /\ native' = [native EXCEPT ![cur] = "none"]
+
+mutation a thrown add records no marker for the entry it removed
+# claude.ts:137 pushes res.pendingAdd in the catch as well. Without it the name is
+# reported as failed, and its absence reads as the user's removal.
+detects AbsenceAttributed
+only one-thrown
+-                               ![cur] = cur \in removed \/ nextPending[cur]]
++                               ![cur] = (cur \in removed /\ throws' = throws) \/ nextPending[cur]]
 
 mutation capture ignores the pending marker
 # capture.ts:360 drops the pending guard, the pre-fix behaviour: our own failed

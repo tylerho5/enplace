@@ -3,9 +3,9 @@
    SPDX-License-Identifier: MIT
 
    What this models: one adoption of one candidate skill folder, as `adopt` runs it
-   (src/intake.ts:304-398) over moveDir (267-285), copyVerified (242-265) and
+   (src/intake.ts:304-403) over moveDir (267-285), copyVerified (242-265) and
    writeAtomic (287-298), then createDirLink's link back at the source path
-   (src/render/links.ts:656-713) and the ownership write (src/intake.ts:384-396,
+   (src/render/links.ts:656-713) and the ownership write (src/intake.ts:389-401,
    src/state.ts:56-81). Two copies of the skill exist: the source folder
    (~/.claude/skills/<name>) and the library folder (<repo>/<name> or
    <repo>/installed/<author>/<name>). Each copy is complete, absent, or part-way
@@ -18,16 +18,10 @@
    policy edit made during the run is written over, and whether the ownership entry
    is claimed only for a link that exists and is never dropped without a row.
 
-   BLOCKED ON PRODUCT BUG B3. The rollback at src/intake.ts:366 awaits
-   moveDir(dest, path) and discards its result. Across filesystems that move is a
-   copy back followed by a removal of the library folder, and when the removal
-   stops part-way moveDir returns "source_left" instead of throwing. adopt then
-   reports that the skill "was left where it is" (370-371) while part of it is still
-   in the library. The model has that branch, gated by the failure token
-   rollbackRemove, and RollbackRestores fails on it with CrossDevice=TRUE
-   Fail={"policyWrite","rollbackRemove"}. The property is right and stays as it is;
-   no matrix run injects rollbackRemove until adopt checks that result.
-   SkillAdoption.matrix carries the failing run as a comment.
+   A rollback across filesystems is itself a copy back followed by a removal of the
+   library folder. When that removal stops part-way, moveDir returns "source_left"
+   and adopt names the folder left in the library (src/intake.ts:372-374). The
+   failure token rollbackRemove injects it.
 
    Sources followed:
      src/intake.ts:58-64        isSkillDir: lstat(dir).isDirectory() and
@@ -63,15 +57,17 @@
      src/intake.ts:343-349      the source is re-checked with isSkillDir and settled
                                 and refused as adopt_changed
      src/intake.ts:351-356      a moveDir throw is refused as adopt_failed
-     src/intake.ts:358-372      policyUnchanged, then writeAtomic (361); a changed
+     src/intake.ts:358-377      policyUnchanged, then writeAtomic (361); a changed
                                 policy or a throw rolls moveDir(dest, path) back
-                                (364-366), and when that also fails the row names
-                                the destination (368); otherwise the row is
-                                policy_changed_during_sync (370) or adopt_failed
-                                (371)
-     src/intake.ts:374-383      the changed rows, the source_left return that skips
+                                (366-371), and when that also fails the row names
+                                the destination (370); a move back that returned
+                                "source_left" gets a row naming the destination
+                                too (372-374); otherwise the row is
+                                policy_changed_during_sync (375) or adopt_failed
+                                (376)
+     src/intake.ts:379-388      the changed rows, the source_left return that skips
                                 the link entirely, and the linkBack: false return
-     src/intake.ts:384-396      createDirLink, a stray_link row per leftover, a
+     src/intake.ts:389-401      createDirLink, a stray_link row per leftover, a
                                 link_back_failed row on failure, else
                                 state.links[linkKey(path)] = dest then saveState
      src/render/links.ts:656-713  createDirLink: symlink then junction, mv of the tmp
@@ -111,7 +107,7 @@
                threw) or changed (the policy file had changed)
      linkAt    the source path after the move: none, ok (the link), failed
      moveOut   moveDir's result: none, moved, source_left
-     changed   the run reports the adoption as changed (the two rows at 374-377)
+     changed   the run reports the adoption as changed (the two rows at 379-382)
      needs     the reason codes the run returns in needsYou
      store     the ownership entries on disk, as skill ids
      other     a second adoption of a different skill in the same run: idle or done
@@ -125,7 +121,7 @@
      never interleave. A run's steps are atomic and the process may die between any
      two of them (CrashAt).
    - The ownership store is a set of skill ids with an atomic read-modify-write, which
-     is what the lock gives adopt's loadState (338) and saveState (391). Two adoptions
+     is what the lock gives adopt's loadState (338) and saveState (396). Two adoptions
      in one sync run share one State object (src/sync.ts:549 passes the same `state`),
      so their claims add up. The destination each entry points at is not modelled
      because nothing in this run reads it back.
@@ -147,9 +143,9 @@
    - Fail names the failures injected into one run, CrashAt the stages that crash.
      Both are finite, so a run always terminates; the model checks safety only, and
      every terminal state stutters rather than enabling another step.
-   - `adopt_failed_at_dest` is a model token for the row at 368: the code returns
-     reason_code adopt_failed there too, and the model separates it only because the
-     action text names the destination folder.
+   - `adopt_failed_at_dest` is a model token for the rows at 370 and 373: the code
+     returns reason_code adopt_failed there too, and the model separates them only
+     because the action text names the destination folder.
 
    Not modelled:
    - a change to the source after the re-check (343-349) and before the rename: the
@@ -169,7 +165,7 @@
      move (321-332), so only the old/new/edited class of the file is modelled.
    - linkKey's dirname realpath normalisation, so two source roots that differ only by
      a symlinked parent are distinct keys here.
-   - a crash between createDirLink (384) and saveState (391) leaves a link nothing
+   - a crash between createDirLink (389) and saveState (396) leaves a link nothing
      owns; the next scan skips the path because realSkillDirs' lstat sees a symlink,
      and render then reports a collision. The crash windows are reach witnesses here,
      not a recovery protocol.
@@ -240,7 +236,7 @@ Init ==
 HoldsSkill == src = "complete" \/ linkAt = "ok"
 \* a run that returned to its caller, so its rows and its flags are final
 Finished == pc \in {"done", "refused"}
-\* the two rows a refused ownership save produces (state.ts:58, intake.ts:391-394)
+\* the two rows a refused ownership save produces (state.ts:58, intake.ts:396-399)
 SaveReported == needs \cap SaveKinds # {}
 
 \* ---- one run --------------------------------------------------------------
@@ -408,7 +404,7 @@ SourceRemove ==
 \* caller read it is never written.
 Unedited == policy = "old"
 
-\* writeAtomic (287-298) over the policy file, then the changed rows (374-383). A
+\* writeAtomic (287-298) over the policy file, then the changed rows (379-388). A
 \* failed write leaves the old text; the caller rolls back from stage rollback.
 WritePolicy ==
   /\ pc = "policy"
@@ -417,12 +413,12 @@ WritePolicy ==
   /\ policy' = "new"
   /\ changed' = TRUE
   /\ \/ /\ moveOut = "source_left"
-        \* 379-382: the source was only partly removed, so the run reports the
+        \* 384-387: the source was only partly removed, so the run reports the
         \* cleanup and returns before any link is made
         /\ pc' = "done"
         /\ needs' = needs \cup {"source_cleanup_incomplete"}
      \/ /\ moveOut = "moved"
-        \* 383: a caller that wants no link back is done here
+        \* 388: a caller that wants no link back is done here
         /\ pc' = IF WantsLink THEN "link" ELSE "done"
         /\ UNCHANGED needs
   /\ UNCHANGED <<src, dest, probe, foreign, linkAt, moveOut, owner, cause>>
@@ -446,10 +442,11 @@ PolicyChanged ==
   /\ UNCHANGED <<src, dest, probe, foreign, policy, linkAt, moveOut, changed, needs,
                  owner>>
 
-\* 362-372. A source_left move is not rolled back at all (365); a destination that
-\* will not move back is reported with the destination path in the row (368). A
-\* move that came back is reported by its cause: policy_changed_during_sync (370)
-\* or adopt_failed (371).
+\* 362-377. A source_left move is not rolled back at all (367); a destination that
+\* will not move back, or that came back with part of it still in the library, is
+\* reported with the destination path in the row (370, 373). A move that came back
+\* whole is reported by its cause: policy_changed_during_sync (375) or adopt_failed
+\* (376).
 BackRow == IF cause = "changed" THEN "policy_changed_during_sync" ELSE "adopt_failed"
 Rollback ==
   /\ pc = "rollback"
@@ -474,18 +471,18 @@ Rollback ==
         /\ UNCHANGED <<moveOut, probe, foreign, policy, linkAt, changed, owner, cause>>
      \/ /\ moveOut = "moved"
         /\ "rollback" \notin Fail
-        \* B3 (see the header): across filesystems the move back is a copy and a
-        \* removal (275-284). The copy landed, the removal of the library folder
-        \* stopped part-way, moveDir returned "source_left", and 366 discards it.
+        \* across filesystems the move back is a copy and a removal (275-284). The
+        \* copy landed, the removal of the library folder stopped part-way, moveDir
+        \* returned "source_left", and the row names the folder to remove (372-374).
         /\ CrossDevice /\ "rollbackRemove" \in Fail
         /\ src' = "complete"
         /\ dest' = "partial"
         /\ pc' = "refused"
-        /\ needs' = needs \cup {BackRow}
+        /\ needs' = needs \cup {"adopt_failed_at_dest"}
         /\ UNCHANGED <<moveOut, probe, foreign, policy, linkAt, changed, owner, cause>>
 
 \* createDirLink (src/render/links.ts:656-713) at the source path, then the rows it
-\* produces (384-387). A failed link never reaches the ownership write.
+\* produces (389-392). A failed link never reaches the ownership write.
 LinkBack ==
   /\ pc = "link"
   /\ \/ /\ "link" \in Fail
@@ -502,7 +499,7 @@ LinkBack ==
         /\ UNCHANGED <<src, dest, probe, foreign, policy, moveOut, changed, store,
                        other, cause>>
 
-\* state.links[linkKey(path)] = dest then saveState (389-395, src/state.ts:56-81).
+\* state.links[linkKey(path)] = dest then saveState (394-400, src/state.ts:56-81).
 \* storeBlock refuses a store git tracks; the write itself can throw.
 Claim ==
   /\ pc = "claim"
@@ -607,7 +604,7 @@ TrackedSourceNotMoved ==
   /\ (TrackedSource = "failed" /\ pc = "skipped") => "tracked_check_failed" \in needs
 
 \* 5. The ownership entry exists only when the link back does: the claim is the else
-\* branch of the link-failure test (386-389), and nothing in the run removes a link.
+\* branch of the link-failure test (391-394), and nothing in the run removes a link.
 OwnershipMatchesNative == "s1" \in store => linkAt = "ok"
 
 \* 6. A policy write that failed, or was not made because the policy had changed,
@@ -653,6 +650,8 @@ PolicyChangeBackedOut ==
   "policy_changed_during_sync" \in needs
 \* the policy changed and the rollback failed too, so the row names the destination
 PolicyChangeStuck == pc = "refused" /\ cause = "changed" /\ "adopt_failed_at_dest" \in needs
+\* the rollback copied the skill back and left part of the library folder behind
+RollbackLeftover == pc = "refused" /\ src = "complete" /\ dest = "partial"
 \* the ownership state could not be read, so nothing moved
 StateUnreadableRefused == pc = "refused" /\ "state_unreadable" \in needs
 \* an adoption with no link back finished with the skill only in the library

@@ -10,44 +10,36 @@
 # read-then-unlink release are the shapes the file had before that commit.
 
 mutation staleness ignores whether the owner's pid still answers
-# lockIsStale drops heldByLiveProcess (repo.ts:766-784): a lock past the lease is
+# lockIsStale drops heldByLiveProcess (repo.ts:811-832): a lock past the lease is
 # taken over even while the process that wrote it runs, so a second contender
 # enters the section under a live holder.
 detects Exclusive
 only three-contenders
-- Stale(b, q) == (Age(b) >= StaleMs \/ Dead(b, q)) /\ ~Live(b, q)
-+ Stale(b, q) == Age(b) >= StaleMs \/ Dead(b, q)
+- Expired(b, q) == (Age(b) >= StaleMs \/ Dead(b, q)) /\ ~Live(b, q)
++ Expired(b, q) == Age(b) >= StaleMs \/ Dead(b, q)
 
 mutation the claim is reached for a lock that read as absent
-# lockState returned null (repo.ts:866-876) and the old path still claimed a
+# lockState returned null (repo.ts:934-944) and the old path still claimed a
 # replacement: the contender renames whatever body appeared in the gap, then
 # enters, so a third process that created in that gap is inside too.
 detects Exclusive
 only three-contenders
 -   /\ \/ /\ main = {}
 -         /\ pc' = [pc EXCEPT ![p] = "createAgain"]
--      \/ /\ main # {}
--         /\ StaleSlot(main, p)
--         /\ pc' = [pc EXCEPT ![p] = "claim"]
 +   /\ \/ /\ main = {}
-+         /\ pc' = [pc EXCEPT ![p] = "claim"]
-+      \/ /\ main # {}
-+         /\ StaleSlot(main, p)
 +         /\ pc' = [pc EXCEPT ![p] = "claim"]
 
 mutation the put-back renames over the path instead of creating
-# repo.ts:890-894 writes with flag "wx", so a lock a third process created in the
+# repo.ts:958-962 writes with flag "wx", so a lock a third process created in the
 # gap keeps its place. Renaming the claimed copy over the path discards that
 # lock: a restore writes into a path that already held a body.
 detects RestoreNeverClobbers
 -      \/ /\ claimed[p] # {} /\ main # {}
--         /\ UNCHANGED <<main, restores>>
+-         /\ UNCHANGED <<main, faults>>
 +      \/ /\ claimed[p] # {}
 +         /\ main' = claimed[p]
 +         /\ \E b \in claimed[p] : \E c \in main' :
-+              restores' = restores \cup
-+                {[by |-> p, onto |-> main # {}, wrote |-> c.owner,
-+                  moved |-> b.owner]}
++              faults' = faults \cup RestoreFaults(b, main, c)
 
 mutation the put-back restores its own body instead of the moved one
 # A put-back that writes the caller's body rather than the text it moved leaves
@@ -57,40 +49,42 @@ only three-contenders
 -   /\ \/ /\ claimed[p] # {} /\ main = {}
 -         /\ main' = claimed[p]
 -         /\ \E b \in claimed[p] : \E c \in main' :
--              restores' = restores \cup
--                {[by |-> p, onto |-> main # {}, wrote |-> c.owner,
--                  moved |-> b.owner]}
+-              faults' = faults \cup RestoreFaults(b, main, c)
 +   /\ \/ /\ claimed[p] # {} /\ main = {}
 +         /\ main' = {Body(p, now)}
 +         /\ \E b \in claimed[p] : \E c \in main' :
-+              restores' = restores \cup
-+                {[by |-> p, onto |-> main # {}, wrote |-> c.owner,
-+                  moved |-> b.owner]}
++              faults' = faults \cup RestoreFaults(b, main, c)
 
 mutation the release deletes the file by path after reading its owner
-# The pre-fix release (repo.ts:788-810): read the owner, then unlink sync.lock.
+# The pre-fix release (repo.ts:853-878): read the owner, then unlink sync.lock.
 # A lock another owner wrote between the read and the delete is destroyed.
 detects ReleaseKeepsNewer
 only live-crossed
 - RelMove(p) ==
 -   /\ pc[p] = "relMove"
--   /\ moved' = [moved EXCEPT ![p] = main]
--   /\ main' = {}
--   /\ pc' = [pc EXCEPT ![p] = "relCheck"]
--   /\ UNCHANGED <<now, up, claimed, deletions, restores, crashes>>
+-   /\ \/ /\ main = {}
+-         /\ pc' = [pc EXCEPT ![p] = "mark"]
+-         /\ UNCHANGED <<main, moved>>
+-      \/ /\ main # {}
+-         /\ moved' = [moved EXCEPT ![p] = main]
+-         /\ main' = {}
+-         /\ pc' = [pc EXCEPT ![p] = "relCheck"]
+-   /\ UNCHANGED <<now, up, claimed, marks, faults>>
 + RelMove(p) ==
 +   /\ pc[p] = "relMove"
 +   /\ \/ /\ main = {}
-+         /\ UNCHANGED <<main, moved, deletions>>
++         /\ pc' = [pc EXCEPT ![p] = "mark"]
++         /\ UNCHANGED <<main, moved, faults>>
 +      \/ \E b \in main :
-+         /\ deletions' = deletions \cup {[by |-> p, who |-> b.owner]}
++         /\ faults' = faults \cup
++              (IF b.owner = Token(p) THEN {} ELSE {"deletedForeign"})
 +         /\ main' = {}
++         /\ pc' = [pc EXCEPT ![p] = "idle"]
 +         /\ UNCHANGED moved
-+   /\ pc' = [pc EXCEPT ![p] = "idle"]
-+   /\ UNCHANGED <<now, up, claimed, restores, crashes>>
++   /\ UNCHANGED <<now, up, claimed, marks>>
 
 mutation the release restores its own body instead of the moved one
-# repo.ts:799 writes the text it moved. Writing the caller's own body instead
+# repo.ts:866 writes the text it moved. Writing the caller's own body instead
 # loses the newer owner's lock that the rename had carried aside.
 detects RestoresFaithful
 only live-crossed
@@ -100,26 +94,23 @@ only live-crossed
 +         /\ main' = {Body(p, now)}
 
 mutation the release restore clobbers a third process's lock
-# repo.ts:799 writes with flag "wx", so a lock a third process created first
+# repo.ts:866 writes with flag "wx", so a lock a third process created first
 # keeps its place and the moved copy keeps its own name. Writing the moved text
 # over that lock replaces a body the releaser did not write.
 detects RestoreNeverClobbers
 only live-crossed
 -      \/ /\ main # {}
--         /\ UNCHANGED main
--         /\ restores' = restores
+-         /\ UNCHANGED <<main, faults>>
 -         /\ moved' = [moved EXCEPT ![p] = {}]     \* the copy keeps its .released name; no step reads it
 +      \/ /\ main # {}
 +         /\ main' = moved[p]
 +         /\ \E b \in moved[p] : \E c \in main' :
-+              restores' = restores \cup
-+                {[by |-> p, onto |-> main # {}, wrote |-> c.owner,
-+                  moved |-> b.owner]}
++              faults' = faults \cup RestoreFaults(b, main, c)
 +         /\ moved' = [moved EXCEPT ![p] = {}]
 
 mutation a create records a non-owner token in the body
-# The owner field is written from the clock instead of the owner token, so a
-# lock body no longer names a process and the slot leaves the model's type.
+# The owner field is written with a call number no call has, so a lock body no
+# longer names its writer and the slot leaves the model's type.
 detects TypeOK
 only one-contender
 -   /\ \/ /\ main = {}
@@ -129,7 +120,7 @@ only one-contender
 -         /\ UNCHANGED main
 -         /\ pc' = [pc EXCEPT ![p] = "read"]
 +   /\ \/ /\ main = {}
-+         /\ main' = {[pid |-> p, at |-> now, owner |-> now]}
++         /\ main' = {[pid |-> p, at |-> now, owner |-> <<p, 0>>]}
 +         /\ pc' = [pc EXCEPT ![p] = "inside"]
 +      \/ /\ main # {}
 +         /\ UNCHANGED main
@@ -141,44 +132,128 @@ mutation a crashed holder releases on crash
 detects CrashLeavesLock
 only two-contenders
 -   /\ main' = main
--   /\ crashes' = crashes \cup {[by |-> p, before |-> main, after |-> main']}
+-   /\ faults' = faults \cup (IF main' = main THEN {} ELSE {"crashChanged"})
 +   /\ main' = {}
-+   /\ crashes' = crashes \cup {[by |-> p, before |-> main, after |-> main']}
++   /\ faults' = faults \cup (IF main' = main THEN {} ELSE {"crashChanged"})
 
 mutation a lock is never stale
 # The age test never fires, so a lock left by a crashed process at any age reads
 # busy forever and the device parks.
 detects StaleRecovered
 only two-contenders
-- Stale(b, q) == (Age(b) >= StaleMs \/ Dead(b, q)) /\ ~Live(b, q)
-+ Stale(b, q) == FALSE
+- Expired(b, q) == (Age(b) >= StaleMs \/ Dead(b, q)) /\ ~Live(b, q)
++ Expired(b, q) == FALSE
 
 mutation a dead owner's lock waits for the lease
-# lockIsStale without deadOnThisMachine (repo.ts:780-784), the rule before
+# lockIsStale without deadOnThisMachine (repo.ts:825-831), the rule before
 # 8999b71: a lock whose owner crashed is busy until it is ten minutes old, so
 # every sync on the device reports busy for that long.
 detects DeadRecovered
 only dead-at-once
-- Stale(b, q) == (Age(b) >= StaleMs \/ Dead(b, q)) /\ ~Live(b, q)
-+ Stale(b, q) == Age(b) >= StaleMs /\ ~Live(b, q)
+- Expired(b, q) == (Age(b) >= StaleMs \/ Dead(b, q)) /\ ~Live(b, q)
++ Expired(b, q) == Age(b) >= StaleMs /\ ~Live(b, q)
+
+mutation the live-owner test skips the pid
+# heldByLiveProcess without pidRunning (repo.ts:820): any lock below the one-hour
+# cap counts as held, so a crashed owner parks the device until the cap passes.
+detects LeftoverRecovered
+only live-crossed-two
+- Live(b, q) == Answers(b.pid) /\ b.pid # q /\ Age(b) < LiveMax
++ Live(b, q) == b.pid # q /\ Age(b) < LiveMax
+
+mutation a finished owner leaves no marker
+# markDone (repo.ts:836-849) does nothing, the release before it existed: a body
+# written back after its owner finished holds the lock until that process exits
+# or the one-hour cap passes.
+detects NoBlockingOrphan
+only three-contenders
+-   /\ pc[p] = "mark"
+-   /\ done' = MarkersWith(Token(p))
++   /\ pc[p] = "mark"
++   /\ done' = done
+
+mutation the release leaves no marker when it reads another owner or no lock
+# repo.ts:854 returns without markDone, so only a release that loses the rename
+# race leaves a marker.
+detects NoBlockingOrphan
+only three-contenders
+-        IF \E b \in main : b.owner = Token(p) THEN "relMove" ELSE "mark"]
++        IF \E b \in main : b.owner = Token(p) THEN "relMove" ELSE "idle"]
+
+mutation the release leaves no marker when its rename finds no lock
+# repo.ts:859 returns without markDone: a claimer carried the body aside between
+# the release's read and its rename, and writes it back afterwards.
+detects NoBlockingOrphan
+only three-contenders
+-   /\ \/ /\ main = {}
+-         /\ pc' = [pc EXCEPT ![p] = "mark"]
++   /\ \/ /\ main = {}
++         /\ pc' = [pc EXCEPT ![p] = "idle"]
+
+mutation the release leaves no marker when it moved another owner's lock
+# repo.ts:865 is dropped: the release restores the newer lock and forgets that
+# its own body is still in a claimer's hands.
+detects NoBlockingOrphan
+only live-crossed
+-         /\ done' = MarkersWith(Token(p))
+-         /\ pc' = [pc EXCEPT ![p] = "relRestore"]
++         /\ done' = done
++         /\ pc' = [pc EXCEPT ![p] = "relRestore"]
+
+mutation staleness ignores the done marker
+# lockIsStale without its existsSync clause (repo.ts:832): the marker is written
+# and nothing reads it, so the body still blocks every other process.
+detects NoBlockingOrphan
+only three-contenders
+- Marked(t) == t \in done
++ Marked(t) == FALSE
+
+mutation the claimer's re-read ignores the done marker
+# The second lockIsStale (repo.ts:956) judges by age and pid alone, so each
+# claimer takes a finished owner's lock and writes it straight back.
+detects OrphanRecovered
+only three-contenders
+-         /\ StaleSlot(claimed[p], p)
+-         /\ done' = done \ {b.owner : b \in claimed[p]}
+-         /\ pc' = [pc EXCEPT ![p] = "createAgain"]
+-      \/ /\ claimed[p] # {}
+-         /\ ~StaleSlot(claimed[p], p)
++         /\ ExpiredSlot(claimed[p], p)
++         /\ done' = done \ {b.owner : b \in claimed[p]}
++         /\ pc' = [pc EXCEPT ![p] = "createAgain"]
++      \/ /\ claimed[p] # {}
++         /\ ~ExpiredSlot(claimed[p], p)
+
+mutation the claimer deletes the marker of a lock it puts back
+# The unlink at repo.ts:967 runs whatever the verdict was, so an owner that
+# finished between the re-read and the put-back loses the marker it just left.
+detects NoBlockingOrphan
+only three-contenders
+-   /\ claimed' = [claimed EXCEPT ![p] = {}]
+-   /\ pc' = [pc EXCEPT ![p] = "idle"]
+-   /\ UNCHANGED <<now, up, moved, marks>>
++   /\ claimed' = [claimed EXCEPT ![p] = {}]
++   /\ done' = done \ {b.owner : b \in claimed[p]}
++   /\ pc' = [pc EXCEPT ![p] = "idle"]
++   /\ UNCHANGED <<now, up, moved, seen, call>>
 
 mutation the release moves the lock in the same step as it reads the owner
-# repo.ts:789 and 790-795 run as one step, so the release never carries aside a
+# repo.ts:854 and 855-860 run as one step, so the release never carries aside a
 # body another owner wrote: the newer-owner race the reach witness needs is gone.
 detects reach:ReleaseMeetsNewer
 only live-crossed
 - RelRead(p) ==
 -   /\ pc[p] = "relRead"
 -   /\ pc' = [pc EXCEPT ![p] =
--        IF \E b \in main : b.owner = p THEN "relMove" ELSE "idle"]
--   /\ UNCHANGED <<now, up, main, claimed, moved, deletions, restores, crashes>>
+-        IF \E b \in main : b.owner = Token(p) THEN "relMove" ELSE "mark"]
+-   /\ UNCHANGED <<now, up, main, claimed, moved, marks, faults>>
 + RelRead(p) ==
 +   /\ pc[p] = "relRead"
-+   /\ \/ /\ \E b \in main : b.owner = p
++   /\ \/ /\ \E b \in main : b.owner = Token(p)
 +         /\ moved' = [moved EXCEPT ![p] = main]
 +         /\ main' = {}
 +         /\ pc' = [pc EXCEPT ![p] = "relCheck"]
-+      \/ /\ ~(\E b \in main : b.owner = p)
-+         /\ pc' = [pc EXCEPT ![p] = "idle"]
++      \/ /\ ~(\E b \in main : b.owner = Token(p))
++         /\ pc' = [pc EXCEPT ![p] = "mark"]
 +         /\ UNCHANGED <<main, moved>>
-+   /\ UNCHANGED <<now, up, claimed, deletions, restores, crashes>>
++   /\ UNCHANGED <<now, up, claimed, marks, faults>>
