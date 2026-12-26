@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, s
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { configDir } from "./device.js";
-import { failure, GitError, runGit, type GitOptions, type GitResult } from "./git.js";
+import { failure, GitError, memoGitState, runGit, type GitOptions, type GitResult } from "./git.js";
 import { mergeExclude } from "./gitexclude.js";
 import { NAME, POLICY_FILE } from "./name.js";
 import { defineItem, setExport, setGroup, setReach, setRepoCopy, writeSource } from "./policy/edit.js";
@@ -39,16 +39,18 @@ async function must(repo: string, args: string[], opts?: GitOptions): Promise<Gi
   return r;
 }
 
-async function tracking(repo: string) {
-  const up = await runGit(repo, ["rev-parse", "HEAD", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
-  if (up.status === 0) {
-    const [commit, ref] = up.stdout.split(/\r?\n/);
-    return { commit, ref, configured: true };
-  }
-  const branch = (await must(repo, ["rev-parse", "--abbrev-ref", "HEAD"])).stdout;
-  const guess = `origin/${branch}`;
-  const ref = (await runGit(repo, ["rev-parse", "--verify", "-q", guess])).status === 0 ? guess : null;
-  return { commit: undefined, ref, configured: false };
+function tracking(repo: string) {
+  return memoGitState(repo, "tracking", async () => {
+    const up = await runGit(repo, ["rev-parse", "HEAD", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
+    if (up.status === 0) {
+      const [commit, ref] = up.stdout.split(/\r?\n/);
+      return { commit, ref, configured: true };
+    }
+    const branch = (await must(repo, ["rev-parse", "--abbrev-ref", "HEAD"])).stdout;
+    const guess = `origin/${branch}`;
+    const ref = (await runGit(repo, ["rev-parse", "--verify", "-q", guess])).status === 0 ? guess : null;
+    return { commit: undefined, ref, configured: false };
+  });
 }
 
 export async function upstreamRef(repo: string): Promise<string | null> {
@@ -587,8 +589,8 @@ export function fetchFailureAction(reason: string | undefined, repo: string, ret
   return { reason_code: "fetch_failed", action: `Could not fetch origin for ${repo} (${why}); check the origin URL and access, then ${retry}.` };
 }
 
-async function head(repo: string): Promise<string> {
-  return (await must(repo, ["rev-parse", "HEAD"])).stdout;
+function head(repo: string): Promise<string> {
+  return memoGitState(repo, "head", async () => (await must(repo, ["rev-parse", "HEAD"])).stdout);
 }
 
 async function push(repo: string, hasUpstream: boolean): Promise<GitResult> {
