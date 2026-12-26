@@ -17,6 +17,7 @@ import { redactUrl } from "./redact.js";
 export type PullState = "ok" | "dirty" | "ahead" | "diverged" | "flagged" | "offline" | "fetch_failed";
 export interface PullResult {
   state: PullState;
+  caughtUpAt?: string;
   detail?: string;
   // set when state is flagged: files marked skip-worktree or assume-unchanged that the remote changed
   files?: string[];
@@ -38,12 +39,20 @@ async function must(repo: string, args: string[], opts?: GitOptions): Promise<Gi
   return r;
 }
 
-export async function upstreamRef(repo: string): Promise<string | null> {
-  const up = await runGit(repo, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
-  if (up.status === 0) return up.stdout;
+async function tracking(repo: string) {
+  const up = await runGit(repo, ["rev-parse", "HEAD", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
+  if (up.status === 0) {
+    const [commit, ref] = up.stdout.split(/\r?\n/);
+    return { commit, ref, configured: true };
+  }
   const branch = (await must(repo, ["rev-parse", "--abbrev-ref", "HEAD"])).stdout;
   const guess = `origin/${branch}`;
-  return (await runGit(repo, ["rev-parse", "--verify", "-q", guess])).status === 0 ? guess : null;
+  const ref = (await runGit(repo, ["rev-parse", "--verify", "-q", guess])).status === 0 ? guess : null;
+  return { commit: undefined, ref, configured: false };
+}
+
+export async function upstreamRef(repo: string): Promise<string | null> {
+  return (await tracking(repo)).ref ?? null;
 }
 
 async function counts(repo: string, ref: string): Promise<{ ahead: number; behind: number }> {
@@ -113,7 +122,7 @@ export async function pull(repo: string, opts: GitOptions = {}): Promise<PullRes
   // The fetch only moves remote-tracking refs, so the freshness check sees the clone caught up.
   if (dirty) return { state: "dirty" };
 
-  const ref = await upstreamRef(repo);
+  const { ref, commit } = await tracking(repo);
   if (!ref) return { state: "ahead" };
   const { ahead, behind } = await counts(repo, ref);
   if (ahead && behind) return (await rebaseOwnCommits(repo, ref)) ? { state: "ahead" } : await notMerged(repo, ref);
@@ -122,7 +131,7 @@ export async function pull(repo: string, opts: GitOptions = {}): Promise<PullRes
     if (merge.status !== 0) return notMerged(repo, ref, merge.stderr.trim());
     return { state: "ok" };
   }
-  return { state: ahead ? "ahead" : "ok" };
+  return { state: ahead ? "ahead" : "ok", caughtUpAt: commit };
 }
 
 export function flaggedAction(repo: string, files: string[]): string {
@@ -582,8 +591,7 @@ async function head(repo: string): Promise<string> {
   return (await must(repo, ["rev-parse", "HEAD"])).stdout;
 }
 
-async function push(repo: string): Promise<GitResult> {
-  const hasUpstream = (await runGit(repo, ["rev-parse", "--abbrev-ref", "@{u}"])).status === 0;
+async function push(repo: string, hasUpstream: boolean): Promise<GitResult> {
   const args = hasUpstream ? ["push"] : ["push", "-u", "origin", "HEAD"];
   return runGit(repo, args, { timeoutMs: PUSH_TIMEOUT_MS });
 }
@@ -598,15 +606,11 @@ async function localCommitsAreOwn(repo: string): Promise<boolean | null> {
   return r.stdout.split("\n").filter(Boolean).every((s) => s.startsWith(OWN_COMMIT_PREFIX));
 }
 
-async function pushWithRetry(repo: string): Promise<{ pushed: boolean; reason?: string; pushedCommits?: number; integrated?: { before: string; onto: string } }> {
+async function pushWithRetry(repo: string, beforePush: string, configured: boolean, ahead: number | undefined): Promise<Omit<PushResult, "commit">> {
   let integrated: { before: string; onto: string } | undefined;
   try {
-    const beforePush = await head(repo);
-    const upBefore = await upstreamRef(repo);
-    const directCount = upBefore
-      ? (await counts(repo, upBefore)).ahead
-      : Number((await runGit(repo, ["rev-list", "--count", "HEAD"]).catch(() => null))?.stdout ?? 0);
-    let r = await push(repo);
+    const directCount = ahead ?? Number((await runGit(repo, ["rev-list", "--count", "HEAD"]).catch(() => null))?.stdout ?? 0);
+    let r = await push(repo, configured);
     if (r.status === 0) return { pushed: true, pushedCommits: directCount };
     if (!REJECTED.test(r.stderr)) return { pushed: false, reason: r.stderr.trim() || `push exited ${r.status}` };
 
@@ -616,16 +620,20 @@ async function pushWithRetry(repo: string): Promise<{ pushed: boolean; reason?: 
 
     const fetched = await runGit(repo, ["fetch", "origin"], { timeoutMs: FETCH_TIMEOUT_MS });
     if (fetched.status !== 0) return { pushed: false, reason: fetched.stderr.trim() || `fetch exited ${fetched.status}` };
-    const up = await upstreamRef(repo);
+    let { ref: up, configured: tracked } = await tracking(repo);
     if (!up) return { pushed: false, reason: `${remoteReasonLine(r.stderr)}; the branch has no upstream to replay onto` };
     const onto = (await must(repo, ["rev-parse", up])).stdout;
-    if ((await counts(repo, up)).behind > 0) {
+    let distance = await counts(repo, up);
+    if (distance.behind > 0) {
       const done = await integrateOwnCommits(repo, up);
       if (!done.landed) return { pushed: false, reason: `rebase conflict while retrying push: ${done.reason}` };
       integrated = { before: beforePush, onto };
+      ({ ref: up, configured: tracked } = await tracking(repo));
+      if (!up) return { pushed: false, reason: "the branch lost its upstream after replay", integrated };
+      distance = await counts(repo, up);
     }
-    const retryCount = (await counts(repo, up)).ahead;
-    r = await push(repo);
+    const retryCount = distance.ahead;
+    r = await push(repo, tracked);
     if (r.status === 0) return { pushed: true, pushedCommits: retryCount, ...(integrated ? { integrated } : {}) };
     return { pushed: false, reason: r.stderr.trim() || `push exited ${r.status}`, ...(integrated ? { integrated } : {}) };
   } catch (e) {
@@ -634,7 +642,7 @@ async function pushWithRetry(repo: string): Promise<{ pushed: boolean; reason?: 
   }
 }
 
-export async function commitLocal(repo: string, message: string, paths?: string[]): Promise<{ commit: string; committed: boolean }> {
+async function commitChanges(repo: string, message: string, paths?: string[]): Promise<boolean> {
   // An empty list stages nothing, so a caller with nothing to add still pushes its earlier commits.
   if (!paths) await must(repo, ["add", "-A"]);
   else if (paths.length) await must(repo, ["add", "-A", "--", ...paths]);
@@ -653,23 +661,23 @@ export async function commitLocal(repo: string, message: string, paths?: string[
   } else if (staged.status !== 0) {
     throw failure(["diff"], staged);
   }
+  return committed;
+}
+
+export async function commitLocal(repo: string, message: string, paths?: string[]): Promise<{ commit: string; committed: boolean }> {
+  const committed = await commitChanges(repo, message, paths);
   return { commit: await head(repo), committed };
 }
 
 export async function commitAndPush(repo: string, message: string, paths?: string[]): Promise<PushResult> {
-  const { commit: before } = await commitLocal(repo, message, paths);
-  const ref = await upstreamRef(repo);
-  if (ref && (await counts(repo, ref)).ahead === 0) return { commit: before, pushed: true };
+  await commitChanges(repo, message, paths);
+  const { commit: tip, ref, configured } = await tracking(repo);
+  const before = tip ?? await head(repo);
+  const ahead = ref ? (await counts(repo, ref)).ahead : undefined;
+  if (ahead === 0) return { commit: before, pushed: true };
 
-  const { pushed, reason, pushedCommits, integrated } = await pushWithRetry(repo);
-  const commit = await head(repo);
-  return {
-    commit,
-    pushed,
-    ...(pushedCommits !== undefined ? { pushedCommits } : {}),
-    ...(integrated ? { integrated } : {}),
-    ...(reason ? { reason } : {}),
-  };
+  const result = await pushWithRetry(repo, before, configured, ahead);
+  return { ...result, commit: await head(repo) };
 }
 
 export const STALE_LOCK_MS = 10 * 60_000;

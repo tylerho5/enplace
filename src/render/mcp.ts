@@ -26,11 +26,11 @@ import {
   claudeConfigFile, hiddenAt, hiddenLocations, MCP_FORMATS, mcpLocation, ownedAt, ownedLocations, pendingAddAt, removedAt,
   setHidden, setOwned, setPendingAdd, setRemoved, stampKey as stampOf, type FileKind, type McpFormat,
 } from "../surfaces.js";
-import { gitPath, trackedPaths } from "../worktrees.js";
+import { trackedPaths } from "../worktrees.js";
 import { deviceExternal } from "../inventory.js";
 import { shippedServers } from "../ships.js";
 import { applyConnectors, planConnectors, type ConnectorsAction } from "./connectors.js";
-import { inside, worktreeLookup, writeExclude, type ExcludeAction, type RenderScope } from "./links.js";
+import { inside, worktreeLookup, excludeAction, writeExclude, type ExcludeAction, type RenderScope } from "./links.js";
 import type { RenderOutcome } from "./outcome.js";
 import type { Overlaid } from "./overrides.js";
 
@@ -873,7 +873,7 @@ export async function planMcp(
   }
 
   for (const { co, paths } of excludes.values()) {
-    plan.actions.push({ kind: "exclude", file: await gitPath(co.path, "info/exclude"), worktrees: co.worktrees, paths });
+    plan.actions.push(await excludeAction(co, paths));
   }
   for (const d of await (opts.inBothStores ?? secretsInBothStores)([...secretCache.keys()])) {
     need(`two-stores\0${d.name}`, {

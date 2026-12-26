@@ -11,7 +11,7 @@ import { parseItemId, type Policy } from "../policy/types.js";
 import { changedInCheckout } from "../sources/capture.js";
 import { overlayGate, parkedReason } from "../overlay.js";
 import type { State } from "../state.js";
-import { gitPath } from "../worktrees.js";
+import { excludeAction } from "./links.js";
 import { PLUGIN_KEY, readOwned, type OverridePlan, type PluginWant } from "./overrides.js";
 import { cellAt } from "./plugin-state.js";
 import { names } from "../policy/reach.js";
@@ -183,6 +183,6 @@ export async function planPlugins(args: PluginPlanArgs): Promise<OverridePlan> {
     }
   }
 
-  if (co && written.length) plan.actions.push({ kind: "exclude", file: await gitPath(co.path, "info/exclude"), worktrees: co.worktrees, paths: written });
+  if (co && written.length) plan.actions.push(await excludeAction(co, written));
   return plan;
 }
