@@ -268,7 +268,7 @@ export async function scopeCheckouts(ctx: Pick<Ctx, "opts" | "cwd">, device: Dev
 // What a dry run and status plan against: the scoped device and the checkouts found under it, as sync renders them.
 export async function planningInputs(ctx: Pick<Ctx, "opts" | "cwd">, device: Device, state: State, notes: Unchanged[]) {
   const { scoped, here, needsYou } = await scopeCheckouts(ctx, device, state, notes);
-  const checkouts = await discoverCheckouts(scoped);
+  const checkouts = await discoverCheckouts(scoped, undefined, { cwd: ctx.cwd, here });
   await warmIndexViews(checkouts.flatMap((c) => c.worktrees));
   dropReplaced(state, checkouts.flatMap((c) => c.worktrees));
   return { scoped, here, needsYou, checkouts };
@@ -396,7 +396,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   if (stopped()) return finish(ctx, device, out, notes, pullState, false, "watcher_stopped");
   if (pullState && pullState !== "dirty") storeNote(out, clearOwnEdits(state));
   if (pullState === "ok" || pullState === "ahead") {
-    const up = await upstreamRef(repo);
+    const up = headBefore === pulled?.caughtUpAt ? null : await upstreamRef(repo);
     if (headBefore && up && (await git(repo, ["merge-base", "--is-ancestor", up, "HEAD"])) !== null) {
       out.counts.pulled_commits = await countRange(repo, [`${headBefore}..${up}`]);
       if (out.counts.pulled_commits) out.needsYou.push(...(await droppedFollows(repo, headBefore, up)));
@@ -450,7 +450,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   let agents = activeAgents(policy).filter((a) => registry[a]);
   let checkouts: Checkout[];
   try {
-    checkouts = await discoverCheckouts(scoped);
+    checkouts = await discoverCheckouts(scoped, undefined, { cwd: ctx.cwd, here });
     await warmIndexViews(checkouts.flatMap((c) => c.worktrees), { save: true });
   } catch (e) {
     out.needsYou.push({ reason_code: "discovery_failed", action: `Could not list the checkouts under ${scoped.searchRoots.join(", ")} (${safeMessage(e)}); sync stopped before capture and rendering.` });
