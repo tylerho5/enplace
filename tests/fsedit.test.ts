@@ -1,4 +1,5 @@
 import { chmodSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { rename } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { editFile, EditConflictError, replaceFile, replaceFileSync, TrackedPathError } from "../src/fsedit.js";
@@ -58,6 +59,22 @@ describe("editFile", () => {
       .rejects.toBeInstanceOf(EditConflictError);
     expect(readdirSync(dir)).toEqual(["config.toml"]);
     expect(readFileSync(file, "utf8")).toBe(`a = ${writes}\n`);
+  });
+
+  it("re-applies on new content that lands while a locked replace waits to retry", async () => {
+    const dir = tempDir();
+    const file = join(dir, "config.toml");
+    writeFileSync(file, "a = 1\n");
+    let attempts = 0;
+    const locked = async (from: string, to: string) => {
+      if (attempts++ > 0) return rename(from, to);
+      writeFileSync(file, "a = 1\nuser = 9\n");
+      throw errno("EPERM");
+    };
+    const replace = { platform: "win32" as const, sleep: async () => undefined, rename: locked };
+    expect(await editFile(file, (c) => `${c}b = 2\n`, { replace })).toBe(true);
+    expect(readFileSync(file, "utf8")).toBe("a = 1\nuser = 9\nb = 2\n");
+    expect(readdirSync(dir)).toEqual(["config.toml"]);
   });
 
   it("leaves no temp file when the replace fails", async () => {
@@ -141,6 +158,18 @@ describe("replaceFile", () => {
       sleepSync: () => undefined,
       renameSync: () => { attempts++; throw errno("EPERM"); },
     })).toThrow("EPERM");
+    expect(attempts).toBe(1);
+  });
+
+  it("stops retrying once the destination has changed", () => {
+    let attempts = 0;
+    expect(replaceFileSync("a", "b", {
+      platform: "win32",
+      delaysMs: [1, 2],
+      sleepSync: () => undefined,
+      renameSync: () => { attempts++; throw errno("EPERM"); },
+      stillCurrent: () => false,
+    })).toBe(false);
     expect(attempts).toBe(1);
   });
 });

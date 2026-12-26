@@ -110,14 +110,14 @@ function mappedByKey(state: MemoryState, spec: StoreSpec): Map<string, FolderEnt
 function writeAtomic(file: string, data: Buffer, expect?: string | null): boolean {
   mkdirSync(dirname(file), { recursive: true });
   const tmp = join(dirname(file), `.${basename(file)}.enplace-${process.pid}.tmp`);
+  const unchanged = () => expect === undefined || sha(file) === expect;
   try {
     writeFileSync(tmp, data);
     // a write landing between this check and the rename is still lost
-    if (expect !== undefined && sha(file) !== expect) {
+    if (!unchanged() || !replaceFileSync(tmp, file, { stillCurrent: unchanged })) {
       rmSync(tmp, { force: true });
       return false;
     }
-    replaceFileSync(tmp, file);
   } catch (e) {
     rmSync(tmp, { force: true });
     throw e;
