@@ -284,11 +284,13 @@ async function moveDir(
   }
 }
 
-async function writeAtomic(file: string, text: string) {
+async function writeAtomic(file: string, text: string, stillCurrent: () => boolean): Promise<boolean> {
   const tmp = `${file}.${process.pid}.tmp`;
   try {
     await writeFile(tmp, text);
-    await replaceFile(tmp, file);
+    if (await replaceFile(tmp, file, { stillCurrent })) return true;
+    await rm(tmp, { force: true });
+    return false;
   } catch (e) {
     await rm(tmp, { force: true }).catch(() => undefined);
     throw e;
@@ -354,9 +356,9 @@ export async function adopt(
   }
 
   const policyFile = join(repo, POLICY_FILE);
+  const policyUnchanged = () => !opts.beforeWrite?.();
   try {
-    if (opts.beforeWrite?.()) throw new PolicyChanged();
-    await writeAtomic(policyFile, text);
+    if (!policyUnchanged() || !(await writeAtomic(policyFile, text, policyUnchanged))) throw new PolicyChanged();
   } catch (e) {
     const changedMidWay = e instanceof PolicyChanged;
     try {

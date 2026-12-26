@@ -141,11 +141,13 @@ export async function git(repo: string, args: string[]): Promise<string | null> 
 
 export const countRange = async (repo: string, args: string[]) => Number((await git(repo, ["rev-list", "--count", ...args])) ?? 0);
 
-function writeAtomic(file: string, text: string) {
+function writeAtomic(file: string, text: string, stillCurrent: () => boolean): boolean {
   const tmp = `${file}.${process.pid}.tmp`;
   try {
     writeFileSync(tmp, text);
-    replaceFileSync(tmp, file);
+    if (replaceFileSync(tmp, file, { stillCurrent })) return true;
+    rmSync(tmp, { force: true });
+    return false;
   } catch (e) {
     rmSync(tmp, { force: true });
     throw e;
@@ -494,8 +496,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
         out.needsYou.push({ reason_code: "policy_invalid", action: `${NAME} edits would leave ${POLICY_FILE} invalid (${p.errors[0]!.message}); they were not written. Sync again, or fix the file.` });
         return false;
       }
-      if (policyChangedOnDisk()) return false;
-      writeAtomic(policyFile, next);
+      if (policyChangedOnDisk() || !writeAtomic(policyFile, next, () => !policyChangedOnDisk())) return false;
       text = next;
       policy = p.policy;
       return true;

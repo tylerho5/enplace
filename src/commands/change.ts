@@ -21,7 +21,7 @@ import { loadState, saveState } from "../state.js";
 import { commitPendingEdits, commitSkillEditsNow, countRange, git, readDevice, recordOwnEdits, syncLocked, uncommitted } from "../sync.js";
 import {
   EVERYWHERE, commandLine, entryChange, entryLocation, explainAt, expandItems, externalOf, invalid, isWide, listText, loadWorkspace, mentionsItem,
-  needs, note, plural, policyPath, refused, reloadOf, repoName, resolvedState, result, scopesFor, withFlag, withoutFlag,
+  needs, note, plural, policyPath, policyUnchanged, refused, reloadOf, repoName, resolvedState, result, scopesFor, withFlag, withoutFlag,
   type Invocation, type Scope, type Workspace,
 } from "./common.js";
 import { findSecret, secretRefusal } from "./secret.js";
@@ -310,11 +310,13 @@ function planned(inv: Invocation, effect: Effect[], needsYes: boolean, hint?: st
   });
 }
 
-function writeAtomic(file: string, text: string) {
+function writeAtomic(file: string, text: string, stillCurrent: () => boolean): boolean {
   const tmp = `${file}.${process.pid}.tmp`;
   try {
     writeFileSync(tmp, text);
-    replaceFileSync(tmp, file);
+    if (replaceFileSync(tmp, file, { stillCurrent })) return true;
+    rmSync(tmp, { force: true });
+    return false;
   } catch (e) {
     try {
       rmSync(tmp, { force: true });
@@ -372,9 +374,16 @@ async function apply(inv: Invocation, ws: Workspace, p: Proposal): Promise<Resul
     return planned({ ...inv, argv: withoutFlag(inv.argv, "--yes"), flags: { ...inv.flags, yes: false } }, rows("planned"), true, p.hint);
   }
 
+  const current = () => policyUnchanged(ws);
   try {
     p.beforeWrite?.();
-    writeAtomic(policyPath(ws), next);
+    if (!current() || !writeAtomic(policyPath(ws), next, current)) {
+      p.undo?.();
+      return refused("policy_changed", {
+        effectNote: "None.", unchanged: `${POLICY_FILE} changed while this command ran. ${NAME} did not write over it`,
+        needs: "Check the new content", next: "Retry the command",
+      });
+    }
   } catch (e) {
     p.undo?.();
     return failed(e);
