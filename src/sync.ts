@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, normalize, relative, sep } from "node:path";
 import { safeMessage } from "./agents/mcpserver.js";
@@ -16,6 +16,7 @@ import { removeSessionHooks } from "./hooks/session.js";
 import { installedLaunch, type Launch } from "./hooks/launch.js";
 import { renderManagedHooks, type HookChange } from "./hooks/managed/render.js";
 import { runGit } from "./git.js";
+import { replaceFileSync } from "./fsedit.js";
 import { clearIndexViews, warmIndexViews } from "./gitindex.js";
 import { adopt, EDIT_SETTLE_MS, scanIntake, settled } from "./intake.js";
 import { BUNDLED_SKILL, ensureBundledSkill } from "./install.js";
@@ -144,7 +145,7 @@ function writeAtomic(file: string, text: string) {
   const tmp = `${file}.${process.pid}.tmp`;
   try {
     writeFileSync(tmp, text);
-    renameSync(tmp, file);
+    replaceFileSync(tmp, file);
   } catch (e) {
     rmSync(tmp, { force: true });
     throw e;

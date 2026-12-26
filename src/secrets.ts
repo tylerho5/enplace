@@ -1,9 +1,9 @@
-import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { configDir } from "./device.js";
 import { commandMissing, runCommand, type RunOptions, type Runner } from "./exec.js";
-import { assertWritableStore } from "./fsedit.js";
+import { assertWritableStore, replaceFile } from "./fsedit.js";
 import { NAME } from "./name.js";
 
 export interface SecretOptions {
@@ -170,9 +170,14 @@ export async function setSecret(name: string, value: string, opts: SecretOptions
 async function writeFallback(file: string, all: Record<string, string>): Promise<void> {
   await mkdir(dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
-  await writeFile(tmp, `${stringifyToml(all)}\n`, { mode: 0o600 });
-  await chmod(tmp, 0o600);
-  await rename(tmp, file);
+  try {
+    await writeFile(tmp, `${stringifyToml(all)}\n`, { mode: 0o600 });
+    await chmod(tmp, 0o600);
+    await replaceFile(tmp, file);
+  } catch (e) {
+    await rm(tmp, { force: true }).catch(() => undefined);
+    throw e;
+  }
 }
 
 async function dropFromFallback(name: string, file: string): Promise<void> {

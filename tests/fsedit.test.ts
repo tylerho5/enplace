@@ -1,7 +1,8 @@
-import { chmodSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { editFile, EditConflictError, TrackedPathError } from "../src/fsedit.js";
+import { editFile, EditConflictError, replaceFile, replaceFileSync, TrackedPathError } from "../src/fsedit.js";
+import { loadState, saveState } from "../src/state.js";
 import { git, tempDir } from "./helpers/git.js";
 
 function setup() {
@@ -69,5 +70,109 @@ describe("editFile", () => {
     await expect(editFile(file, () => `{"a":1}`, { beforeReplace: fail })).rejects.toThrow("EBUSY");
     expect(readdirSync(dir)).toEqual(["settings.json"]);
     expect(readFileSync(file, "utf8")).toBe("{}\n");
+  });
+});
+
+function errno(code: string): NodeJS.ErrnoException {
+  return Object.assign(new Error(code), { code });
+}
+
+describe("replaceFile", () => {
+  it("retries transient Windows lock codes and rethrows permanent or non-Windows failures immediately", async () => {
+    const waited: number[] = [];
+    const codes = ["EPERM", "EBUSY", "EACCES"];
+    await replaceFile("a", "b", {
+      platform: "win32",
+      delaysMs: [1, 2, 3, 4],
+      sleep: async (ms) => { waited.push(ms); },
+      rename: async () => {
+        const next = codes.shift();
+        if (next) throw errno(next);
+      },
+    });
+    expect(waited).toEqual([1, 2, 3]);
+
+    let attempts = 0;
+    await expect(replaceFile("a", "b", {
+      platform: "win32",
+      delaysMs: [1, 2],
+      sleep: async () => undefined,
+      rename: async () => { attempts++; throw errno("EPERM"); },
+    })).rejects.toThrow("EPERM");
+    expect(attempts).toBe(3);
+
+    attempts = 0;
+    await expect(replaceFile("a", "b", {
+      platform: "win32",
+      delaysMs: [1, 2],
+      sleep: async () => undefined,
+      rename: async () => { attempts++; throw errno("ENOENT"); },
+    })).rejects.toThrow("ENOENT");
+    expect(attempts).toBe(1);
+
+    attempts = 0;
+    await expect(replaceFile("a", "b", {
+      platform: "darwin",
+      delaysMs: [1, 2],
+      sleep: async () => undefined,
+      rename: async () => { attempts++; throw errno("EPERM"); },
+    })).rejects.toThrow("EPERM");
+    expect(attempts).toBe(1);
+  });
+
+  it("retries transient Windows lock codes synchronously too", () => {
+    const waited: number[] = [];
+    const codes = ["EPERM", "EBUSY"];
+    replaceFileSync("a", "b", {
+      platform: "win32",
+      delaysMs: [1, 2, 3],
+      sleepSync: (ms) => { waited.push(ms); },
+      renameSync: () => {
+        const next = codes.shift();
+        if (next) throw errno(next);
+      },
+    });
+    expect(waited).toEqual([1, 2]);
+
+    let attempts = 0;
+    expect(() => replaceFileSync("a", "b", {
+      platform: "linux",
+      delaysMs: [1, 2],
+      sleepSync: () => undefined,
+      renameSync: () => { attempts++; throw errno("EPERM"); },
+    })).toThrow("EPERM");
+    expect(attempts).toBe(1);
+  });
+});
+
+describe("saveState", () => {
+  it("skips rewriting when unchanged and writes again after a mutation or external change", () => {
+    const file = join(tempDir(), "owned.json");
+    const first = loadState(file);
+    first.keys["a"] = "1";
+    expect(saveState(first)).toBeNull();
+    const past = new Date(2020, 0, 1);
+    utimesSync(file, past, past);
+
+    const loaded = loadState(file);
+    expect(saveState(loaded)).toBeNull();
+    expect(statSync(file).mtimeMs).toBe(past.getTime());
+
+    loaded.keys["b"] = "2";
+    expect(saveState(loaded)).toBeNull();
+    expect(statSync(file).mtimeMs).not.toBe(past.getTime());
+    expect(loadState(file).keys).toEqual({ a: "1", b: "2" });
+
+    utimesSync(file, past, past);
+    const external = loadState(file);
+    writeFileSync(file, JSON.stringify({ version: 1, links: {}, keys: { a: "9" }, hashes: {} }, null, 2) + "\n");
+    expect(saveState(external)).toBeNull();
+    expect(loadState(file).keys).toEqual({ a: "1", b: "2" });
+
+    utimesSync(file, past, past);
+    const reloaded = loadState(file);
+    rmSync(file);
+    expect(saveState(reloaded)).toBeNull();
+    expect(loadState(file).keys).toEqual({ a: "1", b: "2" });
   });
 });

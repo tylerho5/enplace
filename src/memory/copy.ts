@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, normalize, sep } from "node:path";
 import type { Env } from "../agents/registry.js";
+import { replaceFileSync } from "../fsedit.js";
 import { listedPaths, usesCheckouts, type FileHooks, type HeldFile } from "./files.js";
 import { clonePath, encodeKey, isKeyOf, keyDir, splitClonePath } from "./layout.js";
 import { recordDeletion } from "./deleted.js";
@@ -116,7 +117,7 @@ function writeAtomic(file: string, data: Buffer, expect?: string | null): boolea
       rmSync(tmp, { force: true });
       return false;
     }
-    renameSync(tmp, file);
+    replaceFileSync(tmp, file);
   } catch (e) {
     rmSync(tmp, { force: true });
     throw e;

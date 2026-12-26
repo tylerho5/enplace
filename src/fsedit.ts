@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { chmod, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync, renameSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { gitBin, gitEnv, runGit } from "./git.js";
 import { indexKey, indexView, peekIndexView, tracks, type IndexAt } from "./gitindex.js";
@@ -200,6 +200,60 @@ export interface EditOptions {
   overlay?: (next: string, current: string | null, currentRaw: Buffer | null) => Promise<void>;
 }
 
+const TRANSIENT_REPLACE = new Set(["EPERM", "EBUSY", "EACCES"]);
+const REPLACE_DELAYS_MS = [5, 10, 20, 40, 80, 120, 200, 300] as const;
+const sleepWord = new Int32Array(new SharedArrayBuffer(4));
+
+export interface ReplaceOptions {
+  platform?: NodeJS.Platform;
+  delaysMs?: readonly number[];
+  rename?: (from: string, to: string) => Promise<void>;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+export interface ReplaceSyncOptions {
+  platform?: NodeJS.Platform;
+  delaysMs?: readonly number[];
+  renameSync?: (from: string, to: string) => void;
+  sleepSync?: (ms: number) => void;
+}
+
+const retryableReplace = (e: unknown, platform: NodeJS.Platform) =>
+  platform === "win32" && TRANSIENT_REPLACE.has((e as NodeJS.ErrnoException | null)?.code ?? "");
+
+// Windows rejects rename over a file another process has open for reading; retry brief locks before giving up.
+export async function replaceFile(from: string, to: string, opts: ReplaceOptions = {}): Promise<void> {
+  const platform = opts.platform ?? process.platform;
+  const delays = opts.delaysMs ?? REPLACE_DELAYS_MS;
+  const mv = opts.rename ?? rename;
+  const pause = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  for (let i = 0; ; i++) {
+    try {
+      await mv(from, to);
+      return;
+    } catch (e) {
+      if (!retryableReplace(e, platform) || i >= delays.length) throw e;
+      await pause(delays[i]!);
+    }
+  }
+}
+
+export function replaceFileSync(from: string, to: string, opts: ReplaceSyncOptions = {}): void {
+  const platform = opts.platform ?? process.platform;
+  const delays = opts.delaysMs ?? REPLACE_DELAYS_MS;
+  const mv = opts.renameSync ?? renameSync;
+  const pause = opts.sleepSync ?? ((ms: number) => { Atomics.wait(sleepWord, 0, 0, ms); });
+  for (let i = 0; ; i++) {
+    try {
+      mv(from, to);
+      return;
+    } catch (e) {
+      if (!retryableReplace(e, platform) || i >= delays.length) throw e;
+      pause(delays[i]!);
+    }
+  }
+}
+
 // undefined keeps the file, null deletes it. Re-reads before replacing and retries once if the file moved underneath.
 // The tracked check is a snapshot: git can start tracking the path before the rename lands.
 export async function editFile(given: string, transform: Transform, opts: EditOptions = {}): Promise<boolean> {
@@ -233,7 +287,7 @@ export async function editFile(given: string, transform: Transform, opts: EditOp
         continue;
       }
       await overlay?.(next, current, currentRaw);
-      await rename(tmp, path);
+      await replaceFile(tmp, path);
     } catch (e) {
       // A failed write must not leave the new content beside the destination.
       await rm(tmp, { force: true }).catch(() => undefined);

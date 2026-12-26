@@ -5,7 +5,7 @@ import { safeMessage } from "../agents/mcpserver.js";
 import { activeAgents, loadRegistry, projectTrusted, type AgentDef, type Env, type ManualOnlyMarker } from "../agents/registry.js";
 import { expandHome, listLibrary, type Checkout, type Device } from "../device.js";
 import { mergeExclude } from "../gitexclude.js";
-import { trackedStatus } from "../fsedit.js";
+import { replaceFile, trackedStatus } from "../fsedit.js";
 import { NAME } from "../name.js";
 import { agentLabel, OUTSIDE_SCOPE, UNDISCOVERED_SCOPE, type Change, type NeedsYou, type Unchanged } from "../output.js";
 import { effective, explain, namedElsewhere, repoChoice, sourceMode, sourceReaches, sourcesOf, UNDISCOVERED } from "../policy/resolve.js";
@@ -724,8 +724,13 @@ export async function writeExclude(a: ExcludeAction, state: State, extra: string
   if (next === current) return;
   await mkdir(dirname(a.file), { recursive: true });
   const tmp = `${a.file}.${NAME}-${process.pid}`;
-  await writeFile(tmp, next);
-  await rename(tmp, a.file);
+  try {
+    await writeFile(tmp, next);
+    await replaceFile(tmp, a.file);
+  } catch (e) {
+    await rm(tmp, { force: true }).catch(() => undefined);
+    throw e;
+  }
 }
 
 export async function applyLinks(actions: Action[], state: State, opts: LinkOptions = {}, release: string[] = []): Promise<LinkResult> {

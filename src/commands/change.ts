@@ -1,6 +1,7 @@
-import { renameSync, writeFileSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
 import { safeMessage } from "../agents/mcpserver.js";
 import { discoverCheckouts } from "../device.js";
+import { replaceFileSync } from "../fsedit.js";
 import { clearIndexViews, warmIndexViews } from "../gitindex.js";
 import { planLinks } from "../render/links.js";
 import { planMcp } from "../render/mcp.js";
@@ -311,8 +312,15 @@ function planned(inv: Invocation, effect: Effect[], needsYes: boolean, hint?: st
 
 function writeAtomic(file: string, text: string) {
   const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, text);
-  renameSync(tmp, file);
+  try {
+    writeFileSync(tmp, text);
+    replaceFileSync(tmp, file);
+  } catch (e) {
+    try {
+      rmSync(tmp, { force: true });
+    } catch {}
+    throw e;
+  }
 }
 
 async function apply(inv: Invocation, ws: Workspace, p: Proposal): Promise<Result> {
