@@ -8,20 +8,23 @@
 #
 # Versions is the set of complete contents, ContentAtStart the destination's
 # content before the first run, ModeAtStart its mode, Shape the writer under
-# test ("edit" is editFile, "store" is saveState and writeAtomic),
-# GuardVerdict the answer the guard gets, AdvWrites the number of concurrent
-# external rewrites, Fails the failure sites that may throw, CrashBudget the
-# number of kills.
+# test ("edit" is editFile, "store" is saveState, "policy" is adopt's policy
+# write through writeAtomic), GuardVerdict the answer the guard gets (the
+# policy writer never asks), AdvWrites the number of concurrent external
+# rewrites, Fails the failure sites that may throw, CrashBudget the number of
+# kills, RenameRetries the transient rename errors one replace waits out. That
+# is 0 on macOS and Linux; the win-* runs take 1 or 2, because every wait is
+# the same step as the shipped eight.
 #
-# One AdvWrites > 0 instance covers all three adversary windows, because TLC
+# One AdvWrites > 0 instance covers every adversary window, because TLC
 # explores every interleaving: the reach witnesses AdvBeforeRead,
-# AdvDuringRead and AdvAfterPublish each come from the adv-one run and prove a
-# write actually lands in each window.
+# AdvDuringRead and AdvAfterPublish each come from the adv-one run, and
+# AdvDuringRetry from win-adv, and prove a write actually lands in each window.
 
 # ---- safety: an atomic replace that never lands a stale read ----------------
 spec FileReplace.tla
-check INVARIANTS TypeOK AtomicContent NoLostUpdate TrackedNeverWritten UnknownNeverWritten OverlayOnlyFlagged
-check INVARIANTS NoStrayTempOnFinish NoWriteWithoutChange
+check INVARIANTS TypeOK AtomicContent NoLostUpdate TrackedNeverWritten UnknownNeverWritten OverlayOnlyFlagged HandEditKept
+check INVARIANTS NoStrayTempOnFinish NoWriteWithoutChange SkipOnlyWhenCurrent
 # the re-read found the destination changed and the attempt dropped its temp
 reach RereadMismatch | adv-one
 # the guard answered tracked, and the run was refused without a write
@@ -48,66 +51,112 @@ reach NoModeToKeep | create
 reach OverlayPublished | overlay
 # git's index was locked, so the flag failed and nothing was written
 reach FlagFailed | overlay-flag-fails
+# an overlay refused a hand edit made after the gate looked
+reach HandEditRefused | overlay-hand-edit
+# a rename that failed transiently landed on a later try
+reach RetriedThenPublished | win-retry
+# the rename still failed after the last delay, and the run reports a failure
+reach RetriesExhausted | win-retry
+# the concurrent write landed during a retry's pause
+reach AdvDuringRetry | win-adv
+# ... and the retried replace gave the attempt up instead of publishing
+reach RetryAbandoned | win-adv
+# saveState skipped an unchanged text
+reach StoreSkipped | store-skip
+# saveState wrote the same text again because somebody else had rewritten the file
+reach StoreRewroteAfterForeignWrite | store-skip
+# adopt found the policy changed before it wrote anything
+reach PolicyChangedBeforeWrite | policy-abandon
+# ... and during a retried replace's pause
+reach PolicyAbandoned | policy-abandon
 # one run, one destination version, no adversary, nothing fails
-run no-adversary | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=0 Fails={} CrashBudget=0 Overlay=FALSE
+run no-adversary | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=0 Fails={} CrashBudget=0 Overlay=FALSE RenameRetries=0
 # the boundary where the destination does not exist yet: a create
-run create | Versions={v0,v1} ContentAtStart="absent" ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=0 Fails={} CrashBudget=0 Overlay=FALSE
+run create | Versions={v0,v1} ContentAtStart="absent" ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=0 Fails={} CrashBudget=0 Overlay=FALSE RenameRetries=0
 # one concurrent write, which may land in any of the three windows
-run adv-one | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=1 Fails={} CrashBudget=0 Overlay=FALSE
+run adv-one | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=1 Fails={} CrashBudget=0 Overlay=FALSE RenameRetries=0
 # two concurrent writes: a mismatched attempt and a second write after the retry
-run adv-two | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=2 Fails={} CrashBudget=0 Overlay=FALSE
+run adv-two | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=2 Fails={} CrashBudget=0 Overlay=FALSE RenameRetries=0
 # a destination git tracks: the guard refuses before the attempt loop
-run tracked | Versions={v0} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="tracked" AdvWrites=1 Fails={} CrashBudget=0 Overlay=FALSE
+run tracked | Versions={v0} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="tracked" AdvWrites=1 Fails={} CrashBudget=0 Overlay=FALSE RenameRetries=0
 # a tracked destination with an overlay: flag, then rename, with one concurrent write
-run overlay | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="tracked" AdvWrites=1 Fails={} CrashBudget=0 Overlay=TRUE
+run overlay | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="tracked" AdvWrites=1 Fails={} CrashBudget=0 Overlay=TRUE RenameRetries=0
 # the flag fails (index.lock held)
-run overlay-flag-fails | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="tracked" AdvWrites=0 Fails={"flag"} CrashBudget=0 Overlay=TRUE
+run overlay-flag-fails | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="tracked" AdvWrites=0 Fails={"flag"} CrashBudget=0 Overlay=TRUE RenameRetries=0
+# an overlay against two hand edits, a flag that may fail and a retried rename
+run overlay-hand-edit | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="tracked" AdvWrites=2 Fails={"flag"} CrashBudget=0 Overlay=TRUE RenameRetries=1
 # a guard that could not run: git missing, timed out or failed
-run unknown | Versions={v0} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="unknown" AdvWrites=1 Fails={} CrashBudget=0 Overlay=FALSE
+run unknown | Versions={v0} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="unknown" AdvWrites=1 Fails={} CrashBudget=0 Overlay=FALSE RenameRetries=0
 # each injected failure alone, nothing else in the environment
-run tempwrite-fails | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=0 Fails={"tmpwrite"} CrashBudget=0 Overlay=FALSE
-run chmod-fails | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=0 Fails={"chmod"} CrashBudget=0 Overlay=FALSE
-run hook-fails | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=0 Fails={"hook"} CrashBudget=0 Overlay=FALSE
-run reread-fails | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=0 Fails={"reread"} CrashBudget=0 Overlay=FALSE
-run rename-fails | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=0 Fails={"rename"} CrashBudget=0 Overlay=FALSE
+run tempwrite-fails | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=0 Fails={"tmpwrite"} CrashBudget=0 Overlay=FALSE RenameRetries=0
+run chmod-fails | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=0 Fails={"chmod"} CrashBudget=0 Overlay=FALSE RenameRetries=0
+run hook-fails | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=0 Fails={"hook"} CrashBudget=0 Overlay=FALSE RenameRetries=0
+run reread-fails | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=0 Fails={"reread"} CrashBudget=0 Overlay=FALSE RenameRetries=0
+run rename-fails | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=0 Fails={"rename"} CrashBudget=0 Overlay=FALSE RenameRetries=0
 # every failure site at once, with a concurrent write
-run all-failures | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=1 Fails={"tmpwrite","chmod","hook","reread","rename"} CrashBudget=0 Overlay=FALSE
+run all-failures | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=1 Fails={"tmpwrite","chmod","hook","reread","rename"} CrashBudget=0 Overlay=FALSE RenameRetries=0
 # a killed process: the one run that never finishes, exempt from the temp check
-run crash-mid-run | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=1 Fails={} CrashBudget=1 Overlay=FALSE
-# a device store file: owned.json has no .git above it, so the guard is untracked
-run store-edit | Versions={v0} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=1 Fails={} CrashBudget=0 Overlay=FALSE
-# saveState and writeAtomic: no read, no re-read, temp then rename
-run store-writer | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="store" GuardVerdict="untracked" AdvWrites=0 Fails={} CrashBudget=0 Overlay=FALSE
-# a device-store write fails: writeAtomic's catch removes the temp, saveState has none
-run store-fails | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="store" GuardVerdict="untracked" AdvWrites=0 Fails={"tmpwrite","rename"} CrashBudget=0 Overlay=FALSE
+run crash-mid-run | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=1 Fails={} CrashBudget=1 Overlay=FALSE RenameRetries=0
+# Windows: a rename that fails transiently, up to twice, with nothing else going on
+run win-retry | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=0 Fails={} CrashBudget=0 Overlay=FALSE RenameRetries=2
+# Windows: one concurrent write, which may land during the retry's pause
+run win-adv | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=1 Fails={} CrashBudget=0 Overlay=FALSE RenameRetries=1
+# Windows: two concurrent writes across two attempts of two waits each, and a rename that may throw
+run win-two-adv | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=2 Fails={"rename"} CrashBudget=0 Overlay=FALSE RenameRetries=2
+# Windows: a kill during a retry
+run win-crash | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=1 Fails={} CrashBudget=1 Overlay=FALSE RenameRetries=1
+# a device store file through editFile: owned.json has no .git above it, so the guard is untracked
+run store-edit | Versions={v0} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=1 Fails={} CrashBudget=0 Overlay=FALSE RenameRetries=0
+# saveState: no read, no re-read, temp then rename
+run store-writer | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="store" GuardVerdict="untracked" AdvWrites=0 Fails={} CrashBudget=0 Overlay=FALSE RenameRetries=0
+# a device-store write fails: saveState's catch removes the temp
+run store-fails | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="store" GuardVerdict="untracked" AdvWrites=0 Fails={"tmpwrite","rename"} CrashBudget=0 Overlay=FALSE RenameRetries=0
 # storeBlock hands saveState a block for a tracked store: it writes nothing
-run store-blocked | Versions={v0} ContentAtStart=v0 ModeAtStart="private" Shape="store" GuardVerdict="tracked" AdvWrites=1 Fails={} CrashBudget=0 Overlay=FALSE
-# a concurrent write against a document writer, which never re-reads
-run store-adv | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="store" GuardVerdict="untracked" AdvWrites=1 Fails={} CrashBudget=0 Overlay=FALSE
+run store-blocked | Versions={v0} ContentAtStart=v0 ModeAtStart="private" Shape="store" GuardVerdict="tracked" AdvWrites=1 Fails={} CrashBudget=0 Overlay=FALSE RenameRetries=0
+# saveState's unchanged skip against one concurrent write, which moves the stamp
+run store-skip | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="store" GuardVerdict="untracked" AdvWrites=1 Fails={} CrashBudget=0 Overlay=FALSE RenameRetries=0
+# two concurrent writes, so the second can put the remembered text back under a new stamp
+run store-skip-two | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="store" GuardVerdict="untracked" AdvWrites=2 Fails={} CrashBudget=0 Overlay=FALSE RenameRetries=0
+# saveState on Windows: its retry re-checks nothing and replaces blind
+run store-win-retry | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="store" GuardVerdict="untracked" AdvWrites=1 Fails={} CrashBudget=0 Overlay=FALSE RenameRetries=1
+# adopt's policy write: the caller's check, temp, rename, nothing else going on
+run policy-writer | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="policy" GuardVerdict="tracked" AdvWrites=0 Fails={} CrashBudget=0 Overlay=FALSE RenameRetries=0
+# the policy changes under adopt: before its check, or during a retried replace's pause
+run policy-abandon | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="policy" GuardVerdict="tracked" AdvWrites=1 Fails={} CrashBudget=0 Overlay=FALSE RenameRetries=1
+# the policy write fails: writeAtomic's catch removes the temp
+run policy-fails | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="policy" GuardVerdict="tracked" AdvWrites=1 Fails={"tmpwrite","rename"} CrashBudget=0 Overlay=FALSE RenameRetries=1
 
 # ---- liveness: a run finishes or reports a conflict, it never loops --------
 # CrashBudget is 0 here: a kill is the one event that stops a run without
 # finishing it, and no fairness claim covers the environment killing a process.
 spec FileReplace.tla
 check PROPERTIES BoundedRetry
-run live-no-failure | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=0 Fails={} CrashBudget=0 Overlay=FALSE
-run live-adv-one | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=1 Fails={} CrashBudget=0 Overlay=FALSE
-run live-tempwrite-fails | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=0 Fails={"tmpwrite"} CrashBudget=0 Overlay=FALSE
-run live-refused | Versions={v0} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="tracked" AdvWrites=0 Fails={} CrashBudget=0 Overlay=FALSE
-run live-overlay | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="tracked" AdvWrites=1 Fails={"flag"} CrashBudget=0 Overlay=TRUE
-run live-store | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="store" GuardVerdict="untracked" AdvWrites=0 Fails={} CrashBudget=0 Overlay=FALSE
+run live-no-failure | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=0 Fails={} CrashBudget=0 Overlay=FALSE RenameRetries=0
+run live-adv-one | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=1 Fails={} CrashBudget=0 Overlay=FALSE RenameRetries=0
+run live-tempwrite-fails | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=0 Fails={"tmpwrite"} CrashBudget=0 Overlay=FALSE RenameRetries=0
+run live-refused | Versions={v0} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="tracked" AdvWrites=0 Fails={} CrashBudget=0 Overlay=FALSE RenameRetries=0
+run live-overlay | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="tracked" AdvWrites=1 Fails={"flag"} CrashBudget=0 Overlay=TRUE RenameRetries=0
+run live-store | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="store" GuardVerdict="untracked" AdvWrites=0 Fails={} CrashBudget=0 Overlay=FALSE RenameRetries=0
+run live-win-retry | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=1 Fails={} CrashBudget=0 Overlay=FALSE RenameRetries=2
+run live-win-store | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="store" GuardVerdict="untracked" AdvWrites=1 Fails={} CrashBudget=0 Overlay=FALSE RenameRetries=1
+run live-policy | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="policy" GuardVerdict="tracked" AdvWrites=1 Fails={} CrashBudget=0 Overlay=FALSE RenameRetries=1
 
 #@ smoke
-# Smoke tier: one run per block above, the smallest that still exercises it (one adversary write on one file).
+# Smoke tier: one run per block above, the smallest that still exercises it (one adversary write on one file),
+# plus the device store's skip and one retried rename.
 # verify:formal runs this section by default and the section above with --full.
 spec FileReplace.tla
-check INVARIANTS TypeOK AtomicContent NoLostUpdate TrackedNeverWritten UnknownNeverWritten OverlayOnlyFlagged
-check INVARIANTS NoStrayTempOnFinish NoWriteWithoutChange
+check INVARIANTS TypeOK AtomicContent NoLostUpdate TrackedNeverWritten UnknownNeverWritten OverlayOnlyFlagged HandEditKept
+check INVARIANTS NoStrayTempOnFinish NoWriteWithoutChange SkipOnlyWhenCurrent
 reach RereadMismatch | adv-one
 reach AdvBeforeRead | adv-one
 reach AdvDuringRead | adv-one
 reach AdvAfterPublish | adv-one
-run adv-one | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=1 Fails={} CrashBudget=0 Overlay=FALSE
+reach StoreSkipped | store-skip
+reach RetryAbandoned | win-adv
+run adv-one | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=1 Fails={} CrashBudget=0 Overlay=FALSE RenameRetries=0
+run store-skip | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="store" GuardVerdict="untracked" AdvWrites=1 Fails={} CrashBudget=0 Overlay=FALSE RenameRetries=0
+run win-adv | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=1 Fails={} CrashBudget=0 Overlay=FALSE RenameRetries=1
 spec FileReplace.tla
 check PROPERTIES BoundedRetry
-run live-no-failure | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=0 Fails={} CrashBudget=0 Overlay=FALSE
+run live-no-failure | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=0 Fails={} CrashBudget=0 Overlay=FALSE RenameRetries=0
