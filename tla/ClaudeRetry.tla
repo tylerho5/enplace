@@ -25,7 +25,9 @@
    with two names. Those properties are right and stay as they are; the
    matrix runs two or more names at ThrowBudget=0 until src/agents/claude.ts
    and the apply at src/render/mcp.ts:970 keep the marker across a throw.
-   ClaudeRetry.matrix carries the failing run as a comment.
+   ClaudeRetry.matrix carries the failing run as a comment. B1 also reaches a
+   single name through a remove that times out after its write, which the
+   model assumes away (see Assumptions). The fix must cover both.
 
    Sources followed:
      src/sync.ts:311-312          the lock: a racing sync returns sync_busy and
@@ -157,6 +159,12 @@
      (claude.ts:96-104), then for each r.set name the present-check remove and
      the add (105-139). Each call is one step, so the order only decides which
      call spends the shared failure budget.
+   - A failed or thrown claude mcp remove is taken to have left ~/.claude.json
+     unchanged: the failure branches of RemoveDropped and RemoveEntry, and
+     Abort, keep native as it was. The code does not guarantee this. A timeout
+     can fire after the CLI has written, and the rethrow (claude.ts:115)
+     records no marker, so with one server the next capture records enplace's
+     own absence as the user's removal. The B1 fix must cover it.
    - Every execution contains at most FailBudget failed CLI calls, at most
      ThrowBudget thrown ones and at most HoldBudget held runs (capture
      skipped). All are finite, so no liveness claim covers an environment that
