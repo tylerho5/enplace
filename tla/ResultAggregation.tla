@@ -19,8 +19,9 @@
    result report the work that happened, keep each failed destination's
    before = after truthful, journal each applied row once, retain completed work
    under a later failure, withdraw only the source row of a follow move the
-   remote dropped, report only a drop that was not deliberate, render nothing
-   after an early exit, and exit with the documented code?
+   remote dropped, report a drop only when a remote commit dropped follow along
+   with other source settings, render nothing after an early exit, and exit
+   with the documented code?
 
    Sources followed:
      src/output.ts:1-80      Status, Effect (before/after, state applied |
@@ -80,9 +81,11 @@
      docs/cli.md:143-163     five output sections, exit codes 0/1/2/3, exit 2
                              for a refusal, a plan waiting for --yes, and a sync
                              skipped because another sync holds the lock
-     src/sources/catalog.ts:109-131  droppedFollows: which dropped follows are
-                             reported; a deliberate stop (--no-follow, --to)
-                             is not
+     src/sources/catalog.ts:109-131  droppedFollows: reports
+                             source_follow_dropped only when a remote commit
+                             dropped follow along with other source settings; a
+                             deliberate stop (--no-follow, --to) and a move
+                             that lost a race to another device's pin are quiet
      tests/sources/follow-replay.test.ts:180  a follow move another device
                              dropped is reported as source_follow_dropped
 
@@ -150,13 +153,15 @@ EXTENDS Naturals, Sequences, FiniteSets
 \* EarlyNeed: that early exit records a need
 \* Follow: intake followed a source and recorded a source row
 \* FollowDropped: whether the commit's push integrated a remote that dropped
-\*   that move: "none", a "reported" drop, or a "deliberate" stop
+\*   that move: "none", a "reported" drop (remote dropped follow along with
+\*   other source settings), or a "quiet" drop (deliberate --no-follow/--to
+\*   stop, or a move that lost a race to another device's pin)
 \* Captures: capture recorded a row of its own
 CONSTANTS Destinations, FailAt, Want, Mode, Conflict, Enabled0, PlannedExit,
           LockHeld, EarlyAt, EarlyNeed, Follow, FollowDropped, Captures
 
 ASSUME PlannedExit \in {0, 1, 2}
-ASSUME FollowDropped \in {"none", "reported", "deliberate"}
+ASSUME FollowDropped \in {"none", "reported", "quiet"}
 
 VARIABLES native, attempt, row, journal, needs, stage, status, exit, pc,
           srcRow, capRow, extraJ, ended
@@ -248,8 +253,10 @@ Capture == /\ pc = "capture"
 
 \* A push that integrated the remote found the follow move gone from the
 \* policy: that move's change and source row are withdrawn (src/sync.ts:677-681)
-\* and no other row is touched. source_follow_dropped is reported (645) unless
-\* the stop was deliberate (src/sources/catalog.ts:109-131).
+\* and no other row is touched. source_follow_dropped is reported (645) only
+\* when a remote commit dropped follow along with other source settings, not
+\* for a deliberate stop or a move that lost a race to another device's pin
+\* (src/sources/catalog.ts:109-131).
 Withdraws == FollowDropped # "none" /\ srcRow = "applied"
 DroppedNeeds == IF Withdraws /\ FollowDropped = "reported" THEN {"follow_dropped"} ELSE {}
 \* The exits after the commit: policy_unreadable, policy_invalid,
@@ -494,7 +501,7 @@ ReachEarlyKept == ended /\ pc = "done" /\ status = "applied" /\ "captured" \in e
 ReachEarlyQuiet == ended /\ pc = "done" /\ status = "no_change" /\ exit = 0
 \* a dropped follow move was withdrawn while a captured row stayed
 ReachWithdrawn == srcRow = "withdrawn" /\ capRow = "applied" /\ pc = "done"
-\* a deliberate stop withdrew the move with no need
+\* a quiet drop (deliberate stop or lost race) withdrew the move with no need
 ReachWithdrawnQuiet == srcRow = "withdrawn" /\ "follow_dropped" \notin needs /\ pc = "done"
 \* a sync skipped at the lock
 ReachRefused == status = "refused" /\ pc = "done"

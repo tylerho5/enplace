@@ -113,10 +113,11 @@ only run-follow-dropped
 +                 /\ capRow' = IF Withdraws THEN "none" ELSE capRow
 
 mutation a dropped follow move is withdrawn without a word
-# droppedFollows (sync.ts:645) reports source_follow_dropped when a commit drops
-# follow along with other settings; a deliberate --no-follow or --to is not
-# reported. Without the report the row vanishes from the result and nothing tells
-# the user the source stopped following.
+# droppedFollows (sync.ts:645, sources/catalog.ts:109-131) reports
+# source_follow_dropped only when a remote commit drops follow along with other
+# source settings; a deliberate --no-follow or --to, or a move that lost a race
+# to another device's pin, is quiet. Without the report the row vanishes from
+# the result and nothing tells the user the source stopped following.
 detects WithdrawnReported
 only run-follow-dropped
 - DroppedNeeds == IF Withdraws /\ FollowDropped = "reported" THEN {"follow_dropped"} ELSE {}

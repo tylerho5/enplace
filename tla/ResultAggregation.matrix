@@ -6,8 +6,9 @@
 # value and reports failed; the journal records each applied row once and
 # nothing for a row that is not applied; completed work survives an outstanding
 # conflict and a failed commit; the one row a run takes back is the source row
-# of a follow move the remote dropped, and it says so unless the stop was
-# deliberate; a run that ends early renders nothing; a sync skipped at the lock
+# of a follow move the remote dropped, and it reports source_follow_dropped
+# only when a remote commit dropped follow along with other source settings;
+# a run that ends early renders nothing; a sync skipped at the lock
 # does nothing and exits 2; a conflict the run saw ends it in conflict with
 # exit 3; the exit code follows the table in docs/cli.md:157-162; and a dry run
 # writes nothing.
@@ -22,8 +23,10 @@
 # 0, 1 or 2). LockHeld skips the sync at the lock. EarlyAt ends the run before
 # its pull ("start") or after its commit ("commit"), and EarlyNeed says whether
 # that exit records a need. Follow gives the run a followed source's row,
-# FollowDropped makes the push find that move dropped ("reported", or
-# "deliberate" for --no-follow and --to, which report nothing; "none" leaves it),
+# FollowDropped makes the push find that move dropped ("reported" when a remote
+# commit dropped follow along with other source settings, or "quiet" for a
+# deliberate --no-follow/--to stop or a move that lost a race to another
+# device's pin, which report nothing; "none" leaves it),
 # and Captures gives it a captured row.
 #
 # Not checked, by design: liveness, and any interleaving. The stages run one at a
@@ -45,8 +48,8 @@ reach ReachPlanned | dry-
 reach ReachPlannedOne | dry-planned-one
 # a dropped follow move was withdrawn and the captured row stayed
 reach ReachWithdrawn | run-follow-dropped
-# a deliberate stop was withdrawn with no need
-reach ReachWithdrawnQuiet | run-follow-deliberate
+# a quiet drop (deliberate stop or lost race) was withdrawn with no need
+reach ReachWithdrawnQuiet | run-follow-quiet
 # a run that ended after its commit keeps and journals what it captured
 reach ReachEarlyKept | early-commit
 # a run that ended before its pull with nothing to report
@@ -63,7 +66,7 @@ run dry-planned | Destinations={d1,d2} FailAt={} Want="enabled" Mode="dryrun" Co
 run run-follow-kept | Destinations={d1,d2} FailAt={d1} Want="enabled" Mode="run" Conflict=FALSE Enabled0={} PlannedExit=0 LockHeld=FALSE EarlyAt="none" EarlyNeed=FALSE Follow=TRUE FollowDropped="none" Captures=TRUE
 run run-follow-dropped | Destinations={d1,d2} FailAt={} Want="enabled" Mode="run" Conflict=FALSE Enabled0={} PlannedExit=0 LockHeld=FALSE EarlyAt="none" EarlyNeed=FALSE Follow=TRUE FollowDropped="reported" Captures=TRUE
 run run-follow-dropped-alone | Destinations={d1,d2} FailAt={} Want="enabled" Mode="run" Conflict=FALSE Enabled0={d1,d2} PlannedExit=0 LockHeld=FALSE EarlyAt="none" EarlyNeed=FALSE Follow=TRUE FollowDropped="reported" Captures=FALSE
-run run-follow-deliberate | Destinations={d1,d2} FailAt={} Want="enabled" Mode="run" Conflict=FALSE Enabled0={d1,d2} PlannedExit=0 LockHeld=FALSE EarlyAt="none" EarlyNeed=FALSE Follow=TRUE FollowDropped="deliberate" Captures=FALSE
+run run-follow-quiet | Destinations={d1,d2} FailAt={} Want="enabled" Mode="run" Conflict=FALSE Enabled0={d1,d2} PlannedExit=0 LockHeld=FALSE EarlyAt="none" EarlyNeed=FALSE Follow=TRUE FollowDropped="quiet" Captures=FALSE
 run run-captured-conflict | Destinations={d1,d2} FailAt={d2} Want="enabled" Mode="run" Conflict=TRUE Enabled0={} PlannedExit=0 LockHeld=FALSE EarlyAt="none" EarlyNeed=FALSE Follow=TRUE FollowDropped="reported" Captures=TRUE
 run early-start-quiet | Destinations={d1,d2} FailAt={} Want="enabled" Mode="run" Conflict=FALSE Enabled0={} PlannedExit=0 LockHeld=FALSE EarlyAt="start" EarlyNeed=FALSE Follow=FALSE FollowDropped="none" Captures=FALSE
 run early-start-need | Destinations={d1,d2} FailAt={} Want="enabled" Mode="run" Conflict=TRUE Enabled0={} PlannedExit=0 LockHeld=FALSE EarlyAt="start" EarlyNeed=TRUE Follow=TRUE FollowDropped="none" Captures=TRUE
