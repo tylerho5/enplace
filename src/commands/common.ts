@@ -53,6 +53,8 @@ export interface KnownRepo {
 
 export const policyPath = (ws: { repo: string }) => join(ws.repo, POLICY_FILE);
 
+export const policyUnchanged = (ws: { repo: string; text: string }) => readFileSync(policyPath(ws), "utf8") === ws.text;
+
 export const result = (status: Status, p: Partial<Result> = {}): Result => ({
   status, changed: [], effect: [], unchanged: [], needsYou: [], next: [], ...p,
 });

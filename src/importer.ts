@@ -1,10 +1,11 @@
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { safeMessage, serverHash } from "./agents/mcpserver.js";
 import { activeAgents, loadRegistry, type Env } from "./agents/registry.js";
 import { differs, readSurface, toDef } from "./capture.js";
 import { discoverCheckouts, expandHome, listLibrary, type Checkout, type Device } from "./device.js";
+import { replaceFileSync } from "./fsedit.js";
 import { scanIntake } from "./intake.js";
 import { NAME, POLICY_FILE } from "./name.js";
 import { agentLabel, type Change, type NeedsYou } from "./output.js";
@@ -348,8 +349,15 @@ export async function applyImport(device: Device, r: ImportResult, deps: ApplyIm
   }
   const file = join(device.repo, POLICY_FILE);
   const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, r.policyText);
-  renameSync(tmp, file);
+  try {
+    writeFileSync(tmp, r.policyText);
+    replaceFileSync(tmp, file);
+  } catch (e) {
+    try {
+      rmSync(tmp, { force: true });
+    } catch {}
+    throw e;
+  }
   const blocked = saveState(r.state);
   if (blocked) out.push(blocked);
   return out;

@@ -1,7 +1,8 @@
-import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { builtinAgents, type Env } from "../agents/registry.js";
 import { needs, note, refused, result } from "../commands/common.js";
+import { replaceFileSync } from "../fsedit.js";
 import { runGit } from "../git.js";
 import { NAME } from "../name.js";
 import { skippedResult, type Change, type Effect, type Result } from "../output.js";
@@ -70,7 +71,7 @@ function writeAtomic(file: string, text: string): void {
   const tmp = `${file}.${process.pid}.tmp`;
   try {
     writeFileSync(tmp, text, "utf8");
-    renameSync(tmp, file);
+    replaceFileSync(tmp, file);
   } catch (e) {
     rmSync(tmp, { force: true });
     throw e;

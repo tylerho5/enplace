@@ -1,6 +1,7 @@
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { note, quoteArg, refused, result } from "../commands/common.js";
+import { replaceFileSync } from "../fsedit.js";
 import { runGit } from "../git.js";
 import { NAME } from "../name.js";
 import { skippedResult, type Change, type Effect, type Result } from "../output.js";
@@ -157,7 +158,7 @@ function writeAtomic(file: string, data: Buffer): void {
   const tmp = join(dirname(file), `.${basename(file)}.enplace-${process.pid}.tmp`);
   try {
     writeFileSync(tmp, data);
-    renameSync(tmp, file);
+    replaceFileSync(tmp, file);
   } catch (e) {
     rmSync(tmp, { force: true });
     throw e;

@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { replaceFileSync } from "../fsedit.js";
 import type { StoreSpec } from "./spec.js";
 import type { MemoryState } from "./state.js";
 
@@ -62,7 +63,7 @@ function move(clone: string, from: string, to: string): boolean {
     rmSync(src, { force: true });
   } else {
     mkdirSync(dirname(dst), { recursive: true });
-    renameSync(src, dst);
+    replaceFileSync(src, dst);
   }
   let dir = dirname(src);
   while (dir.startsWith(clone) && dir !== clone) {

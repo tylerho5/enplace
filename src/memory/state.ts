@@ -1,7 +1,7 @@
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { configDir } from "../device.js";
-import { storeBlock } from "../fsedit.js";
+import { replaceFileSync, storeBlock } from "../fsedit.js";
 import type { NeedsYou } from "../output.js";
 
 export interface FolderEntry {
@@ -73,7 +73,7 @@ export function saveMemoryState(state: MemoryState): NeedsYou | null {
   const tmp = `${file}.${process.pid}.tmp`;
   try {
     writeFileSync(tmp, JSON.stringify({ version: 1, ...data }, null, 2) + "\n");
-    renameSync(tmp, file);
+    replaceFileSync(tmp, file);
   } catch (e) {
     try {
       rmSync(tmp, { force: true });
