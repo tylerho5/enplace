@@ -123,7 +123,7 @@ export function nativeCredential(v: unknown): boolean {
 }
 
 // Words of a shell string or command line, quotes removed.
-const words = (text: string): string[] => (text.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map((w) => w.replace(/^(["'])(.*)\1$/, "$2"));
+const words = (text: string): string[] => (text.match(/(?:"[^"]*"|'[^']*'|\S)+/g) ?? []).map((w) => w.replace(/^([^\s"'=]+=)?(["'])(.*)\2$/, "$1$3"));
 
 function argsCredential(args: string[]): boolean {
   for (let i = 0; i < args.length; i++) {
