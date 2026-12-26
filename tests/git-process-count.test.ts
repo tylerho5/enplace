@@ -3,13 +3,15 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { checkoutAt, type Device } from "../src/device.js";
 import { clearIndexViews, indexCacheDir, indexView, warmIndexViews } from "../src/gitindex.js";
+import { repoIdentity } from "../src/identity.js";
 import { parsePolicy } from "../src/policy/parse.js";
 import { planLinks } from "../src/render/links.js";
 import { planMcp } from "../src/render/mcp.js";
 import { planOverrides } from "../src/render/overrides.js";
+import { upstreamRef } from "../src/repo.js";
 import { planSync } from "../src/status.js";
 import { loadState, saveState } from "../src/state.js";
-import { git, tempDir } from "./helpers/git.js";
+import { git, initRepo, tempDir } from "./helpers/git.js";
 import { makeUpstream } from "./helpers/upstream.js";
 
 const ENV_KEYS = ["HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "GIT_TRACE2_EVENT"];
@@ -61,7 +63,9 @@ describe("git processes per sync", () => {
     const plan = await planSync({ getSecret: async () => null }, { scope: "all" });
     expect(plan.status).toBe("planned");
     expect(plan.effect.some((e) => e.scope === "repo:github.com/o/app")).toBe(true);
-    expect(started(trace).get("worktree")).toBe(1);
+    // The worktree list comes from git's files, so the identity read is the one process a checkout costs.
+    expect(started(trace).has("worktree")).toBe(false);
+    expect(started(trace).get("config")).toBe(1);
   });
 
   it.each([false, true])("looks up a recorded checkout once, when the sync starts in it: %s", async (withCwd) => {
@@ -79,7 +83,7 @@ describe("git processes per sync", () => {
     process.env.GIT_TRACE2_EVENT = trace;
     const plan = await planSync({ getSecret: async () => null, cwd }, { scope: "all", withCwd });
     expect(plan.effect.some((e) => e.scope === "repo:github.com/o/app")).toBe(true);
-    expect(started(trace).get("worktree")).toBe(1);
+    expect(started(trace).has("worktree")).toBe(false);
     expect(started(trace).get("config")).toBe(1);
   });
 
@@ -144,5 +148,19 @@ describe("git processes per sync", () => {
     console.log(`git processes: ${JSON.stringify(Object.fromEntries(counts))}`);
     expect(counts.get("ls-files") ?? 0).toBeLessThanOrEqual(co.worktrees.length);
     expect(counts.get("show") ?? 0).toBe(0);
+  });
+
+  it("starts no process for a repeated read of an unchanged repo", async () => {
+    const repo = initRepo({ origin: "git@github.com:o/app.git" });
+    await upstreamRef(repo);
+    await repoIdentity(repo);
+
+    const trace = join(tempDir(), "trace.json");
+    process.env.GIT_TRACE2_EVENT = trace;
+    await upstreamRef(repo);
+    await repoIdentity(repo);
+    delete process.env.GIT_TRACE2_EVENT;
+
+    expect([...started(trace).keys()]).toEqual([]);
   });
 });

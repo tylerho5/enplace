@@ -6,7 +6,8 @@ import { run } from "../src/cli.js";
 import type { Runner } from "../src/exec.js";
 import { NAME } from "../src/name.js";
 import type { SyncDeps } from "../src/sync.js";
-import { denyPublickey, git, tempDir } from "./helpers/git.js";
+import { cliRepos } from "./helpers/cli-fixture.js";
+import { denyPublickey, git } from "./helpers/git.js";
 
 const cli = new URL("../dist/cli.js", import.meta.url).pathname;
 
@@ -67,29 +68,7 @@ let saved: Record<string, string | undefined>;
 let fx: { home: string; clone: string; bare: string; deps: SyncDeps };
 
 function setup() {
-  const dir = tempDir();
-  const bare = join(dir, "remote.git");
-  git(dir, "init", "-q", "--bare", "-b", "main", bare);
-  const seed = join(dir, "seed");
-  git(dir, "init", "-q", "-b", "main", seed);
-  git(seed, "remote", "add", "origin", bare);
-  writeFileSync(join(seed, "enplace.toml"), POLICY);
-  mkdirSync(join(seed, "devices"));
-  writeFileSync(join(seed, "devices/macbook.toml"), INVENTORY);
-  for (const s of ["pr", "to-spec", "grill-with-docs"]) skill(seed, s);
-  git(seed, "add", "-A");
-  git(seed, "commit", "-q", "-m", "seed");
-  git(seed, "push", "-q", "-u", "origin", "main");
-
-  const home = join(dir, "home");
-  const clone = join(home, "skills");
-  git(dir, "clone", "-q", bare, clone);
-  git(clone, "config", "user.name", "t");
-  git(clone, "config", "user.email", "t@example.com");
-  const billing = join(home, "code", "billing-worker");
-  mkdirSync(billing, { recursive: true });
-  git(billing, "init", "-q", "-b", "main");
-  git(billing, "remote", "add", "origin", "git@github.com:acme/billing-worker.git");
+  const { bare, home, clone } = cliRepos(POLICY, { "devices/macbook.toml": INVENTORY });
   const cfg = join(home, ".config", NAME);
   mkdirSync(cfg, { recursive: true });
   writeFileSync(join(cfg, "device.toml"), `device = "macbook"\nrepo = ${JSON.stringify(clone)}\nsearch_roots = [${JSON.stringify(join(home, "code"))}]\n`);

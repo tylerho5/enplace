@@ -67,6 +67,14 @@ describe("projectKey", () => {
     const gone = join(tempDir(), "gone");
     expect(await projectRoot(gone)).toBe(gone);
   });
+
+  it("projectRoot returns a deleted worktree inside a live repo unchanged", async () => {
+    const dir = initRepo();
+    const wt = join(dir, ".claude", "worktrees", "x");
+    git(dir, "worktree", "add", "-q", wt);
+    rmSync(wt, { recursive: true, force: true });
+    expect(await projectRoot(wt)).toBe(wt);
+  });
 });
 
 describe("isExcluded", () => {
