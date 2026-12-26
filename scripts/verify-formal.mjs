@@ -1,6 +1,6 @@
 // Opt-in runner for the TLA+ and Lean checks. `npm test` never starts java or lake; this does.
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -9,8 +9,6 @@ import { parseArgs } from "node:util";
 const TIER_PREFIX = ".verify-";
 const SMOKE_MARKER = /^#@\s*smoke\s*$/m;
 const SOURCE_REF = /\b(?:src|scripts)\/[\w./-]+\.(?:tsx?|mjs)/g;
-const HEAP_MB = 4096;
-const WORKERS = Math.max(1, Math.min(4, Math.floor(os.availableParallelism() / 2)));
 // The agent-formal-verify scripts this repo's models run under. They are GPL-3.0, so they are fetched, not vendored.
 export const TOOLKIT = {
   repo: "michael-denyer/agent-formal-verify",
@@ -82,6 +80,45 @@ export function matrixTier(text, tier) {
   return tier === "smoke" ? text.slice(m.index + m[0].length) : text.slice(0, m.index);
 }
 
+// A reach selects the first matching label substring in its spec, even if the run comes later.
+export function matrixShards(text, limit) {
+  if (limit === 1) return [text];
+  const runs = [];
+  for (const block of text.split(/(?=^[ \t]*spec\s)/m)) {
+    const header = [];
+    const section = [];
+    const reaches = [];
+    for (const raw of block.split("\n")) {
+      const line = raw.split("#", 1)[0].trim();
+      if (!line) continue;
+      if (/^spec\s/.test(line)) header.push(raw);
+      else if (!header.length) return [text];
+      else if (/^check\s/.test(line) && !section.length) header.push(raw);
+      else if (/^run\s+[^|]+\|/.test(line)) {
+        section.push({ header, label: line.slice(3).split("|")[0].trim(), lines: [raw] });
+      } else if (/^reach\s+\S+\s*\|\s*\S/.test(line)) reaches.push({ raw, match: line.slice(line.indexOf("|") + 1).trim() });
+      else return [text];
+    }
+    if (header.length && !section.length) return [text];
+    for (const reach of reaches) {
+      const run = section.find((r) => r.label.includes(reach.match));
+      if (!run) return [text];
+      run.lines.push(reach.raw);
+    }
+    runs.push(...section);
+  }
+  if (runs.length < 2) return [text];
+
+  // Each run and each reach launches one JVM. Keep the largest groups together and place them first.
+  const shards = Array.from({ length: Math.min(limit, runs.length) }, () => ({ load: 0, lines: [] }));
+  for (const run of runs.sort((a, b) => b.lines.length - a.lines.length)) {
+    const shard = shards.reduce((a, b) => a.load <= b.load ? a : b);
+    shard.lines.push(...run.header, ...run.lines);
+    shard.load += run.lines.length;
+  }
+  return shards.map((shard) => shard.lines.join("\n") + "\n");
+}
+
 export function formatListing(models, toolkit) {
   const width = Math.max(...models.map((m) => m.name.length));
   const rows = models.map((m) => `  ${m.name.padEnd(width)}  ${m.kind.padEnd(4)}  ${m.mutations ? "mutations" : ""}`.trimEnd());
@@ -120,14 +157,41 @@ export function removeTierFiles(root) {
 
 const posix = (p) => p.replaceAll("\\", "/");
 
-function run(label, cmd, args, env) {
-  const start = Date.now();
-  process.stdout.write(`\n==> ${label}\n`);
-  const r = spawnSync(cmd, args, { stdio: "inherit", env });
-  const secs = ((Date.now() - start) / 1000).toFixed(1);
-  const ok = r.status === 0;
-  process.stdout.write(`<== ${label}: ${ok ? "ok" : `FAILED (${r.error?.message ?? `exit ${r.status}`})`} in ${secs}s\n`);
-  return { label, ok, secs: Number(secs) };
+export function budget(cores, bytes) {
+  // Reserve 3.5 GiB per slot for Lean or a 2 GiB Java heap plus native memory and OS headroom.
+  const jobs = Math.max(1, Math.min(cores, Math.floor(bytes / 1024 ** 3 / 3.5)));
+  return { jobs, processors: Math.min(4, Math.floor(cores / jobs)) };
+}
+
+async function schedule(queue, limit) {
+  const active = new Set();
+  try {
+    while (queue.length || active.size) {
+      while (queue.length && active.size < limit) {
+        const job = queue.shift()().finally(() => active.delete(job));
+        active.add(job);
+      }
+      await Promise.race(active);
+    }
+  } finally {
+    await Promise.allSettled(active);
+  }
+}
+
+function run(cmd, args, env, cwd) {
+  return new Promise((resolve) => {
+    const child = spawn(cmd, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    let error;
+    child.stdout.setEncoding("utf8").on("data", (s) => (stdout += s));
+    child.stderr.setEncoding("utf8").on("data", (s) => (stderr += s));
+    child.on("error", (e) => (error = e.message));
+    child.on("close", (code, signal) => {
+      const ok = code === 0 && !error;
+      resolve({ ok, stdout, stderr, reason: error ?? signal ?? `exit ${code}` });
+    });
+  });
 }
 
 function lowerPriority() {
@@ -138,7 +202,8 @@ function lowerPriority() {
   }
 }
 
-export function main(argv, env = process.env, root = resolve(fileURLToPath(import.meta.url), "../.."), platform = process.platform) {
+export async function main(argv, env = process.env, root = resolve(fileURLToPath(import.meta.url), "../.."), platform = process.platform) {
+  const start = performance.now();
   const { values, positionals } = parseArgs({
     args: argv,
     allowPositionals: true,
@@ -210,47 +275,85 @@ export function main(argv, env = process.env, root = resolve(fileURLToPath(impor
     return 2;
   }
 
+  root = resolve(root);
   removeTierFiles(root);
   lowerPriority();
-  const scripts = posix(join(skillDir, "scripts"));
+  const { jobs, processors } = budget(os.availableParallelism(), os.totalmem());
+  const scripts = resolve(skillDir, "scripts");
   const elan = join(os.homedir(), ".elan", "bin");
-  const runEnv = {
-    ...env,
-    PATH: existsSync(elan) ? `${elan}${process.platform === "win32" ? ";" : ":"}${env.PATH ?? env.Path ?? ""}` : (env.PATH ?? env.Path),
-    // ActiveProcessorCount caps TLC's `-workers auto`, and -Xmx caps its heap.
-    JAVA_TOOL_OPTIONS: `-Xmx${HEAP_MB}m -XX:ActiveProcessorCount=${WORKERS}`,
-  };
-  const tmp = mkdtemp();
+  const tmp = mkdtempSync(join(realpathSync(os.tmpdir()), "verify-formal-"));
   const results = [];
   const tla = selected.filter((m) => m.kind === "tla");
   const lean = selected.filter((m) => m.kind === "lean");
-  try {
-    runEnv.TMPDIR = posix(tmp);
-    if (tla.length) results.push(run("setup tla", "bash", [`${scripts}/setup.sh`, "tla"], runEnv));
-    for (const m of tla) {
-      const matrixPath = join(root, "tla", `${m.name}.matrix`);
-      // The runner resolves `spec` lines beside the matrix file, so the tier copy goes in the same folder.
-      const tierPath = join(root, "tla", `${TIER_PREFIX}${tier}-${m.name}.matrix`);
-      writeFileSync(tierPath, matrixTier(readFileSync(matrixPath, "utf8"), tier));
-      try {
-        results.push(run(`${m.name} matrix (${tier})`, "bash", [`${scripts}/tlc-matrix.sh`, posix(tierPath)], runEnv));
-      } finally {
-        rmSync(tierPath, { force: true });
+  const leanDir = join(root, "lean");
+
+  const step = (label, script, args, project = root) => async () => {
+    const started = performance.now();
+    const cwd = mkdtempSync(join(tmp, "step-"));
+    const smoke = script === "tlc-matrix.sh" && tier === "smoke" && processors === 2;
+    const runEnv = {
+      ...env,
+      PATH: existsSync(elan) ? `${elan}:${env.PATH ?? env.Path ?? ""}` : (env.PATH ?? env.Path),
+      TMPDIR: cwd,
+      TLC_WORKERS: Number(env.TLC_WORKERS) > processors ? String(processors) : env.TLC_WORKERS,
+      JAVA_TOOL_OPTIONS: `-Xmx2048m -XX:ActiveProcessorCount=${processors}${smoke ? " -XX:TieredStopAtLevel=1" : ""}`,
+    };
+    const cmd = script.endsWith(".py") ? "python3" : "bash";
+    const result = await run(cmd, [join(scripts, script), ...args], runEnv, cwd);
+    const secs = ((performance.now() - started) / 1000).toFixed(1);
+    const status = result.ok ? "ok" : `FAILED (${result.reason})`;
+    process.stdout.write(`\n==> ${label}\n${result.stdout.replaceAll(project, () => root)}`);
+    if (result.stderr) process.stderr.write(result.stderr.replaceAll(project, () => root));
+    process.stdout.write(`<== ${label}: ${status} in ${secs}s\n`);
+    results.push({ label, ok: result.ok });
+  };
+
+  function mutations(models) {
+    return models.filter((m) => values.mutations && m.mutations).map((m) => {
+      let dir = root;
+      if (m.kind === "lean") {
+        // lean_mutations calls lake query even after lean check. Each suite owns its build outputs.
+        dir = mkdtempSync(join(tmp, "project-"));
+        cpSync(leanDir, join(dir, "lean"), { recursive: true });
       }
-      if (values.mutations && m.mutations) results.push(mutate(m, root, scripts, runEnv));
-    }
+      return step(`${m.name} mutations`, "mutate.py", [join(dir, m.dir, `${m.name}.mutations`)], dir);
+    });
+  }
+
+  try {
+    const setup = [];
+    if (tla.length) setup.push(step("setup tla", "setup.sh", ["tla"]));
+    if (lean.length) setup.push(step("setup lean", "setup.sh", ["lean", leanDir]));
+    await schedule(setup, jobs);
+
+    const queue = mutations(tla);
     if (lean.length) {
-      const leanDir = posix(join(root, "lean"));
-      results.push(run("setup lean", "bash", [`${scripts}/setup.sh`, "lean", leanDir], runEnv));
-      results.push(run("lean check", "bash", [`${scripts}/lean-check.sh`, leanDir], runEnv));
-      for (const m of lean) if (values.mutations && m.mutations) results.push(mutate(m, root, scripts, runEnv));
+      queue.unshift(async () => {
+        await step("lean check", "lean-check.sh", [leanDir])();
+        queue.unshift(...mutations(lean));
+      });
     }
+    const matrices = [];
+    for (const m of tla) {
+      const matrix = readFileSync(join(root, "tla", `${m.name}.matrix`), "utf8");
+      const shards = matrixShards(matrixTier(matrix, tier), values.full ? jobs : 1);
+      shards.forEach((text, i) => {
+        // The toolkit resolves spec paths relative to the matrix.
+        const path = join(root, "tla", `${TIER_PREFIX}${tier}-${m.name}-${i + 1}.matrix`);
+        writeFileSync(path, text);
+        const suffix = shards.length > 1 ? ` ${i + 1}/${shards.length}` : "";
+        (matrices[i] ??= []).push(step(`${m.name} matrix (${tier}${suffix})`, "tlc-matrix.sh", [path]));
+      });
+    }
+    queue.push(...matrices.flat());
+    await schedule(queue, jobs);
   } finally {
+    removeTierFiles(root);
     rmSync(tmp, { recursive: true, force: true });
   }
 
   const failed = results.filter((r) => !r.ok);
-  const total = results.reduce((s, r) => s + r.secs, 0).toFixed(1);
+  const total = ((performance.now() - start) / 1000).toFixed(1);
   process.stdout.write(`\n${results.length - failed.length}/${results.length} steps passed in ${total}s (${tier})\n`);
   if (failed.length) {
     process.stdout.write(
@@ -262,11 +365,6 @@ export function main(argv, env = process.env, root = resolve(fileURLToPath(impor
   return 0;
 }
 
-const mutate = (m, root, scripts, env) =>
-  run(`${m.name} mutations`, "python3", [`${scripts}/mutate.py`, posix(join(root, m.dir, `${m.name}.mutations`))], env);
-
-const mkdtemp = () => mkdtempSync(join(os.tmpdir(), "verify-formal-"));
-
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  process.exitCode = main(process.argv.slice(2));
+  process.exitCode = await main(process.argv.slice(2));
 }
