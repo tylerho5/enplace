@@ -39,29 +39,37 @@ const json = (p: string) => JSON.parse(read(p)) as { mcpServers?: Record<string,
 
 const device = (): Device => ({ device: "t", repo: join(home, "lib"), searchRoots: [join(home, "code")], linkKind: "symlink" });
 
-const policy = (args: string[]) => `[mcp.ctx]
+const server = (name: string, args: string[]) => `[mcp.${name}]
 command = "npx"
 args    = ${JSON.stringify(args)}
 `;
+const policy = (args: string[]) => server("ctx", args);
 
 interface Mode {
   failAdd?: boolean;
   throwAdd?: boolean;
   missingAdd?: boolean;
   failRemove?: boolean;
+  // limits the failures above to one server
+  only?: string;
+  throwOn?: { verb: "remove" | "add-json"; name: string };
 }
 
-function fakeClaude(mode: Mode = {}): Runner {
+const timeout = () => Object.assign(new Error("Command failed: claude (killed after 30000ms)"), { killed: true, signal: "SIGTERM" });
+
+function fakeClaude(given: Mode = {}): Runner {
   return async (cmd, args, opts = {}) => {
     expect(cmd).toBe("claude");
     expect(opts.cwd ?? null).toBe(null);
     const doc = existsSync(claudeJson()) ? json(claudeJson()) : {};
     const table = (doc.mcpServers ??= {});
     const [, verb] = args;
+    if (given.throwOn?.verb === verb && given.throwOn?.name === args[4]) throw timeout();
+    const mode = given.only === undefined || given.only === args[4] ? given : {};
     if (verb === "add-json") {
       if (mode.missingAdd) throw Object.assign(new Error("spawn claude ENOENT"), { code: "ENOENT" });
       if (mode.failAdd) return { status: 1, stdout: "", stderr: "boom" };
-      if (mode.throwAdd) throw Object.assign(new Error("Command failed: claude (killed after 30000ms)"), { killed: true, signal: "SIGTERM" });
+      if (mode.throwAdd) throw timeout();
       table[args[4]!] = JSON.parse(args[5]!);
     } else {
       if (mode.failRemove) return { status: 1, stdout: "", stderr: "remove failed" };
@@ -72,8 +80,10 @@ function fakeClaude(mode: Mode = {}): Runner {
   };
 }
 
-async function run(args: string[], mode: Mode = {}, hold = false) {
-  const { policy: p, errors } = parsePolicy(policy(args), []);
+const run = (args: string[], mode: Mode = {}, hold = false) => runPolicy(policy(args), mode, hold);
+
+async function runPolicy(text: string, mode: Mode = {}, hold = false) {
+  const { policy: p, errors } = parsePolicy(text, []);
   expect(errors).toEqual([]);
   const state = loadState();
   const plan = await planMcp(p, device(), await renderScope(device()), state, { getSecret: async () => null, hold });
@@ -124,6 +134,29 @@ describe("a failed Claude update", () => {
     expect(retried.res.needsYou).toEqual([]);
     expect(json(claudeJson()).mcpServers!.ctx).toEqual({ type: "stdio", command: "npx", args: ["-y", "ctx2"] });
     expect(pendingAddAt(retried.state, LOC)).toEqual([]);
+  });
+
+  const [ctx, ctx2, zed, zed2] = [server("ctx", ["ctx"]), server("ctx", ["ctx2"]), server("zed", ["zed"]), server("zed", ["zed2"])];
+  it.each([
+    ["the remove of an updated server", ctx + zed, ctx2 + zed2, "remove", { ctx: "ctx2", zed: "zed2" }],
+    ["the add of a new server", ctx, ctx2 + zed, "add-json", { ctx: "ctx2", zed: "zed" }],
+    ["the remove of a dropped server", ctx + zed, ctx2, "remove", { ctx: "ctx2" }],
+  ] as const)("keeps one server's pending add when %s throws in the same run", async (_label, before, after, verb, want) => {
+    await runPolicy(before);
+    const failed = await runPolicy(after, { failAdd: true, only: "ctx", throwOn: { verb, name: "zed" } });
+    expect(pendingAddAt(loadState(), LOC)).toEqual(["ctx"]);
+    expect(failed.res.needsYou.map((n) => [n.reason_code, /update (\w+)/.exec(n.action ?? "")?.[1]]).sort()).toEqual([["mcp_failed", "ctx"], ["mcp_failed", "zed"]]);
+
+    const state = loadState();
+    const captured = await capture(device(), after, { state, checkouts: [], getSecret: async () => null });
+    expect(captured.needsYou.map((n) => n.reason_code)).not.toContain("removed_locally");
+    expect(removedAt(state, LOC)).toEqual([]);
+
+    const retried = await runPolicy(after);
+    expect(retried.res.needsYou).toEqual([]);
+    const servers = json(claudeJson()).mcpServers as Record<string, { args: string[] }>;
+    expect(Object.fromEntries(Object.entries(servers).map(([n, s]) => [n, s.args[0]]))).toEqual(want);
+    expect(pendingAddAt(loadState(), LOC)).toEqual([]);
   });
 
   it("marks an add the missing claude command stranded after a successful remove", async () => {
