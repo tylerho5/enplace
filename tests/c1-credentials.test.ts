@@ -106,6 +106,8 @@ const GAPS: [string, Record<string, unknown>, string | null][] = [
   ["a single-quoted Authorization header attached to --header= in a shell string arg", { command: "sh", args: ["-c", "server --header='Authorization: Bearer abc123'"] }, "abc123"],
   ["a single-quoted Authorization header attached to --header= in the command", { command: "srv --header='Authorization: Bearer abc123'" }, "abc123"],
   ["a shell string attached to a flag", { command: "npx", args: ["srv", "--exec=server --token abc123"] }, "abc123"],
+  ["a flag inside a JSON config arg", { command: "npx", args: ["srv", "--config", '{"command":"server --token abc123"}'] }, "abc123"],
+  ["a flag in a quoted string attached to sh -c", { command: "sh", args: ["-c", 'sh -c"server --token abc123"'] }, "abc123"],
   ["a native bearer field", { command: "npx", args: ["srv"], bearer: "abc123" }, "abc123"],
   ["a url path that starts with a token prefix", { command: "npx", args: ["mcp-remote", `https://mcp.example.com/sse/${FAKE_TOKEN}`] }, FAKE_TOKEN],
   ["a url path of 32 hex characters", { command: "npx", args: ["mcp-remote", "https://mcp.example.com/sse/0123456789abcdef0123456789abcdef"] }, "0123456789abcdef0123456789abcdef"],
