@@ -18,7 +18,9 @@
 # rollback's move back is a copy and a removal, adopt discards moveDir's
 # "source_left" result (src/intake.ts:366), and the run reports the skill "was left
 # where it is" with part of it still in the library. The run below fails
-# RollbackRestores and belongs in this block once adopt checks that result:
+# RollbackRestores. The rollbackRemove branch of the model's Rollback action has
+# that outcome written in, so once adopt checks that result, update Rollback to
+# the fixed code first, then restore the run in this block:
 #   run exdev-rollback-source-left | CrossDevice=TRUE Fail={"policyWrite","rollbackRemove"} CrashAt={} Races={} TrackedSource="untracked" TwoSkills=FALSE WantsLink=TRUE
 
 spec SkillAdoption.tla

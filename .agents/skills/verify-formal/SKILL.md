@@ -127,13 +127,13 @@ npm run verify:formal -- --all --full --mutations  # everything
 | Model | Confirmed at | Notes |
 |---|---|---|
 | `ConnectorConvergence`, `FileReplace`, `ReplayTransaction`, `ResultAggregation` | `12174cf` | |
-| `SyncLock` | `12174cf` | Records B2 as the reach `OrphanedLock`, not a property: a put-back can restore the lock body of a process that has already finished, and the lock then reads busy until that process exits or the lease runs out. Low likelihood. |
+| `SyncLock` | `12174cf` | Records B2 as the reach `OrphanedLock`, not a property: a put-back can restore the lock body of a process that has already finished, and the lock then reads busy until that process exits or the one-hour cap passes. Low likelihood. |
 | `OutcomeAlgebra`, `PolicyResolution` | `12174cf` | |
 | `PolicyReplay` | `12174cf` | States two gaps as the code has them (`lean/README.md`): R1, the replay drops an edit to a table it never compares; R2, a local `pin` or `follow` replaces a different remote one. |
-| `ClaudeRetry` | blocked, last `275ef4a` | B1: a Claude CLI call that throws after another server's add failed in the same run loses that server's pending-add marker. The failing run is kept as a comment in `tla/ClaudeRetry.matrix`, and no run has a thrown call. |
+| `ClaudeRetry` | blocked, last `275ef4a` | B1: a Claude CLI call that throws after another server's add failed in the same run loses that server's pending-add marker. The failing run is kept as a comment in `tla/ClaudeRetry.matrix`, and no run with two or more servers has a thrown call. |
 | `SkillAdoption` | blocked, last `275ef4a` | B3: a cross-filesystem rollback ignores `moveDir`'s `source_left` result. The failing run is kept as a comment in `tla/SkillAdoption.matrix`, and no run injects that failure. |
 | `CredentialFlow` | blocked, last `41f6af3` | C1: `src/redact.ts:7` does not list `pat`, `pwd` or `bearer`, which the classifier treats as credential names, so the model's classifier leaves them out. C2, a token attached to a header flag as in `--header=<token>`, is also open and pinned by two vectors. |
 
-A blocked model describes the code at `12174cf` except for the step its bug sits on, and its checks pass without that step. Do not move its commit until the bug is fixed in product code. Then add the commented run back to the matrix (for `CredentialFlow`, restore the three names to the classifier), rerun, and record the commit you checked.
+A blocked model describes the code at `12174cf` except for the step its bug sits on, and its checks pass without that step. Do not move its commit until the bug is fixed in product code. The bug's outcome is written into `ClaudeRetry`'s `Abort` action and the `rollbackRemove` branch of `SkillAdoption`'s `Rollback`, so update that action to the fixed code first, then add the commented run back to the matrix (for `CredentialFlow`, restore the three names to the classifier), rerun, and record the commit you checked.
 
 When one of these is rebuilt from the code, delete the old model in the same change and move it into its own section above.

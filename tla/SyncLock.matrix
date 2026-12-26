@@ -42,7 +42,7 @@
 # A second residual of the same two syscalls is inside this matrix as a reach,
 # not a property: OrphanedLock, where a put-back restores the body of a process
 # that has already finished, so the lock reads busy with nobody inside until
-# that process exits or the lease runs out. SyncLock.tla's header tells the
+# that process exits or the one-hour cap passes. SyncLock.tla's header tells the
 # steps.
 #
 # Constants. Procs is the contender count (2 and 3 are the required sizes; the

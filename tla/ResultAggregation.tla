@@ -19,8 +19,8 @@
    result report the work that happened, keep each failed destination's
    before = after truthful, journal each applied row once, retain completed work
    under a later failure, withdraw only the source row of a follow move the
-   remote dropped, render nothing after an early exit, and exit with the
-   documented code?
+   remote dropped, report only a drop that was not deliberate, render nothing
+   after an early exit, and exit with the documented code?
 
    Sources followed:
      src/output.ts:1-80      Status, Effect (before/after, state applied |
@@ -80,6 +80,9 @@
      docs/cli.md:143-163     five output sections, exit codes 0/1/2/3, exit 2
                              for a refusal, a plan waiting for --yes, and a sync
                              skipped because another sync holds the lock
+     src/sources/catalog.ts:109-131  droppedFollows: which dropped follows are
+                             reported; a deliberate stop (--no-follow, --to)
+                             is not
      tests/sources/follow-replay.test.ts:180  a follow move another device
                              dropped is reported as source_follow_dropped
 
@@ -146,12 +149,14 @@ EXTENDS Naturals, Sequences, FiniteSets
 \* EarlyAt: "none", or where the run ends early: "start" or "commit"
 \* EarlyNeed: that early exit records a need
 \* Follow: intake followed a source and recorded a source row
-\* FollowDropped: the commit's push integrated a remote that dropped that move
+\* FollowDropped: whether the commit's push integrated a remote that dropped
+\*   that move: "none", a "reported" drop, or a "deliberate" stop
 \* Captures: capture recorded a row of its own
 CONSTANTS Destinations, FailAt, Want, Mode, Conflict, Enabled0, PlannedExit,
           LockHeld, EarlyAt, EarlyNeed, Follow, FollowDropped, Captures
 
 ASSUME PlannedExit \in {0, 1, 2}
+ASSUME FollowDropped \in {"none", "reported", "deliberate"}
 
 VARIABLES native, attempt, row, journal, needs, stage, status, exit, pc,
           srcRow, capRow, extraJ, ended
@@ -242,10 +247,11 @@ Capture == /\ pc = "capture"
            /\ UNCHANGED <<native, attempt, row, journal, stage, status, extraJ, ended>>
 
 \* A push that integrated the remote found the follow move gone from the
-\* policy: source_follow_dropped is reported (src/sync.ts:645) and that move's
-\* change and source row are withdrawn (677-681). No other row is touched.
-Withdraws == FollowDropped /\ srcRow = "applied"
-DroppedNeeds == IF Withdraws THEN {"follow_dropped"} ELSE {}
+\* policy: that move's change and source row are withdrawn (src/sync.ts:677-681)
+\* and no other row is touched. source_follow_dropped is reported (645) unless
+\* the stop was deliberate (src/sources/catalog.ts:109-131).
+Withdraws == FollowDropped # "none" /\ srcRow = "applied"
+DroppedNeeds == IF Withdraws /\ FollowDropped = "reported" THEN {"follow_dropped"} ELSE {}
 \* The exits after the commit: policy_unreadable, policy_invalid,
 \* policy_changed_during_sync or a stopped watcher (src/sync.ts:650-651,
 \* 666-667, 690, 692). The render does not run.
@@ -435,10 +441,13 @@ CompletedWorkRetained ==
 
 (***************************************************************************)
 (* T9: a source row is withdrawn only for a follow move the remote dropped, *)
-(* only together with its report, and it is not journaled as applied.      *)
+(* together with its report when the drop is a reported one, and it is not *)
+(* journaled as applied.                                                  *)
 (***************************************************************************)
 WithdrawnReported == srcRow = "withdrawn" =>
-  (FollowDropped /\ "follow_dropped" \in needs /\ "source" \notin extraJ)
+  /\ FollowDropped # "none"
+  /\ FollowDropped = "reported" => "follow_dropped" \in needs
+  /\ "source" \notin extraJ
 
 (***************************************************************************)
 (* T10: a run that ended early rendered nothing: no destination has a row, *)
@@ -485,6 +494,8 @@ ReachEarlyKept == ended /\ pc = "done" /\ status = "applied" /\ "captured" \in e
 ReachEarlyQuiet == ended /\ pc = "done" /\ status = "no_change" /\ exit = 0
 \* a dropped follow move was withdrawn while a captured row stayed
 ReachWithdrawn == srcRow = "withdrawn" /\ capRow = "applied" /\ pc = "done"
+\* a deliberate stop withdrew the move with no need
+ReachWithdrawnQuiet == srcRow = "withdrawn" /\ "follow_dropped" \notin needs /\ pc = "done"
 \* a sync skipped at the lock
 ReachRefused == status = "refused" /\ pc = "done"
 ====

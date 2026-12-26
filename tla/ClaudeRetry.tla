@@ -23,9 +23,9 @@
    the user's removal. The model has that step, gated by ThrowBudget, and
    AbsenceAttributed and OwnAbsenceNotRecorded fail on it at ThrowBudget=1
    with two names. Those properties are right and stay as they are; the
-   matrix runs ThrowBudget=0 until src/agents/claude.ts and the apply at
-   src/render/mcp.ts:970 keep the marker across a throw. ClaudeRetry.matrix
-   carries the failing run as a comment.
+   matrix runs two or more names at ThrowBudget=0 until src/agents/claude.ts
+   and the apply at src/render/mcp.ts:970 keep the marker across a throw.
+   ClaudeRetry.matrix carries the failing run as a comment.
 
    Sources followed:
      src/sync.ts:311-312          the lock: a racing sync returns sync_busy and
@@ -220,7 +220,7 @@ EXTENDS Naturals, FiniteSets
 
 \* Names: the server names defined by the policy, e.g. {s1} or {s1, s2}
 \* FailBudget: CLI calls that may fail before the environment stops failing
-\* ThrowBudget: CLI calls that may throw; 0 in every matrix run (see B1 above)
+\* ThrowBudget: CLI calls that may throw
 \* HoldBudget: runs that may skip capture (hold = !captured) before a writable
 \*   sync does capture
 \* OwnedAtStart: names present and owned as v1 in the initial state
