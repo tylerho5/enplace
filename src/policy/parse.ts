@@ -313,6 +313,7 @@ export function parsePolicy(
     err("min_version", tooOld);
     return { policy, errors };
   }
+  if (doc.min_version !== undefined) policy.minVersion = doc.min_version as string;
 
   checkKeys(doc, POLICY_KEYS, "", err, POLICY_HIDDEN_KEYS);
   checkPaths(doc, "", err);

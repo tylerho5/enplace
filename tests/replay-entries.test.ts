@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { setReach, setRepoCopy } from "../src/policy/edit.js";
+import { setMcpIgnore, setReach, setRepoCopy } from "../src/policy/edit.js";
 import { parsePolicy } from "../src/policy/parse.js";
 import { give, nowhere } from "../src/policy/reach.js";
 import { pull } from "../src/repo.js";
@@ -80,4 +80,67 @@ it("an entry both sides changed parks the device and leaves both files as they a
   expect(git(b, "rev-parse", "HEAD")).toBe(head);
   // Git for Windows checks the file out with CRLF when the replay restores it.
   expect(readFileSync(file(b), "utf8").replace(/\r\n/g, "\n")).toBe(before);
+}, 30_000);
+
+// Appends at both ends, so git cannot rebase the other clone's edit and pull has to replay it.
+const conflicting = (t: string) => `# remote\n${t}# remote\n`;
+const HOOK = `${SEED}[hook.fmt]\nevent = "after_tool"\ncommand = "fmt"\n`;
+
+it.each<[string, string, (t: string) => string, (t: string) => string, Record<string, unknown>]>([
+  ["ignore", SEED, (t) => setMcpIgnore(t, "claude", ["x"], true), conflicting, { claude: { mcp: { ignore: ["x"] } } }],
+  ["unignore", `${SEED}[agents.claude.mcp]\nignore = ["x"]\n`, (t) => setMcpIgnore(t, "claude", [], true), conflicting, {}],
+  ["unignore for an agent the policy defines", `${SEED}[agents.mine]\nextends = "generic"\n[agents.mine.mcp]\nignore = ["x"]\n`,
+    (t) => setMcpIgnore(t, "mine", [], false), conflicting, { mine: { extends: "generic", mcp: {} } }],
+  ["ignore beside the remote's own ignore for another agent", SEED, (t) => setMcpIgnore(t, "claude", ["x"], true), (t) => setMcpIgnore(t, "pi", ["y"], true),
+    { claude: { mcp: { ignore: ["x"] } }, pi: { mcp: { ignore: ["y"] } } }],
+])("replay lands a local %s", async (_n, seed, mine, theirs, agents) => {
+  const root = tempDir();
+  const { a, b } = pair(root, seed);
+  edit(a, theirs, "remote edit");
+  edit(b, mine, "local edit");
+  git(a, "push", "-q");
+
+  expect((await pull(b)).state).toBe("ahead");
+  const { policy, errors } = parsePolicy(readFileSync(file(b), "utf8"), []);
+  expect(errors).toEqual([]);
+  expect(policy.agents).toEqual(agents);
+}, 30_000);
+
+it("replay lands a local hook removal", async () => {
+  const root = tempDir();
+  const { a, b } = pair(root, HOOK);
+  edit(a, conflicting, "remote edit");
+  edit(b, (t) => setReach(t, "hook:fmt", null), "remove hook:fmt");
+  git(a, "push", "-q");
+
+  expect((await pull(b)).state).toBe("ahead");
+  const text = readFileSync(file(b), "utf8");
+  expect(text).toContain("# remote");
+  expect(parsePolicy(text, []).policy.hook).toEqual({});
+}, 30_000);
+
+it.each<[string, string, (t: string) => string, (t: string) => string]>([
+  ["an ignore list the remote changed too", SEED, (t) => setMcpIgnore(t, "claude", ["x"], true), (t) => setMcpIgnore(t, "claude", ["y"], true)],
+  ["an ignore for an agent the remote removed", `${SEED}[agents.generic]\n`, (t) => setMcpIgnore(t, "generic", ["x"], false), (t) => t.replace(/\[agents\.generic\]\r?\n/, "")],
+  ["another agent setting", SEED, (t) => `${t}[agents.claude]\nconnectors = "off"\n`, conflicting],
+  ["another agent setting beside an ignore", SEED, (t) => `${t}[agents.claude.mcp]\nfile = ".mcp.json"\nignore = ["x"]\n`, conflicting],
+  ["a new agent", SEED, (t) => `${t}[agents.generic]\n`, conflicting],
+  ["a new hook", SEED, (t) => `${t}[hook.fmt]\nevent = "after_tool"\ncommand = "fmt"\n`, conflicting],
+  ["a changed hook", HOOK, (t) => t.replace('command = "fmt"', 'command = "fmt2"'), conflicting],
+  ["a hook removal the remote's edit conflicts with", HOOK, (t) => setReach(t, "hook:fmt", null), (t) => t.replace('command = "fmt"', 'command = "fmt2"')],
+  ["a dashboard hub", SEED, (t) => `${t}[dashboard]\nhub = "a"\nurl = "http://a:4000"\n`, conflicting],
+  ["a min_version", SEED, (t) => `min_version = "0.1.0"\n${t}`, conflicting],
+  ["a min_version beside an entry edit", SEED, (t) => `min_version = "0.1.0"\n${setReach(t, "plugin:two", nowhere())}`, conflicting],
+])("replay parks the device instead of dropping %s", async (_n, seed, mine, theirs) => {
+  const root = tempDir();
+  const { a, b } = pair(root, seed);
+  edit(a, theirs, "remote edit");
+  edit(b, mine, "local edit");
+  expect(parsePolicy(readFileSync(file(b), "utf8"), []).errors).toEqual([]);
+  git(a, "push", "-q");
+  const head = git(b, "rev-parse", "HEAD");
+
+  expect((await pull(b)).state).toBe("diverged");
+  expect(git(b, "rev-parse", "HEAD")).toBe(head);
+  expect(git(b, "status", "--porcelain")).toBe("");
 }, 30_000);

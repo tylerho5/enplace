@@ -2,15 +2,16 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { DEFAULT_ACTIVE } from "./agents/registry.js";
 import { configDir } from "./device.js";
 import { failure, GitError, runGit, type GitOptions, type GitResult } from "./git.js";
 import { mergeExclude } from "./gitexclude.js";
 import { NAME, POLICY_FILE } from "./name.js";
-import { defineItem, setExport, setGroup, setReach, setRepoCopy, writeSource } from "./policy/edit.js";
+import { defineItem, setExport, setGroup, setMcpIgnore, setReach, setRepoCopy, writeSource } from "./policy/edit.js";
 import { parsePolicy } from "./policy/parse.js";
 import { sameReach } from "./policy/reach.js";
 import { DEVICES_DIR, parseInventory, repoSkillNamesIn } from "./inventory.js";
-import type { McpDef, Policy, Reach, SkillSettings, SourceFields } from "./policy/types.js";
+import type { HookDef, McpDef, Policy, Reach, SkillSettings, SourceFields } from "./policy/types.js";
 import { sourceSkillNames, type PinMove } from "./sources/catalog.js";
 import { redactUrl } from "./redact.js";
 
@@ -280,6 +281,8 @@ type ReplayOp =
   | { kind: "group"; name: string; was: string[] | null; repos: string[] | null }
   | { kind: "mcp"; name: string; was: McpDef | null; def: McpDef | null }
   | { kind: "skill"; name: string; was: SkillSettings | null; def: SkillSettings | null }
+  | { kind: "hook_removal"; name: string; was: HookDef }
+  | { kind: "mcp_ignore"; agent: string; was: string[] | null; names: string[] }
   | { kind: "export"; repo: string; was: Record<string, string | null>; skills: Record<string, string | null> }
   | { kind: "source"; alias: string; was: SourceFields | null; def: SourceFields | null }
   | { kind: "source_fields"; alias: string; was: Partial<SourceFields>; set: Partial<SourceFields>; def: SourceFields }
@@ -289,8 +292,39 @@ const sortKeys = (v: unknown): unknown =>
   Array.isArray(v) ? v.map(sortKeys) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v as object).sort().map((k) => [k, sortKeys((v as Record<string, unknown>)[k])])) : v;
 const canon = (v: unknown) => JSON.stringify(sortKeys(v));
 
+// null: the policy does not have the agent. A default agent is there without a table.
+const agentAt = (p: Policy, agent: string) => p.agents[agent] ?? (DEFAULT_ACTIVE.includes(agent) ? {} : null);
+const ignoreAt = (p: Policy, agent: string) => {
+  const def = agentAt(p, agent);
+  return def && (def.mcp?.ignore ?? []);
+};
+
+// The policy without the parts opsBetween turns into ops, and without repoOnly, which the parser derives.
+function unreplayed(p: Policy, agents: string[]): string {
+  const { mcp: _m, skills: _s, hook: _h, sources: _o, groups: _g, reach: _r, exports: _e, repoCopy: _c, repoOnly: _d, agents: _a, ...rest } = p;
+  const settings = agents.map((agent) => {
+    const def = agentAt(p, agent);
+    return def && { ...def, mcp: { ...def.mcp, ignore: undefined } };
+  });
+  return canon({ ...rest, settings });
+}
+
 function opsBetween(before: Policy, after: Policy, moves: FollowMove[]): ReplayOp[] {
   const ops: ReplayOp[] = [];
+  const agents = [...new Set([...Object.keys(before.agents), ...Object.keys(after.agents)])];
+  if (unreplayed(before, agents) !== unreplayed(after, agents)) throw new Error("cannot replay a commit that edits a policy table no replay op covers");
+  for (const agent of agents) {
+    const was = ignoreAt(before, agent);
+    const names = ignoreAt(after, agent);
+    if (names && canon(was) !== canon(names)) ops.push({ kind: "mcp_ignore", agent, was, names });
+  }
+  for (const name of new Set([...Object.keys(before.hook), ...Object.keys(after.hook)])) {
+    const was = before.hook[name];
+    const def = after.hook[name];
+    if (canon(was) === canon(def)) continue;
+    if (!was || def) throw new Error(`cannot replay hook:${name}: a commit defined it`);
+    ops.push({ kind: "hook_removal", name, was });
+  }
   // A removed definition replays as a check-only op (def null); the reach op that follows deletes the entry.
   for (const name of new Set([...Object.keys(before.mcp), ...Object.keys(after.mcp)])) {
     const was = before.mcp[name] ?? null;
@@ -390,6 +424,18 @@ function applyOp(text: string, op: ReplayOp, start: Policy, library: string[], s
       if (canon(current) === canon(op.def)) return text;
       if (canon(current) !== canon(op.was)) throw new Error(`cannot replay skill:${op.name}: the remote changed its definition too`);
       return op.def ? defineItem(text, `skill:${op.name}`, op.def) : text;
+    }
+    // Check only, like a removed mcp definition: the reach op that follows deletes the table.
+    case "hook_removal": {
+      const current = start.hook[op.name];
+      if (current && canon(current) !== canon(op.was)) throw new Error(`cannot replay hook:${op.name}: the remote changed its definition too`);
+      return text;
+    }
+    case "mcp_ignore": {
+      const current = ignoreAt(start, op.agent);
+      if (canon(current) === canon(op.names)) return text;
+      if (canon(current) !== canon(op.was)) throw new Error(`cannot replay the ignore list of ${op.agent}: the remote changed it too`);
+      return setMcpIgnore(text, op.agent, op.names, DEFAULT_ACTIVE.includes(op.agent));
     }
     case "export": {
       const current = start.exports[op.repo] ?? {};
