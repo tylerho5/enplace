@@ -61,7 +61,9 @@ describe("git processes per sync", () => {
     const plan = await planSync({ getSecret: async () => null }, { scope: "all" });
     expect(plan.status).toBe("planned");
     expect(plan.effect.some((e) => e.scope === "repo:github.com/o/app")).toBe(true);
-    expect(started(trace).get("worktree")).toBe(1);
+    // The worktree list comes from git's files, so the identity read is the one process a checkout costs.
+    expect(started(trace).has("worktree")).toBe(false);
+    expect(started(trace).get("config")).toBe(1);
   });
 
   it.each([false, true])("looks up a recorded checkout once, when the sync starts in it: %s", async (withCwd) => {
@@ -79,7 +81,7 @@ describe("git processes per sync", () => {
     process.env.GIT_TRACE2_EVENT = trace;
     const plan = await planSync({ getSecret: async () => null, cwd }, { scope: "all", withCwd });
     expect(plan.effect.some((e) => e.scope === "repo:github.com/o/app")).toBe(true);
-    expect(started(trace).get("worktree")).toBe(1);
+    expect(started(trace).has("worktree")).toBe(false);
     expect(started(trace).get("config")).toBe(1);
   });
 
