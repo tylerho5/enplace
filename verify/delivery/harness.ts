@@ -123,14 +123,16 @@ function observe(fx: Fixture): Matrix {
   }))])) as Matrix;
 }
 
-// Every agent config file and checkout file, so a second sync that rewrites anything shows up.
+// Every agent config file and checkout file, so a second sync that rewrites anything shows up. Of enplace's own config
+// folder only antigravity/ counts: it holds Antigravity's user skill links (src/agents/antigravity.ts), and the rest is
+// state, journal and lock files that every sync stamps.
 function snapshot(fx: Fixture): Record<string, string> {
   const out: Record<string, string> = {};
-  const skip = new Set([fx.clone, join(fx.home, ".config")]);
+  const own = join(fx.home, ".config", NAME);
   const walk = (dir: string) => {
     for (const e of readdirSync(dir, { withFileTypes: true })) {
       const p = join(dir, e.name);
-      if (skip.has(p) || e.name === ".git") continue;
+      if (p === fx.clone || e.name === ".git" || (dir === own && e.name !== "antigravity")) continue;
       if (e.isSymbolicLink()) out[p] = `link:${readlinkSync(p)}`;
       else if (e.isDirectory()) walk(p);
       else out[p] = readFileSync(p, "utf8");
@@ -179,8 +181,10 @@ interface Mismatch {
 // Mismatches the product promises on purpose, each with where it says so. They are counted, never failed.
 const EXCUSES: { why: string; covers: (m: Mismatch) => boolean }[] = [
   {
-    why: "--here leaves the agent's user-scope placement to a full sync (sync.ts: user-scope settings change only in a full sync)",
-    covers: (m) => !!m.start && m.scope.here && onAt(m.start, m.agent, null, m.item) !== onAt(m.policy, m.agent, null, m.item),
+    // The other direction, an item --here keeps at user scope after its entry turned it off, is reported as reach_gap
+    // (links.ts and mcp.ts, docs/repo-items-and-overlays.md "sync --here moves no user-scope link"), so it is not excused.
+    why: "--here does not place an item its entry newly turns on at user scope; a full sync does (sync.ts: user-scope settings, like user-scope placement, change only in a full sync)",
+    covers: (m) => !!m.start && m.scope.here && !m.has && onAt(m.policy, m.agent, null, m.item) && !onAt(m.start, m.agent, null, m.item),
   },
   {
     why: "a retired skill a repo ships stays as the repo ships it (docs/repo-items-and-overlays.md)",

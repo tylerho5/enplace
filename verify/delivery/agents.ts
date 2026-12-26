@@ -10,17 +10,19 @@ import type { Runner } from "../../src/exec.js";
 // - Claude, Pi, Codex folders, files and levers: the agents' documented behaviour, as enplace's registry and
 //   docs/repo-items-and-overlays.md restate it (skillOverrides merges per name across user, project and local
 //   settings and "off" turns every copy off; Pi's "!name" filter and Codex's [[skills.config]] path entries turn off
-//   only the repo copy; a Pi project entry with only `disabled = true` turns a user server off; a trusted Codex
-//   project's [mcp_servers.<name>] merges over the user table).
+//   only the repo copy, and Codex applies those entries in file order, so the last one for a path wins
+//   (src/agents/codex.ts enabledOutsideRegion); a Pi project entry with only `disabled = true` turns a user server
+//   off; a trusted Codex project's [mcp_servers.<name>] merges over the user table).
 // - Trust: Pi loads project resources only from a folder whose closest trust.json entry is true (default no);
 //   Codex reads .codex/config.toml only in a project its config marks trusted. Codex and Claude load project skill
 //   folders without trust.
 // - Linked worktrees: Claude keys local-scope servers and Codex keys project trust and .codex/config.toml by the
 //   main checkout (the "checkout" MCP formats in src/surfaces.ts). That is enplace's assumption, taken here as given.
 // - Antigravity: agy 1.5.30's bundled docs: user skills in ~/.gemini/config/skills and one level into each folder the
-//   `entries` of ~/.gemini/config/skills.json name, by absolute path or "~/" for HOME (agy on Windows does not expand
-//   "~/"); project skills in .agents/skills. From enplace's registry only: servers in ~/.gemini/config/mcp_config.json,
-//   no project server file, no trust gate and no per-folder off switch.
+//   `entries` of ~/.gemini/config/skills.json name, by absolute path or "~/" for HOME; project skills in
+//   .agents/skills. enplace writes the absolute form (src/render/skill-manifest.ts), and the read-back accepts both.
+//   From enplace's registry only: servers in ~/.gemini/config/mcp_config.json, no project server file, no trust gate
+//   and no per-folder off switch.
 // - Same-named copies: an agent that finds the name in any root it reads loads the skill once.
 // - Project roots are read in the start folder only. Parent folders up to HOME hold no skill folders in the fixture,
 //   and HOME's own .agents/skills is the user root.
@@ -122,8 +124,9 @@ function hidden(hide: Hide | undefined, home: string, start: Start): (c: Copy) =
   }
   if (hide === "codex-skills-config") {
     const config = (toml(join(home, ".codex/config.toml")).skills?.config ?? []) as { path?: unknown; enabled?: unknown }[];
-    const off = new Set(config.filter((c) => c.enabled === false && typeof c.path === "string").map((c) => key(dirname(c.path as string))));
-    return (c) => off.has(key(c.folder));
+    const last = new Map<string, unknown>();
+    for (const c of config) if (typeof c.path === "string") last.set(key(dirname(c.path)), c.enabled);
+    return (c) => last.get(key(c.folder)) === false;
   }
   return () => false;
 }
