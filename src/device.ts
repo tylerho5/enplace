@@ -188,7 +188,7 @@ export async function checkoutAt(dir: string): Promise<Checkout> {
   return { path: worktrees[0] ?? realpathSync(dir), identity: await repoIdentity(dir), worktrees };
 }
 
-export async function discoverCheckouts(device: Device, depth = 3, known?: { cwd: string; here: Checkout | null }): Promise<Checkout[]> {
+export async function discoverCheckouts(device: Device, depth = 3, known: Checkout[] = []): Promise<Checkout[]> {
   const found = new Set<string>();
   const walk = (dir: string, level: number) => {
     const git = join(dir, ".git");
@@ -206,6 +206,5 @@ export async function discoverCheckouts(device: Device, depth = 3, known?: { cwd
     for (const e of entries) if (e.isDirectory() && !SKIP(e.name)) walk(join(dir, e.name), level + 1);
   };
   for (const root of device.searchRoots) walk(root, 0);
-  // A linked worktree can have its own origin, so only reuse a lookup made in the main checkout.
-  return Promise.all([...found].sort().map((dir) => known?.cwd === dir && known.here?.path === dir ? known.here : checkoutAt(dir)));
+  return Promise.all([...found].sort().map((dir) => known.find((c) => c.path === dir) ?? checkoutAt(dir)));
 }
