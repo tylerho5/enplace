@@ -50,6 +50,8 @@ interface Mode {
   throwAdd?: boolean;
   missingAdd?: boolean;
   failRemove?: boolean;
+  // remove deletes the entry from ~/.claude.json before failing or throwing
+  removeAfterWrite?: "fail" | "throw";
   // limits the failures above to one server
   only?: string;
   throwOn?: { verb: "remove" | "add-json"; name: string };
@@ -74,6 +76,11 @@ function fakeClaude(given: Mode = {}): Runner {
     } else {
       if (mode.failRemove) return { status: 1, stdout: "", stderr: "remove failed" };
       delete table[args[4]!];
+      if (mode.removeAfterWrite) {
+        writeFileSync(claudeJson(), JSON.stringify(doc, null, 2));
+        if (mode.removeAfterWrite === "throw") throw timeout();
+        return { status: 1, stdout: "", stderr: "remove failed after write" };
+      }
     }
     writeFileSync(claudeJson(), JSON.stringify(doc, null, 2));
     return { status: 0, stdout: "", stderr: "" };
@@ -134,6 +141,27 @@ describe("a failed Claude update", () => {
     expect(retried.res.needsYou).toEqual([]);
     expect(json(claudeJson()).mcpServers!.ctx).toEqual({ type: "stdio", command: "npx", args: ["-y", "ctx2"] });
     expect(pendingAddAt(retried.state, LOC)).toEqual([]);
+  });
+
+  it.each([
+    ["exits non-zero", "fail"],
+    ["times out", "throw"],
+  ] as const)("records a pending add when the pre-add remove %s after deleting the entry", async (_label, removeAfterWrite) => {
+    await run(["-y", "ctx"]);
+    const failed = await run(["-y", "ctx2"], { removeAfterWrite });
+    expect(failed.needsYou.map((n) => n.reason_code)).toContain("mcp_failed");
+    expect(json(claudeJson()).mcpServers!.ctx).toBeUndefined();
+    expect(pendingAddAt(loadState(), LOC)).toEqual(["ctx"]);
+
+    const state = loadState();
+    const captured = await capture(device(), policy(["-y", "ctx2"]), { state, checkouts: [], getSecret: async () => null });
+    expect(captured.needsYou.map((n) => n.reason_code)).not.toContain("removed_locally");
+    expect(removedAt(state, LOC)).toEqual([]);
+
+    const retried = await run(["-y", "ctx2"]);
+    expect(retried.res.needsYou).toEqual([]);
+    expect(json(claudeJson()).mcpServers!.ctx).toEqual({ type: "stdio", command: "npx", args: ["-y", "ctx2"] });
+    expect(pendingAddAt(loadState(), LOC)).toEqual([]);
   });
 
   const [ctx, ctx2, zed, zed2] = [server("ctx", ["ctx"]), server("ctx", ["ctx2"]), server("zed", ["zed"]), server("zed", ["zed2"])];
