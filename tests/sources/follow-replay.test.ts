@@ -101,6 +101,40 @@ describe("a followed source when two devices race", { timeout: 60_000 }, () => {
     expect(policyOf(b)).toContain(head);
   });
 
+  it.each<[string, string[], "rolledBack" | "pinned" | "latest", boolean]>([
+    ["--to", ["--to"], "rolledBack", false],
+    ["--no-follow", ["--no-follow"], "pinned", false],
+    ["a plain update, then follows on", [], "latest", true],
+  ])("a deliberate source update (%s) lands over the remote's automatic follow moves", async (_n, flags, pin, follow) => {
+    const fixture = await race();
+    const { up, bare, a, b, reconnect } = fixture;
+    const argv = flags[0] === "--to" ? ["--to", fixture.rolledBack] : flags;
+    expect((await sh(b, "source", "update", "matt", ...argv)).code).toBe(0);
+    for (const body of ["d", "e"]) {
+      const next = up.commit(grilling(body));
+      await syncOn(a);
+      expect(sharedSource(bare)).toMatchObject({ pin: next, follow: true });
+    }
+
+    reconnect();
+    const r = await syncOn(b);
+    expect(r.needsYou.map((n) => n.reason_code)).not.toContain("diverged_clone");
+    expect(sharedSource(bare)).toMatchObject({ pin: pin === "latest" ? up.head() : fixture[pin], follow });
+  });
+
+  it("a deliberate source update parks when the remote moved the pin on purpose after an automatic follow move", async () => {
+    const { up, bare, a, b, reconnect } = await race();
+    expect((await sh(b, "source", "update", "matt", "--no-follow")).code).toBe(0);
+    await syncOn(a);
+    const chosen = up.commit(grilling("d"));
+    expect((await sh(a, "source", "update", "matt", "--to", chosen)).code).toBe(0);
+
+    reconnect();
+    const r = await syncOn(b);
+    expect(r.needsYou.map((n) => n.reason_code)).toContain("diverged_clone");
+    expect(sharedSource(bare)).toMatchObject({ pin: chosen, follow: false });
+  });
+
   it("a source the remote stopped following keeps its pin when another device's follow move would rebase cleanly", async () => {
     const { pinned, head, bare, a, b, reconnect } = await race("apart");
     expect((await syncOn(b)).pushed).toBe(false);

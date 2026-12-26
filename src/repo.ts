@@ -178,8 +178,8 @@ interface LocalCommit {
   moves: FollowMove[];
 }
 
-async function localCommits(repo: string, ref: string): Promise<LocalCommit[]> {
-  const log = (await must(repo, ["log", "--no-show-signature", "--reverse", "--format=%x00%H%n%B", `${ref}..HEAD`])).stdout;
+async function localCommits(repo: string, ref: string, tip = "HEAD"): Promise<LocalCommit[]> {
+  const log = (await must(repo, ["log", "--no-show-signature", "--reverse", "--format=%x00%H%n%B", `${ref}..${tip}`])).stdout;
   return log.split("\0").filter(Boolean).map((entry) => {
     const [sha = "", subject = "", ...body] = entry.split("\n");
     const moves = [...body.join("\n").matchAll(FOLLOW_LINE)].map(([, alias, from, to]) => ({ alias: alias!, from: from!, to: to! }));
@@ -386,7 +386,7 @@ function opsBetween(before: Policy, after: Policy, moves: FollowMove[]): ReplayO
 
 // An entry both sides changed since the merge base cannot be composed, so the replay stops and the device reports the conflict.
 // start is the remote policy before this commit's ops, so an entry a definition op just created still reads as new.
-function applyOp(text: string, op: ReplayOp, start: Policy, library: string[], shipped: string[], kept: FollowMove[]): string {
+function applyOp(text: string, op: ReplayOp, start: Policy, library: string[], shipped: string[], kept: FollowMove[], remoteMoves: FollowMove[]): string {
   const parse = (t: string) => parsePolicy(t, library, sourceSkillNames(t), undefined, shipped);
   const sourceAt = (alias: string): SourceFields | undefined => {
     const def = parse(text).policy.sources[alias];
@@ -463,7 +463,8 @@ function applyOp(text: string, op: ReplayOp, start: Policy, library: string[], s
       const todo = Object.fromEntries(Object.entries(op.set).filter(([k, v]) => {
         const key = k as keyof SourceFields;
         if (canon(current[key]) === canon(v)) return false;
-        if (canon(current[key]) !== canon(op.was[key])) throw new Error(`cannot replay source ${op.alias}: the remote changed ${k} too`);
+        const followed = key === "pin" && remoteMoves.some((m) => m.alias === op.alias && m.from === op.was.pin && m.to === current.pin);
+        if (!followed && canon(current[key]) !== canon(op.was[key])) throw new Error(`cannot replay source ${op.alias}: the remote changed ${k} too`);
         return true;
       }));
       return Object.keys(todo).length ? writeSource(text, op.alias, { ...current, ...todo }) : text;
@@ -533,6 +534,7 @@ async function planReplay(repo: string, ref: string, original: string): Promise<
   }
   const commits = await localCommits(repo, ref);
   if (!commits.length) return null;
+  const remoteMoves = (await localCommits(repo, mb, ref)).reduce<FollowMove[]>((moves, c) => mergeMoves(moves, c.moves), []);
   const remoteText = await show(repo, `${ref}:${POLICY_FILE}`);
   if (remoteText === null) return null;
 
@@ -558,7 +560,7 @@ async function planReplay(repo: string, ref: string, original: string): Promise<
     const start = parse(text).policy;
     for (const op of ops) {
       try {
-        text = applyOp(text, op, start, library, shipped, kept);
+        text = applyOp(text, op, start, library, shipped, kept, remoteMoves);
       } catch {
         return null;
       }
