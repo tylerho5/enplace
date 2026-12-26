@@ -1,8 +1,9 @@
 # Mutations for mutate.py. Each replaces a piece of Model/OutcomeAlgebra.lean with a
 # plausible bug. The `- ` lines must occur exactly once in the model; the `+ ` lines
 # replace them. mutate.py reports the theorems and #guard lines that fail.
-# The production sources are src/output.ts:120-134, src/sync.ts:498-600 and
-# src/commands/change.ts:300-320.
+# The production sources are src/output.ts:155-166, src/sync.ts:712-766, :864-899 and :1292,
+# src/journal.ts:28-35 and src/commands/change.ts:293-310 and :403-433.
+# `filter_and_sublist` is a private `List` lemma with no model definition in it, so it is not a target.
 
 mutation conflict exits 2 instead of 3
 -   | .conflict => 3
@@ -55,3 +56,29 @@ mutation statusOf lets completed work override a conflict
 mutation exitOf ignores the conflict
 -   exitCode { status := statusOf conflict anyApplied, needsYou := needs, plannedExit := 2 }
 +   exitCode { status := statusOf false anyApplied, needsYou := needs, plannedExit := 2 }
+
+mutation the applied ids are read from the failed rows
+- def appliedIds (rows : List Row) : List Nat :=
+-   (rows.filter (fun r => r.state = .applied)).map (fun r => r.itemId)
++ def appliedIds (rows : List Row) : List Nat :=
++   (rows.filter (fun r => r.state = .failed)).map (fun r => r.itemId)
+
+mutation the applied keys are read from the failed rows
+-   (rows.filter (fun r => r.state = .applied)).map Row.key
++   (rows.filter (fun r => r.state = .failed)).map Row.key
+
+mutation a successful write that changed nothing reports applied
+-     { itemId := 0, nativeBefore := before, nativeAfter := before, wanted := wanted, attempted := true, ok := true, state := .unchanged }
++     { itemId := 0, nativeBefore := before, nativeAfter := before, wanted := wanted, attempted := true, ok := true, state := .applied }
+
+mutation a real render appends no journal event
+-   { native := wanted, journal := m.journal + 1 }
++   { native := wanted, journal := m.journal }
+
+mutation a dry run writes the native file
+- def dryRun (m : Machine) (_wanted : Bool) : Machine := m
++ def dryRun (m : Machine) (_wanted : Bool) : Machine := { m with native := _wanted }
+
+mutation a dry run appends a journal event
+- def dryRun (m : Machine) (_wanted : Bool) : Machine := m
++ def dryRun (m : Machine) (_wanted : Bool) : Machine := { m with journal := m.journal + 1 }
