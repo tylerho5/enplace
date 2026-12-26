@@ -10,6 +10,18 @@ describe("git environment", () => {
   it("forces English messages so stderr matching works under any locale", () => {
     expect(gitEnv({ LANG: "de_DE.UTF-8", LC_ALL: "de_DE.UTF-8", LANGUAGE: "de" })).toMatchObject({ LC_ALL: "C", LANGUAGE: "C" });
   });
+
+  it("strips repo-pinning and identity env vars case-insensitively on Windows", () => {
+    const env = gitEnv({ git_dir: "/a", Git_Index_File: "/b", git_work_tree: "/c", git_common_dir: "/d", git_author_name: "x", KEEP: "1" }, true, true, "win32");
+    expect(env).not.toHaveProperty("git_dir");
+    expect(env).not.toHaveProperty("Git_Index_File");
+    expect(env).not.toHaveProperty("git_work_tree");
+    expect(env).not.toHaveProperty("git_common_dir");
+    expect(env).not.toHaveProperty("git_author_name");
+    expect(env.KEEP).toBe("1");
+    expect(gitEnv({ git_index_file: "/b", GIT_INDEX_FILE: "/c" }, true, false, "linux")).toMatchObject({ git_index_file: "/b" });
+    expect(gitEnv({ git_index_file: "/b", GIT_INDEX_FILE: "/c" }, true, false, "linux")).not.toHaveProperty("GIT_INDEX_FILE");
+  });
 });
 
 describe("git binary", () => {

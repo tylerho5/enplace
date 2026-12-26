@@ -1,9 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { trackedStatus, trackedStatusSync } from "../src/fsedit.js";
-import { indexKey, indexView } from "../src/gitindex.js";
+import { clearIndexViews, indexCacheDir, indexKey, indexStamp, indexView } from "../src/gitindex.js";
 import { trackedPaths } from "../src/worktrees.js";
 import { git, tempDir } from "./helpers/git.js";
 
@@ -105,5 +107,58 @@ describe("index view", () => {
     expect(await trackedPaths(repo, [a, u])).toEqual(new Set([a]));
     expect(await trackedStatus(a)).toBe("tracked");
     expect(await trackedStatus(u)).toBe("untracked");
+  });
+
+  it("ignores and replaces an empty or truncated disk cache entry for a non-empty index", async () => {
+    const { repo } = fixture();
+    const idx = join(realpathSync.native(repo), ".git", "index");
+    const stamp = indexStamp(repo)!;
+    const cacheFile = join(indexCacheDir(), createHash("sha256").update(idx).digest("hex"));
+    mkdirSync(dirname(cacheFile), { recursive: true });
+
+    const single = raw(repo, ["ls-files", "-s", "-v", "-z", "--", "a.txt"]).stdout;
+    for (const bad of ["", single.slice(0, -1), single]) {
+      clearIndexViews();
+      writeFileSync(cacheFile, gzipSync(`${stamp}\n${bad}`));
+      const at = await indexView(repo, { save: true });
+      expect(at?.view.entries.has("a.txt")).toBe(true);
+      expect(at?.view.entries.has("sub/b.txt")).toBe(true);
+      expect(await trackedStatus(join(repo, "a.txt"))).toBe("tracked");
+      const healed = gunzipSync(readFileSync(cacheFile)).toString("utf8");
+      expect(healed.startsWith(`${stamp}\n`)).toBe(true);
+      expect(healed.endsWith("\0")).toBe(true);
+      expect(healed).toContain("sub/b.txt\0");
+    }
+  });
+
+  it("caches a legitimately empty index and a conflicted multi-stage index", async () => {
+    const emptyRepo = tempDir();
+    git(emptyRepo, "init", "-q", "-b", "main");
+    write(join(emptyRepo, "a.txt"), "a\n");
+    git(emptyRepo, "add", "a.txt");
+    git(emptyRepo, "rm", "-q", "--cached", "a.txt");
+    clearIndexViews();
+    const emptyAt = await indexView(emptyRepo, { save: true });
+    expect(emptyAt?.view.entries.size).toBe(0);
+    clearIndexViews();
+    expect((await indexView(emptyRepo))?.view.entries.size).toBe(0);
+
+    const conflictRepo = tempDir();
+    git(conflictRepo, "init", "-q", "-b", "main");
+    write(join(conflictRepo, "x.txt"), "base\n");
+    git(conflictRepo, "add", "x.txt");
+    git(conflictRepo, "commit", "-q", "-m", "base");
+    git(conflictRepo, "checkout", "-q", "-b", "side");
+    write(join(conflictRepo, "x.txt"), "side\n");
+    git(conflictRepo, "commit", "-aq", "-m", "side");
+    git(conflictRepo, "checkout", "-q", "main");
+    write(join(conflictRepo, "x.txt"), "main\n");
+    git(conflictRepo, "commit", "-aq", "-m", "main");
+    raw(conflictRepo, ["merge", "side"]);
+    clearIndexViews();
+    const conflicted = await indexView(conflictRepo, { save: true });
+    expect(conflicted?.view.entries.has("x.txt")).toBe(true);
+    clearIndexViews();
+    expect((await indexView(conflictRepo))?.view.entries.has("x.txt")).toBe(true);
   });
 });
