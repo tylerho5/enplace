@@ -5,7 +5,9 @@
 #
 # Every property the matrix checks has a mutation here: TypeOK,
 # AppliedNeedsWrite, FailedKeepsBefore, JournalOnce (twice: an event for a failed
-# row, and a doubled event), ConflictPrecedence, CompletedWorkRetained,
+# row, and a doubled event), ConflictPrecedence, CompletedWorkRetained (twice:
+# rows erased at the end, and a withdrawal that takes more than the dropped
+# follow move's row), WithdrawnReported, EarlyRendersNothing, RefusedDoesNothing,
 # ExitAgrees and ReadOnlyNoMutation. Reach checks have no truth value to plant a
 # bug against, so they carry none.
 
@@ -17,7 +19,7 @@ only run-
 +                   /\ row' = [row EXCEPT ![d] = "partial"]
 
 mutation a failed write still reports the row as applied
-# sync.ts:614-615 pushes an applied effect row on the way past a failed
+# the render loop pushes an applied effect row on the way past a failed
 # destination, so the journal and the effect list call the write a success
 detects AppliedNeedsWrite
 only run-
@@ -25,7 +27,7 @@ only run-
 +                   /\ row' = [row EXCEPT ![d] = "applied"]
 
 mutation a destination that already matched is reported as an applied change
-# the no-write-needed branch of Write (src/sync.ts:546, 610 push "unchanged"
+# the no-write-needed branch of Write (the render loops push "unchanged"
 # there) claims a write landed for a destination whose before state was Want
 # already, so Changed reports work that never happened
 detects AppliedNeedsWrite
@@ -34,7 +36,7 @@ only run-unchanged
 +                   /\ row' = [row EXCEPT ![d] = "applied"]
 
 mutation a failed row reports after = want instead of the state it keeps
-# refineConfig (change.ts:420-437) is what keeps before = after; without it the
+# refineConfig (change.ts:403-435) is what keeps before = after; without it the
 # row claims the destination reached what it wants
 detects FailedKeepsBefore
 only run-
@@ -42,7 +44,7 @@ only run-
 +                   /\ native' = [native EXCEPT ![d] = Want]
 
 mutation the journal records an event for a failed write
-# finish() filters on state != "unchanged" (sync.ts:860-866), so a failed row
+# finish() filters on state != "unchanged" (sync.ts:1292), so a failed row
 # that was left at "applied" is journaled as a completed change
 detects JournalOnce
 only run-
@@ -57,19 +59,19 @@ only run-
 +               /\ journal' = Append(Append(journal, d), d)
 
 mutation finish lets applied work override an outstanding conflict
-# sync.ts:873 and change.ts:484 make a DEDUPED need win over completed work
+# sync.ts:1318 and change.ts:482 make a DEDUPED need win over completed work
 detects ConflictPrecedence
 only run-
-- Outcome == IF Conflict \/ "conflict" \in needs THEN "conflict"
--            ELSE IF AppliedRows # {} THEN "applied"
+- Outcome == IF "conflict" \in needs THEN "conflict"
+-            ELSE IF Changed THEN "applied"
 -            ELSE "no_change"
-+ Outcome == IF AppliedRows # {} THEN "applied"
-+            ELSE IF Conflict \/ "conflict" \in needs THEN "conflict"
++ Outcome == IF Changed THEN "applied"
++            ELSE IF "conflict" \in needs THEN "conflict"
 +            ELSE "no_change"
 
 mutation a stage that fails after the render erases the rows already applied
-# a cleanup path that empties out.effect when a later stage records a need,
-# against docs/cli-messages.md:32, "keep completed stages in a partial result"
+# a cleanup path that empties out.effect when a later stage records a need;
+# stage() leaves earlier rows alone when a later stage fails (sync.ts:343-346)
 detects CompletedWorkRetained
 only run-
 -           /\ UNCHANGED <<native, attempt, row, journal, needs, stage>>
@@ -77,7 +79,7 @@ only run-
 +           /\ UNCHANGED <<native, attempt, journal, needs, stage>>
 
 mutation finish derives the exit code from completed rows, not from the result
-# exitCode() is a switch on status (output.ts:123-135); this computes a code
+# exitCode() is a switch on status (output.ts:155-166); this computes a code
 # from the effect rows instead, so a partial failure exits 0
 detects ExitAgrees
 only run-
@@ -85,7 +87,7 @@ only run-
 +           /\ exit' = IF AppliedRows # {} THEN 0 ELSE 1
 
 mutation a dry run writes the native config anyway
-# the dry-run path is read-only (status.ts:297-300, output.ts planned); this one
+# the dry-run path is read-only (status.ts:384-512, output.ts planned); this one
 # writes Want to the destination and still reports a planned row
 detects ReadOnlyNoMutation
 only dry-
@@ -93,10 +95,46 @@ only dry-
 -              /\ Dryrun
 -              /\ row[d] = "none"
 -              /\ row' = [row EXCEPT ![d] = "planned"]
--              /\ UNCHANGED <<native, attempt, journal, needs, stage, status, exit, pc>>
+-              /\ UNCHANGED <<native, attempt, journal, needs, stage, status, exit, pc, extras>>
 + DryRun(d) == /\ pc = "render"
 +              /\ Dryrun
 +              /\ row[d] = "none"
 +              /\ row' = [row EXCEPT ![d] = "planned"]
 +              /\ native' = [native EXCEPT ![d] = Want]
-+              /\ UNCHANGED <<attempt, journal, needs, stage, status, exit, pc>>
++              /\ UNCHANGED <<attempt, journal, needs, stage, status, exit, pc, extras>>
+
+mutation withdrawing a dropped follow move also drops the captured row
+# sync.ts:679-680 filters out only the source_follow change and the source-layer
+# row of each dropped move. A filter on "not config" instead takes the capture
+# stage's rows with it, and the run no longer reports work it did and committed.
+detects CompletedWorkRetained
+only run-follow-dropped
+-                 /\ capRow' = capRow
++                 /\ capRow' = IF Withdraws THEN "none" ELSE capRow
+
+mutation a dropped follow move is withdrawn without a word
+# droppedFollows (sync.ts:645) reports source_follow_dropped for each move the
+# integrated remote no longer has. Without it the row vanishes from the result
+# and nothing tells the user the source stopped following.
+detects WithdrawnReported
+only run-follow-dropped
+- DroppedNeeds == IF Withdraws THEN {"follow_dropped"} ELSE {}
++ DroppedNeeds == {}
+
+mutation a run that should end after its commit renders anyway
+# sync.ts:690 returns before the render when the policy was edited by hand during
+# the sync, because the render would use the policy read earlier; 651 and 667
+# return for an unreadable or invalid policy.
+detects EarlyRendersNothing
+only early-commit
+- AfterCommit == IF EndsAtCommit THEN "journal" ELSE "render"
++ AfterCommit == "render"
+
+mutation a sync that finds the lock held pulls before it gives up
+# sync.ts:311-312 returns skippedResult without entering runSync. A pull under
+# another sync's lock is a second writer in the clone.
+detects RefusedDoesNothing
+only lock-held
+-            /\ UNCHANGED <<native, attempt, row, journal, needs, stage, extras>>
++            /\ stage' = MarkDone("pull")
++            /\ UNCHANGED <<native, attempt, row, journal, needs, extras>>
