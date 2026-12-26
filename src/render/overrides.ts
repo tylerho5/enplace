@@ -18,8 +18,7 @@ import { blobText, indexedText } from "../gitindex.js";
 import { adoptOverlay, lostOverlay, OverlayBusyError, OverlayHandEditedError, overlayGate, overlayWriter, parkedReason, type Lost } from "../overlay.js";
 import { saveState, type State } from "../state.js";
 import { mcpLocation, ownedAt } from "../surfaces.js";
-import { gitPath } from "../worktrees.js";
-import { fallbackLinks, inside, realish, repoSkillFolders, writeExclude, type ExcludeAction } from "./links.js";
+import { fallbackLinks, inside, realish, repoSkillFolders, excludeAction, writeExclude, type ExcludeAction } from "./links.js";
 import type { RenderOutcome } from "./outcome.js";
 import { pluginSkills, pluginStates, type PluginStates } from "./plugin-state.js";
 
@@ -403,7 +402,7 @@ export async function planOverrides(
   }
 
   if (sawJson && co.worktrees.length) {
-    plan.actions.push({ kind: "exclude", file: await gitPath(co.path, "info/exclude"), worktrees: co.worktrees, paths: jsonFiles });
+    plan.actions.push(await excludeAction(co, jsonFiles));
   }
   return plan;
 }

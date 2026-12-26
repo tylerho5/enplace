@@ -594,6 +594,29 @@ search_roots = []
     const second = await sync({ scope, quiet: false }, a.deps({ cwd: repo }));
     expect(second.needsYou.some((n) => n.reason_code === "pi_approval")).toBe(false);
   });
+
+  it.each(["added", "removed"] as const)("renders a recorded checkout's worktrees as they are after the fetch, when one is %s during it", async (change) => {
+    const a = device("a", remote(`[mcp.demo]\ncommand = "demo"\nrepos = ["github.com/o/r"]\n`));
+    const repo = join(root, "code/r");
+    const wt = join(root, "code/r-side");
+    mkdirSync(repo, { recursive: true });
+    git(repo, "init", "-q", "-b", "main");
+    git(repo, "-c", "user.name=s", "-c", "user.email=s@example.com", "commit", "-q", "--allow-empty", "-m", "seed");
+    git(repo, "remote", "add", "origin", "git@github.com:o/r.git");
+    if (change === "removed") git(repo, "worktree", "add", "-q", "--detach", wt);
+    a.use();
+    await sync({ scope: "here", quiet: true }, a.deps({ cwd: repo }));
+
+    const sh = (p: string) => `'${p.replace(/\\/g, "/").replace(/'/g, "'\\''")}'`;
+    const script = join(root, "worktree-during-fetch.sh");
+    const op = change === "added" ? `add -q --detach ${sh(wt)}` : `remove --force ${sh(wt)}`;
+    writeFileSync(script, `git -C ${sh(repo)} worktree ${op} >&2\ngit config --file ${sh(join(a.clone, ".git", "config"))} --unset remote.origin.uploadpack\nexec git upload-pack "$@"\n`);
+    git(a.clone, "config", "remote.origin.uploadpack", `sh ${sh(script)}`);
+
+    const r = await sync({ scope: "all", quiet: true }, a.deps());
+    expect(existsSync(join(wt, ".pi/mcp-adapter.json"))).toBe(change === "added");
+    expect(r.needsYou.filter((n) => n.reason_code === "tracked_check_failed")).toEqual([]);
+  });
 });
 
 describe("git hooks", () => {

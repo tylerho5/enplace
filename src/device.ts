@@ -114,6 +114,7 @@ export function withTriggers(text: string, t: Triggers): string {
 }
 
 export interface Checkout {
+  excludeFile?: string;
   path: string;
   identity: string | null;
   worktrees: string[];
@@ -187,7 +188,7 @@ export async function checkoutAt(dir: string): Promise<Checkout> {
   return { path: worktrees[0] ?? realpathSync(dir), identity: await repoIdentity(dir), worktrees };
 }
 
-export async function discoverCheckouts(device: Device, depth = 3): Promise<Checkout[]> {
+export async function discoverCheckouts(device: Device, depth = 3, known: Checkout[] = []): Promise<Checkout[]> {
   const found = new Set<string>();
   const walk = (dir: string, level: number) => {
     const git = join(dir, ".git");
@@ -205,5 +206,5 @@ export async function discoverCheckouts(device: Device, depth = 3): Promise<Chec
     for (const e of entries) if (e.isDirectory() && !SKIP(e.name)) walk(join(dir, e.name), level + 1);
   };
   for (const root of device.searchRoots) walk(root, 0);
-  return Promise.all([...found].sort().map(checkoutAt));
+  return Promise.all([...found].sort().map((dir) => known.find((c) => c.path === dir) ?? checkoutAt(dir)));
 }

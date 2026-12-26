@@ -236,16 +236,24 @@ const isHome = (dir: string) => samePath(realOr(dir), realOr(homedir()));
 
 
 // Scope all renders the search_roots checkouts plus the starting checkout and every recorded one still on disk with its origin.
-export async function scopeCheckouts(ctx: Pick<Ctx, "opts" | "cwd">, device: Device, state: State, notes: Unchanged[]): Promise<{ scoped: Device; here: Checkout | null; needsYou: NeedsYou[] }> {
+export async function scopeCheckouts(ctx: Pick<Ctx, "opts" | "cwd">, device: Device, state: State, notes: Unchanged[]): Promise<{ scoped: Device; here: Checkout | null; resolved: Checkout[]; needsYou: NeedsYou[] }> {
   const needsYou: NeedsYou[] = [];
+  const resolved: Checkout[] = [];
+  // A linked worktree can have its own origin, so only a lookup made in the main checkout is reused.
+  const keep = (c: Checkout | null, from: string) => {
+    if (c?.path === from) resolved.push(c);
+    return c;
+  };
   if (ctx.opts.scope === "all") {
     const usable = (c: Checkout | null, identity = c?.identity) =>
       c?.identity && c.identity === identity && c.worktrees.length > 0 && !c.worktrees.some(isHome) ? c : null;
-    const here = usable(ctx.opts.withCwd ? await checkoutAt(ctx.cwd).catch(() => null) : null);
+    const lookups = new Map<string, Promise<Checkout>>();
+    const lookUp = (path: string) => lookups.get(path) ?? lookups.set(path, checkoutAt(path)).get(path)!;
+    const here = keep(usable(ctx.opts.withCwd ? await lookUp(ctx.cwd).catch(() => null) : null), ctx.cwd);
     const seen = await Promise.all(seenCheckouts(state).map(async ([identity, path]) => {
       if (!existsSync(path)) return null;
       try {
-        return usable(await checkoutAt(path), identity);
+        return keep(usable(await lookUp(path), identity), path);
       } catch (e) {
         needsYou.push({
           reason_code: "checkout_unreadable", scope: `repo:${identity}`,
@@ -255,20 +263,21 @@ export async function scopeCheckouts(ctx: Pick<Ctx, "opts" | "cwd">, device: Dev
       }
     }));
     const extra = [...new Set([here, ...seen].flatMap((c) => (c ? [c.path] : [])))].filter((p) => !device.searchRoots.includes(p));
-    return { scoped: extra.length ? { ...device, searchRoots: [...device.searchRoots, ...extra] } : device, here, needsYou };
+    return { scoped: extra.length ? { ...device, searchRoots: [...device.searchRoots, ...extra] } : device, here, resolved, needsYou };
   }
   const here = await checkoutAt(ctx.cwd).catch(() => null);
   if (!here || here.worktrees.length === 0) {
     notes.push(note("cwd_not_repo", `${ctx.cwd} is not a git checkout; synced user scope only`));
-    return { scoped: { ...device, searchRoots: [] }, here: null, needsYou };
+    return { scoped: { ...device, searchRoots: [] }, here: null, resolved, needsYou };
   }
-  return { scoped: { ...device, searchRoots: [here.path] }, here, needsYou };
+  keep(here, ctx.cwd);
+  return { scoped: { ...device, searchRoots: [here.path] }, here, resolved, needsYou };
 }
 
 // What a dry run and status plan against: the scoped device and the checkouts found under it, as sync renders them.
 export async function planningInputs(ctx: Pick<Ctx, "opts" | "cwd">, device: Device, state: State, notes: Unchanged[]) {
-  const { scoped, here, needsYou } = await scopeCheckouts(ctx, device, state, notes);
-  const checkouts = await discoverCheckouts(scoped);
+  const { scoped, here, resolved, needsYou } = await scopeCheckouts(ctx, device, state, notes);
+  const checkouts = await discoverCheckouts(scoped, undefined, resolved);
   await warmIndexViews(checkouts.flatMap((c) => c.worktrees));
   dropReplaced(state, checkouts.flatMap((c) => c.worktrees));
   return { scoped, here, needsYou, checkouts };
@@ -347,13 +356,6 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     out.needsYou.push({ reason_code: "state_unreadable", action: `Could not read the ownership state (${safeMessage(e)}); fix it, then sync again.` });
     return finish(ctx, device, out, notes, undefined, false, "state_unreadable");
   }
-  const { scoped, here, needsYou: unreadable } = await scopeCheckouts(ctx, device, state, notes);
-  out.needsYou.push(...unreadable);
-  if (here?.identity) {
-    state.keys[`seen:${here.identity}`] = JSON.stringify({ path: here.path, lastSeen: ctx.now().toISOString() });
-    storeNote(out, saveState(state));
-  }
-
   const headBefore = await git(repo, ["rev-parse", "HEAD"]);
   let pulled = await stage("pull", () => pull(repo, { signal: ctx.deps.signal }));
   if (stopped()) {
@@ -396,7 +398,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   if (stopped()) return finish(ctx, device, out, notes, pullState, false, "watcher_stopped");
   if (pullState && pullState !== "dirty") storeNote(out, clearOwnEdits(state));
   if (pullState === "ok" || pullState === "ahead") {
-    const up = await upstreamRef(repo);
+    const up = headBefore === pulled?.caughtUpAt ? null : await upstreamRef(repo);
     if (headBefore && up && (await git(repo, ["merge-base", "--is-ancestor", up, "HEAD"])) !== null) {
       out.counts.pulled_commits = await countRange(repo, [`${headBefore}..${up}`]);
       if (out.counts.pulled_commits) out.needsYou.push(...(await droppedFollows(repo, headBefore, up)));
@@ -432,6 +434,12 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     out.needsYou.push({ reason_code: "source_fetch_failed", action: `Could not refresh the sources (${safeMessage(e)}); fix it, then sync again.` });
   }
   if (stopped()) return finish(ctx, device, out, notes, pullState, false, "watcher_stopped");
+  const { scoped, here, resolved, needsYou: unreadable } = await scopeCheckouts(ctx, device, state, notes);
+  out.needsYou.push(...unreadable);
+  if (here?.identity) {
+    state.keys[`seen:${here.identity}`] = JSON.stringify({ path: here.path, lastSeen: ctx.now().toISOString() });
+    storeNote(out, saveState(state));
+  }
   const initial = parseWithFallback(repo, text);
   if (!initial.ok) {
     out.needsYou.push({ reason_code: "policy_invalid", action: `${POLICY_FILE} has errors (${initial.error}); fix it, then sync again.` });
@@ -450,7 +458,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   let agents = activeAgents(policy).filter((a) => registry[a]);
   let checkouts: Checkout[];
   try {
-    checkouts = await discoverCheckouts(scoped);
+    checkouts = await discoverCheckouts(scoped, undefined, resolved);
     await warmIndexViews(checkouts.flatMap((c) => c.worktrees), { save: true });
   } catch (e) {
     out.needsYou.push({ reason_code: "discovery_failed", action: `Could not list the checkouts under ${scoped.searchRoots.join(", ")} (${safeMessage(e)}); sync stopped before capture and rendering.` });
@@ -682,7 +690,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   if (stopped()) return finish(ctx, device, out, notes, pullState, false, "watcher_stopped");
   if (triggersOf(device).gitHooks) {
     try {
-      const rooted = scoped === device ? checkouts : await discoverCheckouts(device);
+      const rooted = scoped === device ? checkouts : await discoverCheckouts(device, undefined, checkouts);
       renderNeeds.push(...await ensureGitHooks(checkouts.filter((c) => rooted.some((r) => r.path === c.path)).map((c) => c.path), ctx.launch));
     } catch (e) {
       renderNeeds.push({ reason_code: "git_hook_failed", action: `Could not check the ${NAME} post-checkout hooks (${safeMessage(e)}); run ${NAME} install-device again.` });

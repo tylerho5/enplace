@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { checkoutAt, type Device } from "../src/device.js";
@@ -8,7 +8,7 @@ import { planLinks } from "../src/render/links.js";
 import { planMcp } from "../src/render/mcp.js";
 import { planOverrides } from "../src/render/overrides.js";
 import { planSync } from "../src/status.js";
-import { loadState } from "../src/state.js";
+import { loadState, saveState } from "../src/state.js";
 import { git, tempDir } from "./helpers/git.js";
 import { makeUpstream } from "./helpers/upstream.js";
 
@@ -62,6 +62,25 @@ describe("git processes per sync", () => {
     expect(plan.status).toBe("planned");
     expect(plan.effect.some((e) => e.scope === "repo:github.com/o/app")).toBe(true);
     expect(started(trace).get("worktree")).toBe(1);
+  });
+
+  it.each([false, true])("looks up a recorded checkout once, when the sync starts in it: %s", async (withCwd) => {
+    const repo = join(home, "code/app");
+    git(home, "clone", "-q", makeUpstream({ "README.md": "app" }).bare, repo);
+    git(repo, "config", "remote.origin.url", "git@github.com:o/app.git");
+    write(join(home, ".config/enplace/device.toml"), 'device = "t"\nrepo = "~/lib"\nsearch_roots = []\n');
+    write(join(home, "lib/enplace.toml"), POLICY);
+    write(join(home, "lib/pr/SKILL.md"), "pr\n");
+    const cwd = realpathSync(repo);
+    const state = loadState();
+    state.keys["seen:github.com/o/app"] = JSON.stringify({ path: cwd });
+    saveState(state);
+    const trace = join(home, "trace.json");
+    process.env.GIT_TRACE2_EVENT = trace;
+    const plan = await planSync({ getSecret: async () => null, cwd }, { scope: "all", withCwd });
+    expect(plan.effect.some((e) => e.scope === "repo:github.com/o/app")).toBe(true);
+    expect(started(trace).get("worktree")).toBe(1);
+    expect(started(trace).get("config")).toBe(1);
   });
 
   it("reuses unchanged indexes between runs and reads a changed worktree from Git", async () => {

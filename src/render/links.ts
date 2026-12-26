@@ -47,6 +47,11 @@ export interface ExcludeAction {
   paths: string[];
 }
 
+export async function excludeAction(co: Checkout, paths: string[]): Promise<ExcludeAction> {
+  co.excludeFile ??= await gitPath(co.path, "info/exclude");
+  return { kind: "exclude", file: co.excludeFile, worktrees: co.worktrees, paths };
+}
+
 export type Action = LinkAction | UnlinkAction | ExcludeAction;
 
 export interface LinkPlan {
@@ -604,7 +609,7 @@ export async function planLinks(
       continue;
     }
     if (co.worktrees.length) {
-      plan.actions.push({ kind: "exclude", file: await gitPath(co.path, "info/exclude"), worktrees: co.worktrees, paths: [] });
+      plan.actions.push(await excludeAction(co, []));
     }
   }
 
