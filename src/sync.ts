@@ -356,13 +356,6 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     out.needsYou.push({ reason_code: "state_unreadable", action: `Could not read the ownership state (${safeMessage(e)}); fix it, then sync again.` });
     return finish(ctx, device, out, notes, undefined, false, "state_unreadable");
   }
-  const { scoped, here, resolved, needsYou: unreadable } = await scopeCheckouts(ctx, device, state, notes);
-  out.needsYou.push(...unreadable);
-  if (here?.identity) {
-    state.keys[`seen:${here.identity}`] = JSON.stringify({ path: here.path, lastSeen: ctx.now().toISOString() });
-    storeNote(out, saveState(state));
-  }
-
   const headBefore = await git(repo, ["rev-parse", "HEAD"]);
   let pulled = await stage("pull", () => pull(repo, { signal: ctx.deps.signal }));
   if (stopped()) {
@@ -441,6 +434,12 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     out.needsYou.push({ reason_code: "source_fetch_failed", action: `Could not refresh the sources (${safeMessage(e)}); fix it, then sync again.` });
   }
   if (stopped()) return finish(ctx, device, out, notes, pullState, false, "watcher_stopped");
+  const { scoped, here, resolved, needsYou: unreadable } = await scopeCheckouts(ctx, device, state, notes);
+  out.needsYou.push(...unreadable);
+  if (here?.identity) {
+    state.keys[`seen:${here.identity}`] = JSON.stringify({ path: here.path, lastSeen: ctx.now().toISOString() });
+    storeNote(out, saveState(state));
+  }
   const initial = parseWithFallback(repo, text);
   if (!initial.ok) {
     out.needsYou.push({ reason_code: "policy_invalid", action: `${POLICY_FILE} has errors (${initial.error}); fix it, then sync again.` });
