@@ -90,16 +90,13 @@ run ignored | Names={s1,s2} FailBudget=1 ThrowBudget=0 HoldBudget=1 OwnedAtStart
 run strip | Names={s1,s2} FailBudget=1 ThrowBudget=0 HoldBudget=1 OwnedAtStart={s1} Ignored={} RestoreBudget=0 HandAddBudget=1
 
 #@ smoke
-# Smoke tier: one run per block above, the smallest that still exercises it (one failed CLI call on one name),
-# plus one restored removal.
+# Smoke tier: one run per block above, the smallest that still exercises it (one failed CLI call on one name).
 # verify:formal runs this section by default and the section above with --full.
 spec ClaudeRetry.tla
 check INVARIANTS TypeOK NoAddOverPresent NoRecordWhilePresent AbsenceAttributed OwnAbsenceNotRecorded
 check INVARIANTS PolicyUntouched IgnoredLeftAlone NoStripWhileHeld MarkerClearedOnSight NoMarkedHold NoReAddUserRemoval
 reach PendingMarker | one-failure
-reach RestoredAfterRemoval | restore
 run one-failure | Names={s1} FailBudget=1 ThrowBudget=0 HoldBudget=0 OwnedAtStart={s1} Ignored={} RestoreBudget=0 HandAddBudget=0
-run restore | Names={s1} FailBudget=1 ThrowBudget=0 HoldBudget=1 OwnedAtStart={s1} Ignored={} RestoreBudget=1 HandAddBudget=0
 spec ClaudeRetry.tla
 check PROPERTIES RunsFinish Restored MarkedRestored RemovalRecorded
 run one-failure | Names={s1} FailBudget=1 ThrowBudget=0 HoldBudget=0 OwnedAtStart={s1} Ignored={} RestoreBudget=0 HandAddBudget=0

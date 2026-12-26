@@ -76,9 +76,7 @@ run change-two-removals | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d1,c2
 spec ConnectorConvergence.tla
 check INVARIANTS TypeOK WritesOwnOnly NoWriteOnFailure NoChurn RecordsOwn LegacyStays
 reach WroteBesideAnother | stable-two-devices
-reach RemovalRecorded | change-one-removal
 run stable-two-devices | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d2,c2}} CommittedAtStart={} LegacyAtStart=FALSE QueryBudget=1 Changes=0
-run change-one-removal | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d2,c2}} CommittedAtStart={} LegacyAtStart=FALSE QueryBudget=1 Changes=1
 spec ConnectorConvergence.tla
 check PROPERTIES CommitsStop Converges
 run change-one-removal | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d2,c2}} CommittedAtStart={} LegacyAtStart=FALSE QueryBudget=1 Changes=1

@@ -69,8 +69,7 @@ run dry-planned-one | Destinations={d1,d2} FailAt={} Want="enabled" Mode="dryrun
 run dry-planned-two | Destinations={d1,d2} FailAt={} Want="enabled" Mode="dryrun" Conflict=FALSE Enabled0={} PlannedExit=2 LockHeld=TRUE EarlyAt="start" EarlyNeed=TRUE Follow=FALSE FollowDropped=FALSE Captures=FALSE
 
 #@ smoke
-# Smoke tier: one run per block above, the smallest that still exercises it (two destinations, one failing),
-# plus one withdrawn follow move and one early exit.
+# Smoke tier: one run per block above, the smallest that still exercises it (two destinations, one failing).
 # verify:formal runs this section by default and the section above with --full.
 spec ResultAggregation.tla
 check INVARIANTS TypeOK AppliedNeedsWrite FailedKeepsBefore JournalOnce ExitAgrees ReadOnlyNoMutation
@@ -78,7 +77,3 @@ check INVARIANTS WithdrawnReported EarlyRendersNothing RefusedDoesNothing
 check PROPERTIES ConflictPrecedence CompletedWorkRetained
 reach ReachPartialOutcome | run-one
 run run-one | Destinations={d1,d2} FailAt={d1} Want="enabled" Mode="run" Conflict=FALSE Enabled0={} PlannedExit=0 LockHeld=FALSE EarlyAt="none" EarlyNeed=FALSE Follow=FALSE FollowDropped=FALSE Captures=FALSE
-reach ReachWithdrawn | run-follow-dropped
-run run-follow-dropped | Destinations={d1,d2} FailAt={} Want="enabled" Mode="run" Conflict=FALSE Enabled0={} PlannedExit=0 LockHeld=FALSE EarlyAt="none" EarlyNeed=FALSE Follow=TRUE FollowDropped=TRUE Captures=TRUE
-reach ReachEarlyKept | early-commit
-run early-commit | Destinations={d1,d2} FailAt={} Want="enabled" Mode="run" Conflict=FALSE Enabled0={} PlannedExit=0 LockHeld=FALSE EarlyAt="commit" EarlyNeed=TRUE Follow=TRUE FollowDropped=TRUE Captures=TRUE

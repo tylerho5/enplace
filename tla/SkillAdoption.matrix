@@ -110,8 +110,7 @@ run no-link-back | CrossDevice=FALSE Fail={"stateRead","link","ownSave"} CrashAt
 run no-link-back-edited | CrossDevice=TRUE Fail={} CrashAt={} Races={"policyEdit"} TrackedSource="untracked" TwoSkills=FALSE WantsLink=FALSE
 
 #@ smoke
-# Smoke tier: one run per block above, the smallest that still exercises it (one adoption, one failing step),
-# plus one policy edit during the run.
+# Smoke tier: one run per block above, the smallest that still exercises it (one adoption, one failing step).
 # verify:formal runs this section by default and the section above with --full.
 spec SkillAdoption.tla
 check INVARIANTS TypeOK NoBothCopiesLost CopyVerifiedBeforeSourceRemoval
@@ -120,6 +119,4 @@ check INVARIANTS OwnershipMatchesNative RollbackRestores PolicyMatchesDisk
 check INVARIANTS OwnershipPersistsOrReports StateReadFirst
 check PROPERTIES PolicyEditKept
 reach RollbackWindow | rollback-ok
-reach PolicyChangeBackedOut | policy-edited
 run rollback-ok | CrossDevice=FALSE Fail={"policyWrite"} CrashAt={} Races={} TrackedSource="untracked" TwoSkills=FALSE WantsLink=TRUE
-run policy-edited | CrossDevice=FALSE Fail={} CrashAt={} Races={"policyEdit"} TrackedSource="untracked" TwoSkills=FALSE WantsLink=TRUE

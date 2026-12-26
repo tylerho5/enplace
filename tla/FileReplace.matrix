@@ -142,8 +142,7 @@ run live-win-store | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Sh
 run live-policy | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="policy" GuardVerdict="tracked" AdvWrites=1 Fails={} CrashBudget=0 Overlay=FALSE RenameRetries=1
 
 #@ smoke
-# Smoke tier: one run per block above, the smallest that still exercises it (one adversary write on one file),
-# plus the device store's skip and one retried rename.
+# Smoke tier: one run per block above, the smallest that still exercises it (one adversary write on one file).
 # verify:formal runs this section by default and the section above with --full.
 spec FileReplace.tla
 check INVARIANTS TypeOK AtomicContent NoLostUpdate TrackedNeverWritten UnknownNeverWritten OverlayOnlyFlagged HandEditKept
@@ -152,11 +151,7 @@ reach RereadMismatch | adv-one
 reach AdvBeforeRead | adv-one
 reach AdvDuringRead | adv-one
 reach AdvAfterPublish | adv-one
-reach StoreSkipped | store-skip
-reach RetryAbandoned | win-adv
 run adv-one | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=1 Fails={} CrashBudget=0 Overlay=FALSE RenameRetries=0
-run store-skip | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="store" GuardVerdict="untracked" AdvWrites=1 Fails={} CrashBudget=0 Overlay=FALSE RenameRetries=0
-run win-adv | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=1 Fails={} CrashBudget=0 Overlay=FALSE RenameRetries=1
 spec FileReplace.tla
 check PROPERTIES BoundedRetry
 run live-no-failure | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=0 Fails={} CrashBudget=0 Overlay=FALSE RenameRetries=0
