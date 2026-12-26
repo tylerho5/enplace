@@ -463,8 +463,7 @@ function applyOp(text: string, op: ReplayOp, start: Policy, library: string[], s
       const todo = Object.fromEntries(Object.entries(op.set).filter(([k, v]) => {
         const key = k as keyof SourceFields;
         if (canon(current[key]) === canon(v)) return false;
-        // A deliberate update of pin and follow replays over the remote's own move.
-        if (key !== "pin" && key !== "follow" && canon(current[key]) !== canon(op.was[key])) throw new Error(`cannot replay source ${op.alias}: the remote changed ${k} too`);
+        if (canon(current[key]) !== canon(op.was[key])) throw new Error(`cannot replay source ${op.alias}: the remote changed ${k} too`);
         return true;
       }));
       return Object.keys(todo).length ? writeSource(text, op.alias, { ...current, ...todo }) : text;

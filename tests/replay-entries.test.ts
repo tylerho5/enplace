@@ -84,6 +84,9 @@ it("an entry both sides changed parks the device and leaves both files as they a
 
 // Appends at both ends, so git cannot rebase the other clone's edit and pull has to replay it.
 const conflicting = (t: string) => `# remote\n${t}# remote\n`;
+const [PIN, MINE, THEIRS] = ["a", "b", "c"].map((c) => c.repeat(40)) as [string, string, string];
+const source = (pin: string, keys = "") => `[sources.lib]\nrepo = "https://example.com/o/lib"\n${keys}pin = "${pin}"\n`;
+const FOLLOW = "follow = true\n";
 const HOOK = `${SEED}[hook.fmt]\nevent = "after_tool"\ncommand = "fmt"\n`;
 
 it.each<[string, string, (t: string) => string, (t: string) => string, Record<string, unknown>]>([
@@ -104,6 +107,17 @@ it.each<[string, string, (t: string) => string, (t: string) => string, Record<st
   const { policy, errors } = parsePolicy(readFileSync(file(b), "utf8"), []);
   expect(errors).toEqual([]);
   expect(policy.agents).toEqual(agents);
+}, 30_000);
+
+it("replay lands a source pin beside the remote's edit of another field", async () => {
+  const root = tempDir();
+  const { a, b } = pair(root, source(PIN));
+  edit(a, () => source(PIN, 'ref = "dev"\n'), "remote edit");
+  edit(b, () => source(MINE), "local edit");
+  git(a, "push", "-q");
+
+  expect((await pull(b)).state).toBe("ahead");
+  expect(parsePolicy(readFileSync(file(b), "utf8"), []).policy.sources.lib).toMatchObject({ pin: MINE, ref: "dev", follow: false });
 }, 30_000);
 
 it("replay lands a local hook removal", async () => {
@@ -129,6 +143,10 @@ it.each<[string, string, (t: string) => string, (t: string) => string]>([
   ["a changed hook", HOOK, (t) => t.replace('command = "fmt"', 'command = "fmt2"'), conflicting],
   ["a hook removal the remote's edit conflicts with", HOOK, (t) => setReach(t, "hook:fmt", null), (t) => t.replace('command = "fmt"', 'command = "fmt2"')],
   ["a dashboard hub", SEED, (t) => `${t}[dashboard]\nhub = "a"\nurl = "http://a:4000"\n`, conflicting],
+  ["a source pin the remote set to another commit", source(PIN), () => source(MINE), () => source(THEIRS)],
+  ["a source pin the remote rolled back and stopped following", source(PIN, FOLLOW), () => source(MINE, FOLLOW), () => source(THEIRS)],
+  ["a source pin when the remote stopped following", source(PIN, FOLLOW), () => source(MINE, FOLLOW), () => source(PIN)],
+  ["a source follow the remote answered with another pin", source(PIN), () => source(PIN, FOLLOW), () => source(THEIRS)],
   ["a min_version", SEED, (t) => `min_version = "0.1.0"\n${t}`, conflicting],
   ["a min_version beside an entry edit", SEED, (t) => `min_version = "0.1.0"\n${setReach(t, "plugin:two", nowhere())}`, conflicting],
 ])("replay parks the device instead of dropping %s", async (_n, seed, mine, theirs) => {
