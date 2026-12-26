@@ -204,4 +204,23 @@ describe("sync lock lease", () => {
     expect(await withLock(() => "ran", { dir })).toBe("ran");
     expect(readdirSync(dir).filter((name) => name === "sync.lock" || name.includes(owner))).toEqual([]);
   });
+
+  it("removes release markers too old to matter when it writes one", async () => {
+    const dir = join(tempDir(), "cfg");
+    mkdirSync(dir, { recursive: true });
+    const marker = (owner: string, ageMs: number) => {
+      const file = join(dir, `sync.lock.${owner}.done`);
+      writeFileSync(file, "");
+      const at = new Date(Date.now() - ageMs);
+      utimesSync(file, at, at);
+    };
+    marker("old", LIVE_LOCK_MAX_MS + 60_000);
+    marker("recent", LIVE_LOCK_MAX_MS - 60_000);
+    let own = "";
+    await withLock(() => {
+      own = JSON.parse(readFileSync(join(dir, "sync.lock"), "utf8")).owner;
+      unlinkSync(join(dir, "sync.lock"));
+    }, { dir });
+    expect(readdirSync(dir).sort()).toEqual(["sync.lock.recent.done", `sync.lock.${own}.done`].sort());
+  });
 });
