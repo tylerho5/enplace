@@ -31,9 +31,19 @@ const IDENTITY_ENV = ["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME
 
 const NETWORK = new Set(["fetch", "pull", "push", "clone", "ls-remote"]);
 
-export function gitEnv(base: NodeJS.ProcessEnv = process.env, batchSsh = true, configIdentity = false): NodeJS.ProcessEnv {
+export function gitEnv(
+  base: NodeJS.ProcessEnv = process.env,
+  batchSsh = true,
+  configIdentity = false,
+  platform: NodeJS.Platform = process.platform,
+): NodeJS.ProcessEnv {
   const env = { ...base };
-  for (const key of configIdentity ? [...STRIPPED_ENV, ...IDENTITY_ENV] : STRIPPED_ENV) delete env[key];
+  const stripped = new Set(configIdentity ? [...STRIPPED_ENV, ...IDENTITY_ENV] : STRIPPED_ENV);
+  if (platform === "win32") {
+    for (const key of Object.keys(env)) if (stripped.has(key.toUpperCase())) delete env[key];
+  } else {
+    for (const key of stripped) delete env[key];
+  }
   env.LC_ALL = "C";
   env.LANGUAGE = "C";
   env.GIT_TERMINAL_PROMPT = "0";
