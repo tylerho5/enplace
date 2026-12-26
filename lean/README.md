@@ -94,7 +94,7 @@ Limits:
   Definitions and sources have their own theorems.
 
 One gap in the replay code lies outside the model, reproduced through `pull` with two clones: `planReplay`
-(`src/repo.ts:551`) skips a commit whose parent policy does not parse. When both devices repair such a policy and
+(`src/repo.ts:558`) skips a commit whose parent policy does not parse. When both devices repair such a policy and
 the local repair also edits an entry, the replay lands the remote's text and the edit is gone, with nothing
 reported.
 

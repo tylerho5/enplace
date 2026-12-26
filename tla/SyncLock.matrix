@@ -5,7 +5,7 @@
 # Block 1 asserts mutual exclusion, what a restore may write and that a finished
 # process's lock never blocks (NoBlockingOrphan), in runs whose MaxAge < LiveMax.
 # Below LiveMax the stale test refuses to take over a lock whose pid still
-# answers and whose owner left no done marker (src/repo.ts:811-832), so a live
+# answers and whose owner left no done marker (src/repo.ts:818-839), so a live
 # holder cannot be displaced and both Exclusive and LockRecordsHolder have to
 # hold.
 #
@@ -28,7 +28,7 @@
 # (LeftoverRecovered) because its three-contender run is the largest here.
 #
 # Residual, measured outside this matrix: the acquire's judgement read
-# (src/repo.ts:934) and its rename (947-953) are two syscalls, so a lock another
+# (src/repo.ts:941) and its rename (954-960) are two syscalls, so a lock another
 # process creates between them is the one the rename carries aside, leaving
 # sync.lock empty while its holder is inside. With four contenders (one crashed,
 # one claimer, one taker, one newcomer) a newcomer creates sync.lock in that gap

@@ -33,7 +33,7 @@ only rebase-commit
 +   /\ IF FALSE
 
 mutation a failed replay still lands
-# integrateOwnCommits drops the `if (!built)` refusal (repo.ts:217), so a run
+# integrateOwnCommits drops the `if (!built)` refusal (repo.ts:220), so a run
 # whose replay failed goes on to the guard and lands a result nobody built.
 detects LandsBuilt
 only replay-commit-fails
@@ -48,7 +48,7 @@ only rebase-edit-other
 +   /\ scratch' = scratch /\ Go("cleanup", AfterCleanup)
 
 mutation a refused replay skips the cleanup
-# the worktree is removed in a finally (repo.ts:242-246), so a replay that
+# the worktree is removed in a finally (repo.ts:245-249), so a replay that
 # builds nothing still removes it. A cleanup placed after the build instead
 # is skipped by the early return.
 detects ScratchGone
@@ -57,7 +57,7 @@ only replay-commit-fails
 +      THEN /\ outcome' = "refused" /\ Go("replay", "refused") /\ UNCHANGED built
 
 mutation the sweep removes every stray worktree
-# sweepScratch skips a worktree younger than ten minutes (repo.ts:263). Without
+# sweepScratch skips a worktree younger than ten minutes (repo.ts:266). Without
 # the age check it deletes the worktree of a sync that is still building.
 detects YoungStrayKept
 only rebase-stray-young
@@ -66,7 +66,7 @@ only rebase-stray-young
 
 mutation a detached HEAD is integrated
 # integrateOwnCommits refuses when `symbolic-ref -q HEAD` fails
-# (repo.ts:203-204). Without that, `reset --keep` moves a detached HEAD.
+# (repo.ts:206-207). Without that, `reset --keep` moves a detached HEAD.
 detects DetachedLeft
 only detached
 -   /\ IF Detached

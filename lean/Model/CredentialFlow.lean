@@ -18,7 +18,7 @@ This model follows:
 * `src/redact.ts:7-10` — `REDACTED_WORD`, `redactedName`, `PARAM`, `OPAQUE_FRAGMENT`; `:15-23` —
   the URL, authority, ssh and punctuation patterns; `:27-32` — `maskParams`; `:35-37` —
   `maskNamedParams`; `:45-73` — `redactUrl` and its three passes. `install` prints a repo URL through
-  it, and so does `remoteReasonLine` (`src/repo.ts:616-621`) for a git diagnostic, because git quotes
+  it, and so does `remoteReasonLine` (`src/repo.ts:623-628`) for a git diagnostic, because git quotes
   the whole remote URL on a fetch or push failure.
 
 The classifier modelled here is the one in the source. A URL carries a credential when

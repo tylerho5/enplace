@@ -1,5 +1,5 @@
 # Mutations for mutate.py. Each one swaps a piece of PolicyReplay.lean for a
-# plausible bug in src/repo.ts:296-481. The text after `- ` must occur exactly once in the model;
+# plausible bug in src/repo.ts:298-483. The text after `- ` must occur exactly once in the model;
 # `+ ` lines replace it. mutate.py reports the declarations that fail on each.
 
 # The `was` guard is dropped, so an entry both sides changed takes the local value.
@@ -102,7 +102,7 @@ mutation an op forgets the value before the commit
 -   if before = after then none else some ⟨before, after⟩
 +   if before = after then none else some ⟨after, after⟩
 
-# src/repo.ts:381 before eed8ed5: a removed export key produced no entry in the op.
+# src/repo.ts:383 before eed8ed5: a removed export key produced no entry in the op.
 mutation a removed export key is skipped
 -   keys.filterMap fun k => (opOf (before k) (after k)).map fun op => (k, op)
 +   keys.filterMap fun k => ((opOf (before k) (after k)).filter fun op => op.now.isSome).map fun op => (k, op)

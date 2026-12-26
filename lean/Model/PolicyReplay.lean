@@ -11,28 +11,28 @@ overwritten.
 
 Sources this model follows:
 - src/repo.ts
-  - 278-289 `type ReplayOp`: `reach`, `repo_copy`, `group`, `mcp`, `skill`, `hook_removal`,
+  - 280-291 `type ReplayOp`: `reach`, `repo_copy`, `group`, `mcp`, `skill`, `hook_removal`,
     `mcp_ignore`, `export`, `source`, `source_fields`, `follow`.
-  - 291-293 `canon`: the equality every guard uses. The model writes it as `=`.
-  - 296-300 `agentAt`, `ignoreAt`: the ignore list of an agent, null where the policy lacks the agent.
-    303-310 `unreplayed`: the policy without the parts that have ops, which leaves `min_version`,
+  - 293-295 `canon`: the equality every guard uses. The model writes it as `=`.
+  - 298-302 `agentAt`, `ignoreAt`: the ignore list of an agent, null where the policy lacks the agent.
+    305-312 `unreplayed`: the policy without the parts that have ops, which leaves `min_version`,
     `dashboard`, every agent setting but the ignore list, and any table added later
     (`unreplayedChanged`).
-  - 312-385 `opsBetween`: throws where `unreplayed` differs (315), then one op per entry whose value
-    differs between the commit's parent and the commit (`opOf`, `tableOps`, `opsBetween`). 316-320 an
-    ignore list (`ignoreOps`). 321-327 a hook, where a commit that defines or changes one throws
-    (`hookOp`). 345-361 a source both sides of the commit hold replays per field, and a pin change
+  - 314-387 `opsBetween`: throws where `unreplayed` differs (317), then one op per entry whose value
+    differs between the commit's parent and the commit (`opOf`, `tableOps`, `opsBetween`). 318-322 an
+    ignore list (`ignoreOps`). 323-329 a hook, where a commit that defines or changes one throws
+    (`hookOp`). 347-363 a source both sides of the commit hold replays per field, and a pin change
     replays either as a recorded follow move or as a deliberate `pin` and `follow` pair (`deliberate`,
-    `emitsFollow`, `fieldOps`). 377-383 an export replays per key, a removed key as null.
-  - 389-481 `applyOp`. 398-415 `reach`, `repo_copy` and `group` (`applyKeyed`). 416-427 `mcp` and
+    `emitsFollow`, `fieldOps`). 379-385 an export replays per key, a removed key as null.
+  - 391-483 `applyOp`. 400-417 `reach`, `repo_copy` and `group` (`applyKeyed`). 418-429 `mcp` and
     `skill`, where a removed definition only checks and the reach op that follows deletes the entry
-    (`applyDef`). 429-433 `hook_removal`, check-only too (`applyHook`). 434-439 `mcp_ignore`
-    (`applyKeyed`). 440-450 `export` (`applyExport`). 451-459 `source`, which leaves the pin out of
-    the comparison when the remote follows (`applySource`). 460-470 `source_fields`, which guards
-    every field (`applyFields`). 473-478 `follow` (`applyFollow`).
-  - 525-570 `planReplay`: each commit's ops read the remote policy as it stood before that commit
-    (`start`, 558) and write into the running text (`applyOps`, `replay`, `replayCommit`,
-    `replayPolicy`); any refusal returns null, and line 216 then builds nothing, so the branch stays
+    (`applyDef`). 431-435 `hook_removal`, check-only too (`applyHook`). 436-441 `mcp_ignore`
+    (`applyKeyed`). 442-452 `export` (`applyExport`). 453-461 `source`, which leaves the pin out of
+    the comparison when the remote follows (`applySource`). 462-472 `source_fields`, which guards
+    every field (`applyFields`). 475-480 `follow` (`applyFollow`).
+  - 522-578 `planReplay` and its body `replayPlan`: each commit's ops read the remote policy as it stood
+    before that commit (`start`, 565) and write into the running text (`applyOps`, `replay`, `replayCommit`,
+    `replayPolicy`); any refusal returns null, and line 218 then builds nothing, so the branch stays
     where it was (`landed`).
 - src/policy/edit.ts
   - 242 `setReach`, 282 `setRepoCopy`, 307 `setGroup`, 319 `defineItem`, 404 `setMcpIgnore`,
@@ -41,13 +41,13 @@ Sources this model follows:
 
 Assumptions:
 - A policy table is a map from a key to an optional value (`Store`); `none` is an absent entry, and
-  for an export key it is the `null` of lines 377-383. Values are compared with `=`, standing for
+  for an export key it is the `null` of lines 379-385. Values are compared with `=`, standing for
   `canon` and `sameReach`. `sameReach` compares the written form (`src/policy/reach.ts:315`), so two
   reaches that mean the same and are written differently are different values here, as in the code.
 - One commit holds at most one op per key of one table, which is what `opsBetween` emits.
 - The tables are independent. The places the code couples them are outside the model: a removed source
-  drops its own reach op (`wholeSource`, lines 344-351 and 370), and a removed definition or hook
-  relies on the reach op that follows it (lines 328 and 428).
+  drops its own reach op (`wholeSource`, lines 346-353 and 372), and a removed definition or hook
+  relies on the reach op that follows it (lines 330 and 430).
 - `Policy` splits an agent in two: `ignore` is `ignoreAt`, and `settings` is the rest of its table. Both
   are `none` where the policy lacks the agent (`Policy.wf`). A default agent (`DEFAULT_ACTIVE`) with no
   table counts as present with an empty ignore list, as `agentAt` reads it. `entries` stands for the
@@ -59,12 +59,12 @@ Assumptions:
   taken as one value (`Src`). In the `source_fields` op it is a table of its fields (`Field`).
 
 Known gap in the code, outside the model and not proved away, reproduced through `pull` with two clones:
-line 551 skips a commit whose parent policy does not parse. When both devices repair a policy that did
+line 558 skips a commit whose parent policy does not parse. When both devices repair a policy that did
 not parse, and the local repair also edits an entry, the replay lands the remote text and that edit is
 gone with nothing reported. The model's commits all have a parent that parses.
 
 Outside the model: TOML text and comments, the other parse errors (`planReplay` refuses on a commit or
-a result that does not parse, lines 549 and 565), the inline-table case where `setMcpIgnore` throws and
+a result that does not parse, lines 556 and 572), the inline-table case where `setMcpIgnore` throws and
 the replay refuses, `libraryAt` and `repoSkillsAt`, the non-policy files a commit carries, the rebase
 that runs first, and git mechanics, which `tla/ReplayTransaction.tla` covers.
 -/
@@ -76,13 +76,13 @@ variable {K V P R : Type} [DecidableEq K] [DecidableEq V] [DecidableEq P] [Decid
 /-! ## One entry -/
 
 /-- A `ReplayOp` for one entry: its value before the local commit and after it; `none` is an
-absent entry (`src/repo.ts:278-289`). -/
+absent entry (`src/repo.ts:280-291`). -/
 structure Op (V : Type) where
   was : Option V
   now : Option V
 deriving DecidableEq, Repr
 
-/-- `opsBetween` for one key (`src/repo.ts:312-385`): an op only where the commit changed the entry. -/
+/-- `opsBetween` for one key (`src/repo.ts:314-387`): an op only where the commit changed the entry. -/
 def opOf (before after : Option V) : Option (Op V) :=
   if before = after then none else some ⟨before, after⟩
 
@@ -93,7 +93,7 @@ inductive Step (V : Type) where
   | refuse
 deriving DecidableEq, Repr
 
-/-- The guard the keyed cases of `applyOp` share (`src/repo.ts:398-439`): the remote already holds the
+/-- The guard the keyed cases of `applyOp` share (`src/repo.ts:400-441`): the remote already holds the
 local value, the remote changed the entry too, or the local value lands. -/
 def applyKeyed (start : Option V) (op : Op V) : Step V :=
   if start = op.now then .keep
@@ -150,7 +150,7 @@ inductive Res (α : Type) where
   | refused
 deriving DecidableEq
 
-/-- One commit's ops on one table (`src/repo.ts:558-566`): every op reads `start`, the remote policy
+/-- One commit's ops on one table (`src/repo.ts:565-573`): every op reads `start`, the remote policy
 before this commit's ops, and writes into the running text. -/
 def applyOps (start : Store K V) : List (K × Op V) → Store K V → Res (Store K V)
   | [], text => .ok text
@@ -160,7 +160,7 @@ def applyOps (start : Store K V) : List (K × Op V) → Store K V → Res (Store
     | .keep => applyOps start rest text
     | .write v => applyOps start rest (setKey text k v)
 
-/-- The commits in order (`src/repo.ts:544-567`): each starts from the text the previous one left. -/
+/-- The commits in order (`src/repo.ts:551-574`): each starts from the text the previous one left. -/
 def replay : List (List (K × Op V)) → Store K V → Res (Store K V)
   | [], text => .ok text
   | c :: cs, text =>
@@ -168,7 +168,7 @@ def replay : List (List (K × Op V)) → Store K V → Res (Store K V)
     | .refused => .refused
     | .ok t => replay cs t
 
-/-- What the branch holds afterwards (`src/repo.ts:216-218`): the replayed text, or the remote's own
+/-- What the branch holds afterwards (`src/repo.ts:218-220`): the replayed text, or the remote's own
 text when the replay refused and nothing was built. -/
 def landed (remote : Store K V) (commits : List (List (K × Op V))) : Store K V :=
   match replay commits remote with
@@ -236,7 +236,7 @@ theorem refusal_changes_nothing (remote : Store K V) (c : List (K × Op V))
     landed remote (c :: cs) = remote := by
   simp [landed, replay, applyOps_refuses remote c k op hmem h1 h2]
 
-/-- The ops for one table (`src/repo.ts:362-384`): one per key whose value the commit changed. -/
+/-- The ops for one table (`src/repo.ts:364-386`): one per key whose value the commit changed. -/
 def tableOps (keys : List K) (before after : Store K V) : List (K × Op V) :=
   keys.filterMap fun k => (opOf (before k) (after k)).map fun op => (k, op)
 
@@ -324,7 +324,7 @@ private theorem tableOps_result (start t : Store K V) (keys : List K) (before af
 
 /-! ## Definitions (`mcp`, `skill`) -/
 
-/-- The `mcp` and `skill` cases (`src/repo.ts:416-427`): the guard of `applyKeyed`, and then
+/-- The `mcp` and `skill` cases (`src/repo.ts:418-429`): the guard of `applyKeyed`, and then
 `op.def ? defineItem(...) : text`, so a removed definition is checked and not written. -/
 def applyDef (start : Option V) (op : Op V) : Step V :=
   match applyKeyed start op with
@@ -362,7 +362,7 @@ theorem changed_entry_op_records_both_sides (before after : Option V) (h : befor
     opOf before after = some ⟨before, after⟩ := by
   simp [opOf, h]
 
-/-- The `export` case (`src/repo.ts:440-450`) on the ops of one repo's export table: each key is
+/-- The `export` case (`src/repo.ts:442-452`) on the ops of one repo's export table: each key is
 guarded on its own, and the changed keys are merged over the remote's table. -/
 def applyExport (current : Store K V) (ops : List (K × Op V)) : Res (Store K V) :=
   applyOps current ops current
@@ -396,18 +396,18 @@ structure Src (P R : Type) where
   rest : R
 deriving DecidableEq, Repr
 
-/-- `current?.follow` (`src/repo.ts:455`). -/
+/-- `current?.follow` (`src/repo.ts:457`). -/
 def remoteFollows (cur : Option (Src P R)) : Bool :=
   match cur with
   | some s => s.follow
   | none => false
 
-/-- `cmp` (`src/repo.ts:455`): a followed source's pin moves on its own, so it stays out of the
+/-- `cmp` (`src/repo.ts:457`): a followed source's pin moves on its own, so it stays out of the
 comparison; `none` in the first place is the `pin: null`. -/
 def cmpForm (follows : Bool) (d : Option (Src P R)) : Option (Option P × Bool × R) :=
   d.map fun s => (if follows then none else some s.pin, s.follow, s.rest)
 
-/-- The `source` case (`src/repo.ts:451-459`), for a source the local commit added or removed. -/
+/-- The `source` case (`src/repo.ts:453-461`), for a source the local commit added or removed. -/
 def applySource (cur : Option (Src P R)) (op : Op (Src P R)) : Step (Src P R) :=
   if cmpForm (remoteFollows cur) cur = cmpForm (remoteFollows cur) op.now then .keep
   else if cmpForm (remoteFollows cur) cur ≠ cmpForm (remoteFollows cur) op.was then .refuse
@@ -449,7 +449,7 @@ inductive Field (K : Type) where
   | other (name : K)
 deriving DecidableEq, Repr
 
-/-- The `source_fields` case (`src/repo.ts:460-470`): a source the remote removed refuses; otherwise
+/-- The `source_fields` case (`src/repo.ts:462-472`): a source the remote removed refuses; otherwise
 each field is guarded, `pin` and `follow` like any other. The fields are read from the running text
 and the changed ones are merged over them. -/
 def applyFields (cur : Option (Store (Field K) V)) (ops : List (Field K × Op V)) :
@@ -462,12 +462,12 @@ def applyFields (cur : Option (Store (Field K) V)) (ops : List (Field K × Op V)
 theorem fields_refuse_a_removed_source (ops : List (Field K × Op V)) :
     applyFields (none : Option (Store (Field K) V)) ops = .refused := rfl
 
-/-- `deliberate` (`src/repo.ts:357`): the commit changed `follow`, or changed `pin` with no recorded
+/-- `deliberate` (`src/repo.ts:359`): the commit changed `follow`, or changed `pin` with no recorded
 follow move from the old pin to the new one. -/
 def deliberate (pinChanged followChanged hasMove : Bool) : Bool :=
   followChanged || (pinChanged && !hasMove)
 
-/-- Line 358: a recorded move replays as a `follow` op unless the change was deliberate. -/
+/-- Line 360: a recorded move replays as a `follow` op unless the change was deliberate. -/
 def emitsFollow (pinChanged followChanged hasMove : Bool) : Bool :=
   hasMove && !deliberate pinChanged followChanged hasMove
 
@@ -482,7 +482,7 @@ theorem follow_change_is_deliberate (pinChanged hasMove : Bool) :
     deliberate pinChanged true hasMove = true ∧ emitsFollow pinChanged true hasMove = false := by
   simp [emitsFollow, deliberate]
 
-/-- The `source_fields` op of a source both sides of the commit hold (`src/repo.ts:355-360`): each changed
+/-- The `source_fields` op of a source both sides of the commit hold (`src/repo.ts:357-362`): each changed
 field, and `pin` with `follow`, changed or not, when either changed deliberately. -/
 def fieldOps (names : List K) (before after : Store (Field K) V) (hasMove : Bool) : List (Field K × Op V) :=
   tableOps (names.map .other) before after ++
@@ -525,7 +525,7 @@ theorem deliberate_edit_guards_pin_and_follow (names : List K) (before after cur
   rw [ite_eq_left hd]
   rcases hf with rfl | rfl <;> simp
 
-/-- The `follow` case (`src/repo.ts:473-478`): the move lands only where the remote still follows
+/-- The `follow` case (`src/repo.ts:475-480`): the move lands only where the remote still follows
 from the pin the move started at. The flag is `kept.push(op.move)`. -/
 def applyFollow (cur : Option (Src P R)) (from_ to : P) : Option (Src P R) × Bool :=
   match cur with
@@ -553,12 +553,12 @@ theorem follow_stale_is_noop (s : Src P R) (from_ to : P)
 everything no op covers. -/
 structure Policy (K V N S H U : Type) where
   entries : Store K V
-  /-- `ignoreAt` (`src/repo.ts:297-300`). -/
+  /-- `ignoreAt` (`src/repo.ts:299-302`). -/
   ignore : Store K N
-  /-- An agent's table without its ignore list (`src/repo.ts:305-308`). -/
+  /-- An agent's table without its ignore list (`src/repo.ts:307-310`). -/
   settings : Store K S
   hooks : Store K H
-  /-- `rest` (`src/repo.ts:304`): `min_version`, `dashboard` and any field added to `Policy` later. -/
+  /-- `rest` (`src/repo.ts:306`): `min_version`, `dashboard` and any field added to `Policy` later. -/
   rest : U
 
 variable {N S H U : Type} [DecidableEq N] [DecidableEq S] [DecidableEq H] [DecidableEq U]
@@ -566,15 +566,15 @@ variable {N S H U : Type} [DecidableEq N] [DecidableEq S] [DecidableEq H] [Decid
 /-- The policy has an agent in both halves or in neither. -/
 def Policy.wf (p : Policy K V N S H U) : Prop := ∀ k, p.ignore k = none ↔ p.settings k = none
 
-/-- `unreplayed(before) !== unreplayed(after)` (`src/repo.ts:303-315`). -/
+/-- `unreplayed(before) !== unreplayed(after)` (`src/repo.ts:305-317`). -/
 def unreplayedChanged (keys : List K) (before after : Policy K V N S H U) : Bool :=
   decide (before.rest ≠ after.rest) || keys.any fun k => decide (before.settings k ≠ after.settings k)
 
-/-- The `mcp_ignore` ops (`src/repo.ts:316-320`): none for an agent the commit removed. -/
+/-- The `mcp_ignore` ops (`src/repo.ts:318-322`): none for an agent the commit removed. -/
 def ignoreOps (keys : List K) (before after : Store K N) : List (K × Op N) :=
   (tableOps keys before after).filter fun kop => kop.2.now.isSome
 
-/-- One hook (`src/repo.ts:321-327`): an unchanged one has no op, a removed one a check, and a commit
+/-- One hook (`src/repo.ts:323-329`): an unchanged one has no op, a removed one a check, and a commit
 that defines or changes one throws. -/
 def hookOp (before after : Option H) : Res (Option H) :=
   if before = after then .ok none
@@ -582,7 +582,7 @@ def hookOp (before after : Option H) : Res (Option H) :=
     | some was, none => .ok (some was)
     | _, _ => .refused
 
-/-- The `hook_removal` case (`src/repo.ts:429-433`): refuse where the remote holds another definition,
+/-- The `hook_removal` case (`src/repo.ts:431-435`): refuse where the remote holds another definition,
 else return the text as it is. -/
 def applyHook (start : Option H) (was : H) : Step H :=
   match start with
@@ -597,7 +597,7 @@ def hooksReplay (keys : List K) (remote before after : Store K H) : Bool :=
     | .ok none => true
     | .ok (some was) => decide (applyHook (remote k) was ≠ .refuse)
 
-/-- One commit on the whole policy: `opsBetween`, then `applyOp` for each op (`src/repo.ts:552-566`). A
+/-- One commit on the whole policy: `opsBetween`, then `applyOp` for each op (`src/repo.ts:559-573`). A
 hook op writes nothing, and nothing writes the parts no op covers. -/
 def replayCommit (keys : List K) (remote before after : Policy K V N S H U) : Res (Policy K V N S H U) :=
   if unreplayedChanged keys before after then .refused
@@ -608,7 +608,7 @@ def replayCommit (keys : List K) (remote before after : Policy K V N S H U) : Re
     | .ok ignore, .ok entries => .ok { remote with ignore, entries }
     | _, _ => .refused
 
-/-- The commits in order, each as its parent's policy and its own (`src/repo.ts:544-567`). -/
+/-- The commits in order, each as its parent's policy and its own (`src/repo.ts:551-574`). -/
 def replayPolicy (keys : List K) :
     List (Policy K V N S H U × Policy K V N S H U) → Policy K V N S H U → Res (Policy K V N S H U)
   | [], text => .ok text
