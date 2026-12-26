@@ -57,7 +57,7 @@ const CREDENTIAL_NAME_WORDS = ["pat", "pwd", "passwd", "bearer"];
 // A name is credential-marked when one of its words ends in a credential word, so `apiKey`, `x-api-key` and
 // `client_secret` count and `searchKeywords`, `keystore` and `author` do not.
 const CREDENTIAL_WORD_END = new RegExp(`(?:${CREDENTIAL_WORDS.join("|")}|authorization)s?$`, "i");
-const credentialName = (name: string) =>
+export const credentialName = (name: string) =>
   AUTH_HEADER.test(name) ||
   name.split(/[_.\-\s]+|(?<=[a-z0-9])(?=[A-Z])/).some((w) => CREDENTIAL_WORD_END.test(w) || CREDENTIAL_NAME_WORDS.includes(w.toLowerCase()));
 

@@ -292,6 +292,28 @@ describe("install never prints a repository credential from a url fragment", () 
     }
   });
 
+  it.each([
+    ["/local/x?pat=SECRET123", "/local/x?pat=[redacted]"],
+    ["/local/x?pwd=SECRET123", "/local/x?pwd=[redacted]"],
+    ["/local/x?passwd=SECRET123", "/local/x?passwd=[redacted]"],
+    ["/local/x?bearer=SECRET123", "/local/x?bearer=[redacted]"],
+    ["/local/x?my_pat=SECRET123", "/local/x?my_pat=[redacted]"],
+    ["/local/x?userPat=SECRET123", "/local/x?userPat=[redacted]"],
+    ["/local/x#pat=SECRET123", "/local/x#pat=[redacted]"],
+    ["/local/x#/callback?pat=SECRET123", "/local/x#/callback?pat=[redacted]"],
+    ["/local/x?a=1&PAT=SECRET123&b=2", "/local/x?a=1&PAT=[redacted]&b=2"],
+    ["/local/x?a=1?pat=SECRET123", "/local/x?a=1?pat=[redacted]"],
+    ["/local/x?token1234567890abcdefgh=SECRET123", "/local/x?token1234567890abcdefgh=[redacted]"],
+    ["https://h.example/x?pat=SECRET123", "https://h.example/x?pat=[redacted]"],
+  ])("masks the credential-named parameter in %s", (text, expected) => {
+    expect(redactUrl(text)).toBe(expected);
+  });
+
+  it.each(["/local/x?path=/tmp", "/local/x?pattern=abc", "/local/x#path=/tmp", "/local/x?a=1&dispatch=on"])(
+    "leaves the ordinary parameter in %s alone", (text) => {
+      expect(redactUrl(text)).toBe(text);
+    });
+
   it("leaves a URL without userinfo, query or fragment and a local path alone", () => {
     expect(redactUrl("https://h/x.git")).toBe("https://h/x.git");
     expect(redactUrl("/local/path/skills.git")).toBe("/local/path/skills.git");
