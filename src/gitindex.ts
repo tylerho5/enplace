@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
@@ -48,11 +48,13 @@ function gitDirOf(top: string): string | null {
   }
 }
 
+const formatStamp = (s: { dev: bigint; ino: bigint; ctimeNs: bigint; mtimeNs: bigint; size: bigint }) =>
+  `${s.dev}:${s.ino}:${s.ctimeNs}:${s.mtimeNs}:${s.size}`;
+
 // git replaces the index by renaming a new file over it, so the inode tells two writes in one clock tick apart.
 function stampOf(file: string): string | null {
   try {
-    const s = statSync(file, { bigint: true });
-    return `${s.dev}:${s.ino}:${s.ctimeNs}:${s.mtimeNs}:${s.size}`;
+    return formatStamp(statSync(file, { bigint: true }));
   } catch {
     return null;
   }
@@ -93,23 +95,45 @@ function locate(dir: string): Located | null {
   return { top, prefix: relative(top, real).split(sep).join("/"), index: join(gitDir, "index") };
 }
 
-function parse(top: string, stdout: string): IndexView | null {
-  const view: IndexView = { top, entries: new Map(), dirs: new Set() };
-  for (const rec of stdout.split("\0")) {
-    if (!rec) continue;
-    const m = /^(\S) (\d+) ([0-9a-f]+) (\d)\t([\s\S]+)$/.exec(rec);
-    if (!m) return null;
-    const path = m[5]!;
-    if (view.entries.has(path)) continue;
-    view.entries.set(path, { tag: m[1]!, mode: m[2]!, blob: m[3]!, stage: Number(m[4]) });
-    for (let i = path.indexOf("/"); i > 0; i = path.indexOf("/", i + 1)) view.dirs.add(path.slice(0, i));
+function minIndexEntries(file: string, stamp: string): number | null {
+  let fd: number | undefined;
+  try {
+    fd = openSync(file, "r");
+    if (formatStamp(fstatSync(fd, { bigint: true })) !== stamp) return null;
+    const head = Buffer.allocUnsafe(12);
+    if (readSync(fd, head, 0, 12, 0) < 12) return null;
+    if (head.toString("ascii", 0, 4) !== "DIRC") return null;
+    const version = head.readUInt32BE(4);
+    return version >= 2 && version <= 4 ? head.readUInt32BE(8) : 0;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
-  return view;
+}
+
+function parse(top: string, stdout: string, minRecords = 0): IndexView | null {
+  const view: IndexView = { top, entries: new Map(), dirs: new Set() };
+  let records = 0;
+  if (stdout.length > 0) {
+    if (!stdout.endsWith("\0")) return null;
+    for (const rec of stdout.slice(0, -1).split("\0")) {
+      const m = /^(\S) (\d+) ([0-9a-f]+) (\d)\t([\s\S]+)$/.exec(rec);
+      if (!m) return null;
+      records++;
+      const path = m[5]!;
+      if (view.entries.has(path)) continue;
+      view.entries.set(path, { tag: m[1]!, mode: m[2]!, blob: m[3]!, stage: Number(m[4]) });
+      for (let i = path.indexOf("/"); i > 0; i = path.indexOf("/", i + 1)) view.dirs.add(path.slice(0, i));
+    }
+  }
+  return records < minRecords ? null : view;
 }
 
 const views = new Map<string, { stamp: string; view: IndexView | null }>();
 const loading = new Map<string, Promise<IndexView | null>>();
 const blobs = new Map<string, string>();
+let saveSeq = 0;
 
 export const indexCacheDir = () => join(homedir(), ".cache", NAME, "indexes");
 
@@ -123,21 +147,29 @@ function readListing(file: string, header: string, maxBuffer: number): string | 
 }
 
 function trySaveListing(file: string, text: string): void {
+  const tmp = `${file}.${process.pid}.${++saveSeq}.tmp`;
   try {
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-    writeFileSync(file, gzipSync(text, { level: 1 }), { mode: 0o600 });
-  } catch {}
+    writeFileSync(tmp, gzipSync(text, { level: 1 }), { mode: 0o600 });
+    renameSync(tmp, file);
+  } catch {
+    try {
+      rmSync(tmp, { force: true });
+    } catch {}
+  }
 }
 
 async function load(at: Located, stamp: string, maxBuffer: number, save: boolean): Promise<IndexView | null> {
+  const min = minIndexEntries(at.index, stamp);
+  if (min === null) return null;
   const file = join(indexCacheDir(), createHash("sha256").update(at.index).digest("hex"));
   const header = stamp + "\n";
   const saved = readListing(file, header, maxBuffer);
-  const cached = saved === null ? null : parse(at.top, saved);
+  const cached = saved === null ? null : parse(at.top, saved, min);
   if (cached) return cached;
-  const r = await runGit(at.top, ["ls-files", "-s", "-v", "-z"], { maxBuffer }).catch(() => null);
+  const r = await runGit(at.top, ["ls-files", "-s", "-v", "-z"], { maxBuffer, raw: true }).catch(() => null);
   if (r?.status !== 0) return null;
-  const view = parse(at.top, r.stdout);
+  const view = parse(at.top, r.stdout, min);
   if (save && view && stampOf(at.index) === stamp) trySaveListing(file, header + r.stdout);
   return view;
 }
