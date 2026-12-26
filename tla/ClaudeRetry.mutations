@@ -52,8 +52,8 @@ only two-throw
 +         /\ throws' = throws - 1
 +         /\ pc' = "idle"
 +         /\ cur' = NoName
-+         /\ UNCHANGED <<todo, removals, removed, hold, holds, work, disk, hist,
-+                        budget, restores, handAdds>>
++         /\ UNCHANGED <<todo, removals, removed, suspects, hold, holds, work,
++                        disk, hist, budget, restores, handAdds>>
 +      \/ /\ native' = [native EXCEPT ![cur] = "v2"]
 
 mutation a thrown remove aborts the apply
@@ -66,8 +66,8 @@ only two-throw-owned
 +         /\ throws' = throws - 1
 +         /\ pc' = "idle"
 +         /\ cur' = NoName
-+         /\ UNCHANGED <<todo, removals, removed, hold, holds, work, disk, hist,
-+                        budget, restores, handAdds>>
++         /\ UNCHANGED <<todo, removals, removed, suspects, hold, holds, work,
++                        disk, hist, budget, restores, handAdds>>
 +      \/ /\ native' = [native EXCEPT ![cur] = "none"]
 
 mutation a thrown add records no marker for the entry it removed
@@ -77,6 +77,32 @@ detects AbsenceAttributed
 only one-thrown
 -                               ![cur] = cur \in removed \/ nextPending[cur]]
 +                               ![cur] = (cur \in removed /\ throws' = throws) \/ nextPending[cur]]
+
+mutation applyMcp does not read the surface again
+# mcp.ts:991-999 before 08e732b: a pre-add remove that deleted the entry and then
+# failed is reported without a marker, and nothing looks at the file again.
+detects AbsenceAttributed
+only one-failure
+- FoundGone(n) == n \in suspects /\ Absent(n)
++ FoundGone(n) == FALSE
+
+mutation the second read skips a remove that threw
+# The suspects (mcp.ts:991) come from res.failed, which holds thrown calls too. If
+# only non-zero exits counted, a timeout after the write would read as the user's
+# removal.
+detects OwnAbsenceNotRecorded
+only one-thrown
+-         /\ suspects' = suspects \cup {cur}
++         /\ suspects' = IF throws' = throws THEN suspects \cup {cur} ELSE suspects
+
+mutation a failed remove is marked without the second read
+# mcp.ts:995 marks only a name the second read no longer finds. Marking every
+# failed remove puts a marker over an entry that is still there, and capture then
+# skips the user's own removal of it.
+detects MarkerClearedOnSight
+only one-failure
+- FoundGone(n) == n \in suspects /\ Absent(n)
++ FoundGone(n) == n \in suspects
 
 mutation capture ignores the pending marker
 # capture.ts:360 drops the pending guard, the pre-fix behaviour: our own failed

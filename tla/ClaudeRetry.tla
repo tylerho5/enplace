@@ -10,17 +10,23 @@
    an entry they no longer want, claude puts an entry enplace owns back on the
    surface, and the user adds an entry by hand under a name the policy turns
    off. The question is whether an absence enplace caused (a remove whose add
-   failed) is ever captured as the user's removal, and whether a genuine user
-   removal is recorded, on this device only, rather than swallowed or written
-   into the shared policy.
+   failed, or a remove that failed after it had deleted the entry) is ever
+   captured as the user's removal, and whether a genuine user removal is
+   recorded, on this device only, rather than swallowed or written into the
+   shared policy.
 
    A CLI call can also throw (a timeout or a spawn error that is not ENOENT).
    runClaudeMcp catches the throw per call and treats it as a failed call: the
    name goes into res.failed, into res.pendingAdd too when this run had already
    removed the entry, and the loop goes on. The outcome of the earlier calls
-   therefore always reaches the persist step, markers included. The model
-   counts throws apart from failures (ThrowBudget) so a run can hold one of
-   each.
+   therefore always reaches the persist step, markers included.
+
+   A pre-add remove that fails or throws may still have deleted the entry from
+   ~/.claude.json: a timeout can fire after the CLI wrote. runClaudeMcp cannot
+   tell, so applyMcp reads the file again after the CLI calls and marks each
+   such name that is gone. The model lets every failed or thrown pre-add remove
+   take either outcome, and Persist does the second read. Throws are counted
+   apart from failures (ThrowBudget) so a run can hold one of each.
 
    Sources followed:
      src/sync.ts:311-312          the lock: a racing sync returns sync_busy and
@@ -72,15 +78,17 @@
                                   what the location wants
      src/render/mcp.ts:846-852    plan is quiet only when no marker remains, so
                                   a marker always produces an apply
-     src/render/mcp.ts:967-994    the Claude apply path: current (968),
+     src/render/mcp.ts:967-1004   the Claude apply path: current (968),
                                   reconcile (969), runClaudeMcp with r.remove
                                   plus the strip entries (970-972), keep() on
                                   missing/failed/collide (974-983), pending =
                                   state markers kept only for names absent from
-                                  current, plus res.pendingAdd (989), minus
-                                  success, collide and undemanded names (990),
-                                  then setPendingAdd and setOwned (991-992)
-     src/render/mcp.ts:1083-1094  the finally saves the state as it stands
+                                  current, plus res.pendingAdd (989), plus
+                                  the suspects a second read of ~/.claude.json
+                                  no longer finds (990-999), minus success,
+                                  collide and undemanded names (1000), then
+                                  setPendingAdd and setOwned (1001-1002)
+     src/render/mcp.ts:1093-1104  the finally saves the state as it stands
      src/agents/claude.ts:60-68   claudeCurrent: an unreadable file, or ENOENT
                                   with nothing owned, falls back to what
                                   enplace owns, so an absent file reads as an
@@ -96,8 +104,9 @@
                                   add-json (123-138, a throw caught at
                                   135-138); a marker is reported only when that
                                   remove succeeded (133, 137), so a remove that
-                                  fails or throws leaves no marker and a fresh
-                                  add failure strands nothing
+                                  fails or throws reports none, and applyMcp's
+                                  second read decides; a fresh add failure
+                                  strands nothing
      src/exec.ts:66-76            a timeout or a spawn error rejects
      src/exec.ts:83               commandMissing: a thrown ENOENT is the same
                                   absent-entry outcome as a non-zero exit
@@ -116,14 +125,16 @@
      todo      the names reconcile put in r.set, still to do this run
      removals  the names in r.remove and the strip list, still to do this run
      removed   names this run's present-check remove took off the surface
+     suspects  names whose present-check remove failed or threw in the current
+               or last run (mcp.ts:991): the entry may be gone all the same
      hold      this run skipped capture (!captured)
      holds     held runs the environment may still take
      native    hashes(servers) of the surface at the apply read
      owned     ownedAt(state, loc): the mcp:<loc>#<name> entries
      pending   pendingAddAt(state, loc): the mcppending:<loc>:<name> keys
      removedHere  removedAt(state, loc): the mcpremoved:<loc>:<name> keys
-     nextOwn   own = { ...r.own } before setOwned (mcp.ts:973-992)
-     nextPending  the marker set built at mcp.ts:989
+     nextOwn   own = { ...r.own } before setOwned (mcp.ts:973-1002)
+     nextPending  the marker set built at mcp.ts:989, before the second read
      heldNames  the names reconcile put in r.held (mcp.ts:177-179), which the
                plan reports as removal_pending
      policy    given (the shared policy gives the name here with definition v2)
@@ -142,7 +153,7 @@
                only)
 
    Assumptions:
-   - One runner. withLock (src/repo.ts:880) is held across every stage, and a
+   - One runner. withLock (src/repo.ts:887) is held across every stage, and a
      racing sync takes the busy path without reading or writing state
      (src/sync.ts:311-312), so no step of one run interleaves with another.
      Each stage is one atomic step; each claude CLI call is one step, and the
@@ -152,12 +163,19 @@
      (claude.ts:101-108), then for each r.set name the present-check remove and
      the add (109-139). Each call is one step, so the order only decides which
      call spends the shared failure budget.
-   - A failed or thrown claude mcp remove is taken to have left ~/.claude.json
-     unchanged: the failure branches of RemoveDropped and RemoveEntry keep
-     native as it was. The code does not guarantee this. A timeout can fire
-     after the CLI has written, and the catch at claude.ts:118-121 records the
-     name as failed with no marker, so with one server the next capture records
-     enplace's own absence as the user's removal. No run here covers that.
+   - The second read of ~/.claude.json succeeds. When it throws, the code keeps
+     the markers as runClaudeMcp reported them (mcp.ts:996-998), so an entry
+     deleted by a failed remove stays unmarked.
+   - A failed or thrown remove of a name the location no longer wants
+     (RemoveDropped) left the surface unchanged. The code does not guarantee
+     this, and the second read covers r.set only (mcp.ts:991). The next capture
+     drops the ownership and records nothing, because the policy does not give
+     the name. If the policy gives the name again before that capture, the
+     absence is recorded as the user's removal. Drop is permanent here, so no
+     run covers that.
+   - A failed or thrown add-json left the surface unchanged. An add that wrote
+     before it failed leaves the wanted definition on the surface, which the
+     next run reads as present, so it strands no absence.
    - Every execution contains at most FailBudget failed CLI calls, at most
      ThrowBudget thrown ones and at most HoldBudget held runs (capture
      skipped). All are finite, so no liveness claim covers an environment that
@@ -208,7 +226,7 @@
    - an add-json that answers "already exists" (claude.ts:130, collide).
    - the credential-missing keep path (mcp.ts:703 on): it moves a present
      entry out of a.desired into a.hold and clears that name's marker at
-     mcp.ts:990. It needs the entry present, so no owned absence is involved.
+     mcp.ts:1000. It needs the entry present, so no owned absence is involved.
    - needs-you rows, journal entries and reported effects. A failed call is
      visible only as the entry staying absent or old, which is what the
      mcp_failed row reports.
@@ -236,12 +254,12 @@ Values == {"none", "v1", "v2"}
 Stages == {"idle", "capture", "plan", "render", "cliRemove", "cliAdd", "persist"}
 Policies == {"given", "dropped"}
 
-VARIABLES pc, cur, todo, removals, removed, hold, holds, native, owned, pending,
-          removedHere, nextOwn, nextPending, heldNames, policy, budget, throws,
+VARIABLES pc, cur, todo, removals, removed, suspects, hold, holds, native, owned,
+          pending, removedHere, nextOwn, nextPending, heldNames, policy, budget, throws,
           restores, handAdds, staleSince, reappearedAt, userRemoved,
           userDropped, heldStrip
 
-run == <<pc, cur, todo, removals, removed, hold, holds>>
+run == <<pc, cur, todo, removals, removed, suspects, hold, holds>>
 work == <<nextOwn, nextPending, heldNames>>
 \* what a sync reads and writes on the device and in the policy
 disk == <<native, owned, pending, removedHere, policy>>
@@ -256,6 +274,7 @@ Init ==
   /\ todo = {}
   /\ removals = {}
   /\ removed = {}
+  /\ suspects = {}
   /\ hold = FALSE
   /\ holds = HoldBudget
   /\ budget = FailBudget
@@ -286,7 +305,8 @@ Absent(n) == native[n] = "none"
 OwnedAbsent(n) == owned[n] # "none" /\ Absent(n)
 \* ownedFor (mcp.ts:256-260): reconcile does not see an ignored name's ownership
 OwnedView(n) == IF n \in Ignored THEN "none" ELSE owned[n]
-\* an owned absence enplace caused: its remove succeeded and its add failed
+\* an owned absence enplace caused: its add failed after its remove succeeded,
+\* or its remove failed after it had deleted the entry
 MarkedAbsence(n) == OwnedAbsent(n) /\ pending[n]
 \* an owned absence nothing marks: the user removed the entry
 UnmarkedAbsence(n) == OwnedAbsent(n) /\ pending[n] = FALSE
@@ -326,7 +346,7 @@ StartCapture ==
   /\ pc = "idle"
   /\ pc' = "capture"
   /\ hold' = FALSE
-  /\ UNCHANGED <<cur, todo, removals, removed, holds, work, disk, hist, env>>
+  /\ UNCHANGED <<cur, todo, removals, removed, suspects, holds, work, disk, hist, env>>
 
 \* A sync whose capture did not run (!captured): hold = TRUE for the whole run.
 StartHeld ==
@@ -335,7 +355,7 @@ StartHeld ==
   /\ pc' = "plan"
   /\ hold' = TRUE
   /\ holds' = holds - 1
-  /\ UNCHANGED <<cur, todo, removals, removed, work, disk, hist, env>>
+  /\ UNCHANGED <<cur, todo, removals, removed, suspects, work, disk, hist, env>>
 
 \* capture.ts:277, 357-373. Markers for names back on the surface are dropped,
 \* the removal loop tests the pre-prune marker list, and an owned absence
@@ -350,7 +370,8 @@ Capture ==
   /\ owned' = [n \in Names |-> IF RemovalTarget(n) THEN "none" ELSE owned[n]]
   /\ policy' = policy
   /\ pc' = "plan"
-  /\ UNCHANGED <<cur, todo, removals, removed, hold, holds, native, work, hist, env>>
+  /\ UNCHANGED <<cur, todo, removals, removed, suspects, hold, holds, native, work,
+                 hist, env>>
 
 \* reconcile (mcp.ts:157-198) over the surface, the owned hashes, the desired v2
 \* definition and the marker list, plus the strip entries (971). nextPending
@@ -361,6 +382,7 @@ Plan ==
   /\ todo' = {n \in Names : Queued(n)}
   /\ removals' = {n \in Names : Removable(n) \/ Strippable(n)}
   /\ removed' = {}
+  /\ suspects' = {}
   /\ nextOwn' = [n \in Names |-> OwnsAfter(n)]
   /\ nextPending' = [n \in Names |-> pending[n] /\ Absent(n)]
   /\ heldNames' = {n \in Names : Held(n)}
@@ -389,13 +411,13 @@ RemoveDropped ==
        /\ removals' = removals \ {n}
        /\ \/ /\ native' = [native EXCEPT ![n] = "none"]
              /\ heldStrip' = (heldStrip \/ (hold /\ owned[n] = "none"))
-             /\ UNCHANGED <<pc, cur, todo, removed, hold, holds, work, owned,
-                            pending, removedHere, policy, staleSince,
+             /\ UNCHANGED <<pc, cur, todo, removed, suspects, hold, holds, work,
+                            owned, pending, removedHere, policy, staleSince,
                             reappearedAt, userRemoved, userDropped, env>>
           \/ /\ CallFails
              /\ nextOwn' = [nextOwn EXCEPT ![n] = OwnedView(n)]
-             /\ UNCHANGED <<pc, cur, todo, removed, hold, holds, nextPending,
-                            heldNames, disk, hist, restores, handAdds>>
+             /\ UNCHANGED <<pc, cur, todo, removed, suspects, hold, holds,
+                            nextPending, heldNames, disk, hist, restores, handAdds>>
 
 \* runClaudeMcp's set loop: a present entry is removed before add-json.
 Pick ==
@@ -405,33 +427,38 @@ Pick ==
   /\ \E n \in todo :
        /\ \/ native[n] # "none" /\ pc' = "cliRemove" /\ cur' = n
           \/ native[n] = "none" /\ pc' = "cliAdd" /\ cur' = n
-       /\ UNCHANGED <<todo, removals, removed, hold, holds, work, disk, hist, env>>
+       /\ UNCHANGED <<todo, removals, removed, suspects, hold, holds, work, disk,
+                       hist, env>>
 
 Finish ==
   /\ pc = "render"
   /\ removals = {}
   /\ todo = {}
   /\ pc' = "persist"
-  /\ UNCHANGED <<cur, todo, removals, removed, hold, holds, work, disk, hist, env>>
+  /\ UNCHANGED <<cur, todo, removals, removed, suspects, hold, holds, work, disk,
+                 hist, env>>
 
 \* claude mcp remove, the pre-add step (claude.ts:111-122). A failed or thrown
-\* call reports the name as failed, keeps its old ownership and goes on to the
-\* next name.
+\* call may have deleted the entry before it failed. It reports the name as
+\* failed either way, keeps its old ownership and goes on to the next name.
 RemoveEntry ==
   /\ pc = "cliRemove"
   /\ native[cur] # "none"
   /\ \/ /\ native' = [native EXCEPT ![cur] = "none"]
         /\ removed' = removed \cup {cur}
         /\ pc' = "cliAdd"
-        /\ UNCHANGED <<cur, todo, removals, hold, holds, work, owned, pending,
-                       removedHere, policy, hist, env>>
+        /\ UNCHANGED <<cur, todo, removals, suspects, hold, holds, work, owned,
+                       pending, removedHere, policy, hist, env>>
      \/ /\ CallFails
+        /\ native' \in {native, [native EXCEPT ![cur] = "none"]}
+        /\ suspects' = suspects \cup {cur}
         /\ todo' = todo \ {cur}
         /\ nextOwn' = [nextOwn EXCEPT ![cur] = OwnedView(cur)]
         /\ pc' = "render"
         /\ cur' = NoName
         /\ UNCHANGED <<removals, removed, hold, holds, nextPending, heldNames,
-                       disk, hist, restores, handAdds>>
+                       owned, pending, removedHere, policy, hist, restores,
+                       handAdds>>
 
 \* claude mcp add-json (claude.ts:123-138). Success records the new hash and
 \* clears the marker. A failed or thrown call keeps the old ownership (keep())
@@ -446,7 +473,7 @@ AddEntry ==
         /\ todo' = todo \ {cur}
         /\ pc' = "render"
         /\ cur' = NoName
-        /\ UNCHANGED <<removals, removed, hold, holds, heldNames, owned,
+        /\ UNCHANGED <<removals, removed, suspects, hold, holds, heldNames, owned,
                        pending, removedHere, policy, hist, env>>
      \/ /\ CallFails
         /\ nextOwn' = [nextOwn EXCEPT ![cur] = OwnedView(cur)]
@@ -455,20 +482,22 @@ AddEntry ==
         /\ todo' = todo \ {cur}
         /\ pc' = "render"
         /\ cur' = NoName
-        /\ UNCHANGED <<removals, removed, hold, holds, heldNames, disk, hist,
-                       restores, handAdds>>
+        /\ UNCHANGED <<removals, removed, suspects, hold, holds, heldNames, disk,
+                       hist, restores, handAdds>>
 
-\* setPendingAdd then setOwned (mcp.ts:990-992): a marker never outlives the
-\* entry that wants the name.
+\* The second read (mcp.ts:990-999), then setPendingAdd and setOwned
+\* (1000-1002). A failed pre-add remove gains a marker only when its entry is
+\* gone, and a marker never outlives the entry that wants the name.
+FoundGone(n) == n \in suspects /\ Absent(n)
 Persist ==
   /\ pc = "persist"
   /\ owned' = nextOwn
-  /\ pending' = [n \in Names |-> nextPending[n] /\ Desired(n)]
+  /\ pending' = [n \in Names |-> (nextPending[n] \/ FoundGone(n)) /\ Desired(n)]
   /\ staleSince' = [n \in Names |-> FALSE]
   /\ pc' = "idle"
   /\ cur' = NoName
-  /\ UNCHANGED <<todo, removals, removed, hold, holds, nextOwn, nextPending,
-                 heldNames, native, removedHere, policy, reappearedAt,
+  /\ UNCHANGED <<todo, removals, removed, suspects, hold, holds, nextOwn,
+                 nextPending, heldNames, native, removedHere, policy, reappearedAt,
                  userRemoved, userDropped, heldStrip, env>>
 
 \* ---- between runs ---------------------------------------------------------
@@ -555,6 +584,7 @@ TypeOK ==
   /\ todo \subseteq Names
   /\ removals \subseteq Names
   /\ removed \subseteq Names
+  /\ suspects \subseteq Names
   /\ hold \in BOOLEAN
   /\ holds \in 0..HoldBudget
   /\ native \in [Names -> Values]
@@ -586,13 +616,14 @@ NoAddOverPresent == pc = "cliAdd" => native[cur] = "none"
 NoRecordWhilePresent ==
   (pc = "plan" /\ ~hold) => \A n \in Names : removedHere[n] => Absent(n)
 
-\* Every owned absence at the capture read is attributed: our own failed add
-\* carries a marker (mcp.ts:989-991), anything else is the user's removal.
+\* Every owned absence at the capture read is attributed: our own failed
+\* replacement carries a marker (mcp.ts:989-1001), anything else is the user's
+\* removal.
 AbsenceAttributed ==
   pc = "capture" => \A n \in Names :
     OwnedAbsent(n) => pending[n] \/ userRemoved[n]
 
-\* capture never turns our own failed add into a removal record
+\* capture never turns our own failed replacement into a removal record
 \* (capture.ts:359-366). A record needs a removal by the user.
 OwnAbsenceNotRecorded ==
   \A n \in Names : userRemoved[n] = FALSE => removedHere[n] = FALSE
@@ -634,8 +665,9 @@ NoReAddUserRemoval ==
   \A n \in Names : userRemoved[n] => native[n] # "v2"
 
 \* Reach predicates.
-\* the failed add strands an owned entry: absent, owned, marked
-PendingMarker == \E n \in Names : MarkedAbsence(n)
+\* the failed add strands an owned entry: absent, owned, marked. The entry's own
+\* remove succeeded, so the marker is the add's and not the second read's.
+PendingMarker == \E n \in removed : MarkedAbsence(n)
 \* a held run still queues the marked absence (mcp.ts:177-179)
 HeldRetryQueued == pc = "render" /\ hold /\
                    \E n \in Names : pending[n] /\ n \in todo
@@ -662,6 +694,16 @@ IgnoredRemovalSeen == pc = "plan" /\ \E n \in Ignored : userRemoved[n] /\ Absent
 MarkerKeptAcrossThrow ==
   pc = "persist" /\ budget < FailBudget /\ throws < ThrowBudget /\
   \E n \in removed : nextPending[n]
+\* a pre-add remove exited non-zero after deleting the entry, and the second
+\* read left a marker for it
+GoneAfterFailedRemove ==
+  pc = "idle" /\ throws = ThrowBudget /\ \E n \in suspects : MarkedAbsence(n)
+\* the same for a remove that threw
+GoneAfterThrownRemove ==
+  pc = "idle" /\ budget = FailBudget /\ \E n \in suspects : MarkedAbsence(n)
+\* a pre-add remove failed and changed nothing, so the entry got no marker
+KeptAfterFailedRemove ==
+  pc = "idle" /\ \E n \in suspects : ~Absent(n) /\ pending[n] = FALSE
 \* a hand-added entry under a dropped name was stripped
 Stripped == handAdds < HandAddBudget /\ pc = "persist" /\
             \A n \in Names : policy[n] = "dropped" => Absent(n)
