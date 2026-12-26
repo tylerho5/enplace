@@ -111,13 +111,6 @@ const headerCredential = (value: string): boolean => {
   return m !== null && credentialName(m[1]!);
 };
 
-const flagCredential = (name: string, value: string | undefined): boolean => {
-  if (credentialName(name) && value !== undefined && value !== "") return true;
-  if (value === undefined) return false;
-  if (/^headers?$/i.test(name)) return headerCredential(value) || urlCredential(value) || assignmentCredential(value);
-  return urlCredential(value) || assignmentCredential(value) || tokenValue(value);
-};
-
 const hasText = (v: unknown): boolean =>
   typeof v === "string" ? v !== "" : Array.isArray(v) ? v.some(hasText) : isTable(v) ? Object.values(v).some(hasText) : false;
 
@@ -138,7 +131,9 @@ function argsCredential(args: string[]): boolean {
     const m = /^--?([\w.-]+)(?:=(.*))?$/.exec(a);
     if (m) {
       const value = m[2] !== undefined ? m[2] : i + 1 < args.length && !args[i + 1]!.startsWith("-") ? args[i + 1] : undefined;
-      if (flagCredential(m[1]!, value)) return true;
+      if (value && credentialName(m[1]!)) return true;
+      // the loop reads a separate value as the next argument, so an attached one gets the same checks here
+      if (m[2] && argsCredential([m[2]])) return true;
       continue;
     }
     if (headerCredential(a) || urlCredential(a) || assignmentCredential(a) || tokenValue(a)) return true;
