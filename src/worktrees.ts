@@ -62,7 +62,7 @@ function readLayout(dir: string): Layout | undefined {
 
 // The git dir git discovers from `dir`: a .git directory, a gitdir file, or a bare repo enclosing the path.
 function findGitDir(dir: string): string | undefined {
-  let at = resolve(dir);
+  let at = realpathSync.native(dir);
   for (;;) {
     const dotGit = join(at, ".git");
     if (existsSync(dotGit)) {

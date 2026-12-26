@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { GitError, gitBin, gitEnv, runGit } from "../src/git.js";
@@ -103,6 +103,29 @@ describe("git failures", () => {
     } finally {
       if (saved === undefined) delete process.env.GIT_SSH_COMMAND;
       else process.env.GIT_SSH_COMMAND = saved;
+    }
+  });
+
+  it("uses a core.sshCommand set in the global config after an earlier fetch", async () => {
+    const [repo, source, home] = [initRepo(), initRepo(), tempDir()];
+    const marker = join(home, "ran");
+    const script = join(home, "ssh.mjs");
+    writeFileSync(script, `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(marker)}, "1"); process.exit(255);\n`);
+    const fwd = (p: string) => p.replace(/\\/g, "/");
+    const keys = ["HOME", "USERPROFILE", "GIT_CONFIG_GLOBAL", "GIT_SSH_COMMAND"];
+    const saved = keys.map((k) => [k, process.env[k]] as const);
+    for (const k of keys) delete process.env[k];
+    Object.assign(process.env, { HOME: home, USERPROFILE: home });
+    try {
+      expect((await runGit(repo, ["fetch", source])).status).toBe(0);
+      writeFileSync(join(home, ".gitconfig"), `[core]\n\tsshCommand = '${fwd(process.execPath)}' '${fwd(script)}'\n`);
+      await runGit(repo, ["fetch", "git@example.invalid:o/r.git"], { timeoutMs: 20_000 });
+      expect(existsSync(marker)).toBe(true);
+    } finally {
+      for (const [k, v] of saved) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
     }
   });
 

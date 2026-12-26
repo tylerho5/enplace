@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { commonGitDir, gitPath, listWorktrees } from "../src/worktrees.js";
@@ -104,6 +104,15 @@ describe("worktrees", () => {
     git(tempDir(), "clone", "-q", "--bare", initRepo(), bare);
     git(bare, "worktree", "add", "-q", "--detach", join(tempDir(), "detached"));
     await expectGitAnswers(bare);
+  });
+
+  it("matches git for a link into a subfolder of another repo", async () => {
+    const [outer, inner] = [initRepo(), initRepo()];
+    mkdirSync(join(inner, "sub"));
+    const link = join(outer, "link");
+    symlinkSync(join(inner, "sub"), link, "junction");
+    expect(await listWorktrees(link)).toEqual([inner]);
+    await expectGitAnswers(link);
   });
 
   it("starts no git process to read the same worktrees twice", async () => {

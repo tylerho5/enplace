@@ -99,32 +99,27 @@ function toolchainGit(path: string | undefined): string {
   return bin;
 }
 
-// A blob larger than this is not a policy file or an inventory, and buffering it would cost more than the read.
-const MAX_OBJECT_BYTES = 16 * 1024 * 1024;
-
-export interface GitObjects {
-  read(spec: string): Promise<string | null>;
+export interface GitBlobs {
+  read(spec: string): Promise<Buffer | null>;
   close(): void;
 }
 
 // File contents at a ref, served from one `git cat-file --batch` process, so a walk over many files starts one
 // process instead of one per file. The process starts on the first read, and the caller closes it when done.
-// read answers the blob's text, trimmed the way runGit trims stdout, or null: no such spec, no blob at it, or a
-// blob over the size cap.
-export function gitObjects(repo: string, opts: { bin?: string } = {}): GitObjects {
+export function gitBlobs(repo: string, maxBytes: number, opts: { bin?: string } = {}): GitBlobs {
   const bin = !opts.bin || opts.bin === "git" ? gitBin() : opts.bin;
   let child: ChildProcessByStdio<Writable, Readable, null> | null = null;
   let dead = false;
   let buf: Buffer = Buffer.alloc(0);
   let owed = -1; // header mode while -1, else the body bytes still to come
   let serve = false;
-  let waiter: ((text: string | null) => void) | null = null;
+  let waiter: ((blob: Buffer | null) => void) | null = null;
   let tail: Promise<unknown> = Promise.resolve();
 
-  const settle = (text: string | null) => {
+  const settle = (blob: Buffer | null) => {
     const w = waiter;
     waiter = null;
-    w?.(text);
+    w?.(blob);
   };
   const stop = () => {
     dead = true;
@@ -145,16 +140,16 @@ export function gitObjects(repo: string, opts: { bin?: string } = {}): GitObject
           continue;
         }
         owed = Number(m[2]);
-        serve = m[1] === "blob" && owed <= MAX_OBJECT_BYTES;
+        serve = m[1] === "blob" && owed <= maxBytes;
         continue;
       }
       if (buf.length < owed + 1) return;
       const body = buf.subarray(0, owed);
       buf = buf.subarray(owed + 1);
       owed = -1;
-      const text = serve ? body.toString("utf8").trim() : null;
+      const blob = serve ? Buffer.from(body) : null;
       serve = false;
-      settle(text);
+      settle(blob);
     }
   };
   const start = (): boolean => {
@@ -176,7 +171,7 @@ export function gitObjects(repo: string, opts: { bin?: string } = {}): GitObject
     return true;
   };
   const ask = (spec: string) =>
-    new Promise<string | null>((resolve) => {
+    new Promise<Buffer | null>((resolve) => {
       if (dead || !start()) return resolve(null);
       waiter = resolve;
       owed = -1;
@@ -204,6 +199,22 @@ export function gitObjects(repo: string, opts: { bin?: string } = {}): GitObject
       c.stdin.destroy();
       c.kill();
     },
+  };
+}
+
+// A blob larger than this is not a policy file or an inventory, and buffering it would cost more than the read.
+const MAX_OBJECT_BYTES = 16 * 1024 * 1024;
+
+export interface GitObjects {
+  read(spec: string): Promise<string | null>;
+  close(): void;
+}
+
+export function gitObjects(repo: string, opts: { bin?: string } = {}): GitObjects {
+  const blobs = gitBlobs(repo, MAX_OBJECT_BYTES, opts);
+  return {
+    read: async (spec) => (await blobs.read(spec))?.toString("utf8").trim() ?? null,
+    close: blobs.close,
   };
 }
 
@@ -275,7 +286,7 @@ function gitDirs(repo: string): { work: string; common: string } | null {
 
 // What a read of refs and config depends on: HEAD and the ref it names, packed-refs, config, the worktree list, and
 // the remote refs a fetch moves. Null where there is no git dir to watch, so callers ask git every time.
-export function gitStateKey(repo: string, extra: string[] = []): string | null {
+export function gitStateKey(repo: string): string | null {
   const dirs = gitDirs(repo);
   if (!dirs) return null;
   // Reftable refs live in files this key does not stamp, and its HEAD file is a fixed stub.
@@ -296,7 +307,6 @@ export function gitStateKey(repo: string, extra: string[] = []): string | null {
     stamp(join(dirs.common, "config")),
     listing(join(dirs.common, "worktrees")),
     remotes,
-    ...extra,
   ].join("|");
 }
 
@@ -304,8 +314,8 @@ export function gitStateKey(repo: string, extra: string[] = []): string | null {
 // git, changes the key. Only reads that ignore the worktree's files may use it.
 const stated = new Map<string, { state: string; value: Promise<unknown> }>();
 
-export function memoGitState<T>(repo: string, label: string, compute: () => Promise<T>, extra: string[] = []): Promise<T> {
-  const state = gitStateKey(repo, extra);
+export function memoGitState<T>(repo: string, label: string, compute: () => Promise<T>): Promise<T> {
+  const state = gitStateKey(repo);
   if (state === null) return compute();
   const key = `${label}\0${repo}`;
   const hit = stated.get(key);
@@ -317,18 +327,9 @@ export function memoGitState<T>(repo: string, label: string, compute: () => Prom
   return value;
 }
 
-// core.sshCommand reads the global config and the GIT_CONFIG_* env too, so the key carries what they point at.
-const sshKeyExtra = () => [
-  process.env.HOME ?? "-",
-  stamp(process.env.GIT_CONFIG_GLOBAL ?? ""),
-  process.env.GIT_CONFIG_COUNT ?? "-",
-];
-
-function userSshCommand(cwd: string, bin: string): Promise<boolean> {
-  return memoGitState(cwd, `ssh\0${bin}`, async () => {
-    const cfg = await run(cwd, ["config", "--get", "core.sshCommand"], bin, 5_000, gitEnv(process.env, false)).catch(() => null);
-    return cfg?.status === 0 && !!cfg.stdout;
-  }, sshKeyExtra());
+async function userSshCommand(cwd: string, bin: string): Promise<boolean> {
+  const cfg = await run(cwd, ["config", "--get", "core.sshCommand"], bin, 5_000, gitEnv(process.env, false)).catch(() => null);
+  return cfg?.status === 0 && !!cfg.stdout;
 }
 
 export async function runGit(cwd: string, args: string[], opts: GitOptions = {}): Promise<GitResult> {

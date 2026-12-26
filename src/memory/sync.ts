@@ -1,15 +1,14 @@
-import { execFile, spawn, type ChildProcessByStdio } from "node:child_process";
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
-import type { Readable, Writable } from "node:stream";
 import type { Env } from "../agents/registry.js";
 import { needs, note, quoteArg, result } from "../commands/common.js";
 import { checkoutAt, discoverCheckouts, type Checkout, type Device } from "../device.js";
 import { loadState, seenCheckouts } from "../state.js";
 import { runCommand, type Runner } from "../exec.js";
-import { failure, gitBin, gitEnv, memoGitState, runGit, type GitResult } from "../git.js";
+import { failure, gitBlobs, gitEnv, memoGitState, runGit, type GitResult } from "../git.js";
 import { appendJournal, utc, type JournalEvent } from "../journal.js";
 import { NAME } from "../name.js";
 import { skippedResult, type Change, type NeedsYou, type Result, type Unchanged } from "../output.js";
@@ -161,108 +160,6 @@ async function commitTimed(clone: string, editTimes: Map<string, number>, nowMs:
     });
     if (r.status !== 0) throw failure(["commit"], r);
   }
-}
-
-interface BlobSource {
-  read(oid: string): Promise<Buffer | null>;
-  close(): void;
-}
-
-// One `cat-file --batch` answers every blob an operation reads: an oid line goes in, and a header
-// naming the type and size comes back followed by exactly that many bytes and a newline. A blob git
-// does not have answers "missing", and a process that has exited answers nothing, so both read as null.
-export function blobSource(clone: string): BlobSource {
-  type Batch = ChildProcessByStdio<Writable, Readable, null>;
-  let child: Batch | null = null;
-  let dead = false;
-  let buf: Buffer = Buffer.alloc(0);
-  let owed = -1; // header mode while -1, else the body bytes still to come
-  let oversize = false;
-  let waiter: ((b: Buffer | null) => void) | null = null;
-  let tail: Promise<unknown> = Promise.resolve();
-
-  const settle = (b: Buffer | null) => {
-    const w = waiter;
-    waiter = null;
-    w?.(b);
-  };
-  const stop = () => {
-    dead = true;
-    buf = Buffer.alloc(0);
-    owed = -1;
-    settle(null);
-  };
-  const drain = () => {
-    while (waiter !== null) {
-      if (owed < 0) {
-        const end = buf.indexOf(10);
-        if (end < 0) return;
-        const size = / blob (\d+)$/.exec(buf.subarray(0, end).toString("latin1"));
-        buf = buf.subarray(end + 1);
-        if (size === null) {
-          settle(null);
-          continue;
-        }
-        owed = Number(size[1]);
-        oversize = owed > MAX_BLOB_BYTES;
-        continue;
-      }
-      if (buf.length < owed + 1) return;
-      const body = oversize ? null : Buffer.from(buf.subarray(0, owed));
-      buf = buf.subarray(owed + 1);
-      owed = -1;
-      oversize = false;
-      settle(body);
-    }
-  };
-  const start = (): boolean => {
-    if (child !== null) return true;
-    try {
-      child = spawn(gitBin(), ["cat-file", "--batch"], { cwd: clone, env: gitEnv(), stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
-    } catch {
-      dead = true;
-      return false;
-    }
-    child.stdout.on("data", (chunk: Buffer) => {
-      buf = buf.length === 0 ? Buffer.from(chunk) : Buffer.concat([buf, chunk]);
-      drain();
-    });
-    child.stdout.on("error", stop);
-    child.stdin.on("error", stop);
-    child.on("error", stop);
-    child.on("close", stop);
-    return true;
-  };
-  const ask = (oid: string) =>
-    new Promise<Buffer | null>((resolve) => {
-      if (dead || !start()) return resolve(null);
-      waiter = resolve;
-      owed = -1;
-      try {
-        child!.stdin.write(`${oid}\n`);
-      } catch {
-        stop();
-      }
-    });
-
-  return {
-    // One read at a time, so a reply cannot land in another read's frame.
-    read: (oid) => {
-      const next = tail.then(() => ask(oid));
-      tail = next.catch(() => undefined);
-      return next;
-    },
-    close: () => {
-      const c = child;
-      dead = true;
-      child = null;
-      settle(null);
-      buf = Buffer.alloc(0);
-      if (c === null) return;
-      c.stdin.destroy();
-      c.kill();
-    },
-  };
 }
 
 export function readGitBlob(clone: string, oid: string): Promise<Buffer | null> {
@@ -458,7 +355,7 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
   const skip = (id: string, error: string) => storeErrors.set(id, [...(storeErrors.get(id) ?? []), error]);
   const stoppedResult = () => result("no_change", { changedText: "Nothing.", unchanged: [note("memory_sync_stopped", "Memory sync stopped before its network exchange because the watcher is shutting down")] });
   // The batch starts on the first blob read and is killed with the pass, so a throw cannot leak it.
-  const blobs = blobSource(clone);
+  const blobs = gitBlobs(clone, MAX_BLOB_BYTES);
 
   try {
     const paths = await clonePaths(clone);
