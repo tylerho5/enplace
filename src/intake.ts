@@ -2,6 +2,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { cp, lstat, mkdir, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import type { AgentDef } from "./agents/registry.js";
+import { replaceFile } from "./fsedit.js";
 import { runGit } from "./git.js";
 import { discoverCheckouts, expandHome, listLibrary, type Checkout, type Device } from "./device.js";
 import { NAME, POLICY_FILE } from "./name.js";
@@ -256,7 +257,7 @@ async function copyVerified(from: string, to: string) {
     await cp(from, tmp, { recursive: true, errorOnExist: true, force: false, verbatimSymlinks: true, preserveTimestamps: true });
     const [a, b] = await Promise.all([list(from), list(tmp)]);
     if (a.join("\n") !== b.join("\n")) throw new Error(`copy of ${from} did not verify`);
-    await rename(tmp, to);
+    await replaceFile(tmp, to);
   } catch (e) {
     await rm(tmp, { recursive: true, force: true }).catch(() => undefined);
     throw e;
@@ -283,11 +284,13 @@ async function moveDir(
   }
 }
 
-async function writeAtomic(file: string, text: string) {
+async function writeAtomic(file: string, text: string, stillCurrent: () => boolean): Promise<boolean> {
   const tmp = `${file}.${process.pid}.tmp`;
   try {
     await writeFile(tmp, text);
-    await rename(tmp, file);
+    if (await replaceFile(tmp, file, { stillCurrent })) return true;
+    await rm(tmp, { force: true });
+    return false;
   } catch (e) {
     await rm(tmp, { force: true }).catch(() => undefined);
     throw e;
@@ -353,9 +356,9 @@ export async function adopt(
   }
 
   const policyFile = join(repo, POLICY_FILE);
+  const policyUnchanged = () => !opts.beforeWrite?.();
   try {
-    if (opts.beforeWrite?.()) throw new PolicyChanged();
-    await writeAtomic(policyFile, text);
+    if (!policyUnchanged() || !(await writeAtomic(policyFile, text, policyUnchanged))) throw new PolicyChanged();
   } catch (e) {
     const changedMidWay = e instanceof PolicyChanged;
     try {

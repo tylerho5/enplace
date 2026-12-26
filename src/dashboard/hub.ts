@@ -1,8 +1,9 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { configDir } from "../device.js";
 import type { Runner } from "../exec.js";
+import { replaceFileSync } from "../fsedit.js";
 import { DEVICES_DIR } from "../inventory.js";
 import { NAME, POLICY_FILE } from "../name.js";
 import type { Policy } from "../policy/types.js";
@@ -49,7 +50,7 @@ export function recordDeviceToken(repo: string, device: string, token: string): 
   const tmp = `${file}.${process.pid}.tmp`;
   try {
     writeFileSync(tmp, next);
-    renameSync(tmp, file);
+    replaceFileSync(tmp, file);
   } catch (e) {
     rmSync(tmp, { force: true });
     throw e;

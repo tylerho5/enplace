@@ -1,9 +1,10 @@
-import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, normalize, relative, sep } from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { builtinAgents, type Env } from "../agents/registry.js";
 import { loadDevice, type Checkout } from "../device.js";
+import { replaceFileSync } from "../fsedit.js";
 import { blockLines, mergeExclude } from "../gitexclude.js";
 import { indexStamp, repoAbove } from "../gitindex.js";
 import { NAME, CONFIG_DIR_NAME, DEVICE_FILE, POLICY_FILE } from "../name.js";
@@ -343,8 +344,15 @@ async function excludeCreated(root: string, name: string): Promise<void> {
   if (next === current) return;
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.${NAME}-${process.pid}`;
-  writeFileSync(tmp, next);
-  renameSync(tmp, file);
+  try {
+    writeFileSync(tmp, next);
+    replaceFileSync(tmp, file);
+  } catch (e) {
+    try {
+      rmSync(tmp, { force: true });
+    } catch {}
+    throw e;
+  }
 }
 
 export interface FileHooks {

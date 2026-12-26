@@ -9,7 +9,7 @@ import { everywhere, give } from "../policy/reach.js";
 import { appendJournal, utc } from "../journal.js";
 import { realOr } from "../sync.js";
 import { commitAndRender, mutate, propose, refineConfig } from "./change.js";
-import { EVERYWHERE, closest, commandLine, externalOf, listText, note, needs, refused, result, unknown, type Invocation } from "./common.js";
+import { EVERYWHERE, closest, commandLine, externalOf, listText, note, needs, policyUnchanged, refused, result, unknown, type Invocation } from "./common.js";
 import { isResolved, resolveTarget, type TargetFlags } from "./items.js";
 
 const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -143,7 +143,7 @@ export function adoptPath(inv: Invocation, input: string): Promise<Result> {
     }
     const r = await adopt(
       { kind: "adopt", name, path, agents, ...(frontmatterAuthor(path) ? { author: frontmatterAuthor(path)! } : {}) },
-      ws.repo, ws.text, { settle: false, link: { prefer: ws.device.linkKind } },
+      ws.repo, ws.text, { settle: false, link: { prefer: ws.device.linkKind }, beforeWrite: () => !policyUnchanged(ws) },
     );
     if (!r.changed.some((c) => c.operation === "adopt")) {
       const why = r.needsYou[0] ?? needs("adopt_failed", `${path} was not adopted`);

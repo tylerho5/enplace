@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, normalize, relative, sep } from "node:path";
 import { safeMessage } from "./agents/mcpserver.js";
@@ -16,6 +16,7 @@ import { removeSessionHooks } from "./hooks/session.js";
 import { installedLaunch, type Launch } from "./hooks/launch.js";
 import { renderManagedHooks, type HookChange } from "./hooks/managed/render.js";
 import { runGit } from "./git.js";
+import { replaceFileSync } from "./fsedit.js";
 import { clearIndexViews, warmIndexViews } from "./gitindex.js";
 import { adopt, EDIT_SETTLE_MS, scanIntake, settled } from "./intake.js";
 import { BUNDLED_SKILL, ensureBundledSkill } from "./install.js";
@@ -140,11 +141,13 @@ export async function git(repo: string, args: string[]): Promise<string | null> 
 
 export const countRange = async (repo: string, args: string[]) => Number((await git(repo, ["rev-list", "--count", ...args])) ?? 0);
 
-function writeAtomic(file: string, text: string) {
+function writeAtomic(file: string, text: string, stillCurrent: () => boolean): boolean {
   const tmp = `${file}.${process.pid}.tmp`;
   try {
     writeFileSync(tmp, text);
-    renameSync(tmp, file);
+    if (replaceFileSync(tmp, file, { stillCurrent })) return true;
+    rmSync(tmp, { force: true });
+    return false;
   } catch (e) {
     rmSync(tmp, { force: true });
     throw e;
@@ -493,8 +496,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
         out.needsYou.push({ reason_code: "policy_invalid", action: `${NAME} edits would leave ${POLICY_FILE} invalid (${p.errors[0]!.message}); they were not written. Sync again, or fix the file.` });
         return false;
       }
-      if (policyChangedOnDisk()) return false;
-      writeAtomic(policyFile, next);
+      if (policyChangedOnDisk() || !writeAtomic(policyFile, next, () => !policyChangedOnDisk())) return false;
       text = next;
       policy = p.policy;
       return true;

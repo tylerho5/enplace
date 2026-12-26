@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { chmod, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync, renameSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { gitBin, gitEnv, runGit } from "./git.js";
 import { indexKey, indexView, peekIndexView, tracks, type IndexAt } from "./gitindex.js";
@@ -198,6 +198,65 @@ export interface EditOptions {
   // Lets a tracked path through: runs after the re-read, before the rename, and must set the skip-worktree flag or throw.
   // `current` is the content the rename replaces and `currentRaw` its undecoded bytes.
   overlay?: (next: string, current: string | null, currentRaw: Buffer | null) => Promise<void>;
+  replace?: ReplaceOptions;
+}
+
+const TRANSIENT_REPLACE = new Set(["EPERM", "EBUSY", "EACCES"]);
+const REPLACE_DELAYS_MS = [5, 10, 20, 40, 80, 120, 200, 300] as const;
+const sleepWord = new Int32Array(new SharedArrayBuffer(4));
+
+export interface ReplaceOptions {
+  platform?: NodeJS.Platform;
+  delaysMs?: readonly number[];
+  rename?: (from: string, to: string) => Promise<void>;
+  sleep?: (ms: number) => Promise<void>;
+  stillCurrent?: () => boolean | Promise<boolean>;
+}
+
+export interface ReplaceSyncOptions {
+  platform?: NodeJS.Platform;
+  delaysMs?: readonly number[];
+  renameSync?: (from: string, to: string) => void;
+  sleepSync?: (ms: number) => void;
+  stillCurrent?: () => boolean;
+}
+
+const retryableReplace = (e: unknown, platform: NodeJS.Platform) =>
+  platform === "win32" && TRANSIENT_REPLACE.has((e as NodeJS.ErrnoException | null)?.code ?? "");
+
+// Windows rejects rename over a file another process has open for reading; retry brief locks before giving up.
+export async function replaceFile(from: string, to: string, opts: ReplaceOptions = {}): Promise<boolean> {
+  const platform = opts.platform ?? process.platform;
+  const delays = opts.delaysMs ?? REPLACE_DELAYS_MS;
+  const mv = opts.rename ?? rename;
+  const pause = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  for (let i = 0; ; i++) {
+    try {
+      await mv(from, to);
+      return true;
+    } catch (e) {
+      if (!retryableReplace(e, platform) || i >= delays.length) throw e;
+      await pause(delays[i]!);
+      if (opts.stillCurrent && !(await opts.stillCurrent())) return false;
+    }
+  }
+}
+
+export function replaceFileSync(from: string, to: string, opts: ReplaceSyncOptions = {}): boolean {
+  const platform = opts.platform ?? process.platform;
+  const delays = opts.delaysMs ?? REPLACE_DELAYS_MS;
+  const mv = opts.renameSync ?? renameSync;
+  const pause = opts.sleepSync ?? ((ms: number) => { Atomics.wait(sleepWord, 0, 0, ms); });
+  for (let i = 0; ; i++) {
+    try {
+      mv(from, to);
+      return true;
+    } catch (e) {
+      if (!retryableReplace(e, platform) || i >= delays.length) throw e;
+      pause(delays[i]!);
+      if (opts.stillCurrent && !opts.stillCurrent()) return false;
+    }
+  }
 }
 
 // undefined keeps the file, null deletes it. Re-reads before replacing and retries once if the file moved underneath.
@@ -224,16 +283,20 @@ export async function editFile(given: string, transform: Transform, opts: EditOp
     await mkdir(dirname(path), { recursive: true });
     const tmp = `${path}.${NAME}-${process.pid}`;
     const mode = (await stat(path).catch(() => null))?.mode;
+    const unchanged = async () => (await readOrNull(path, encoding)) === current;
     try {
       await writeFile(tmp, next, { encoding });
       if (mode !== undefined) await chmod(tmp, mode & 0o7777);
       await opts.beforeReplace?.(path);
-      if ((await readOrNull(path, encoding)) !== current) {
+      if (!(await unchanged())) {
         await rm(tmp, { force: true });
         continue;
       }
       await overlay?.(next, current, currentRaw);
-      await rename(tmp, path);
+      if (!(await replaceFile(tmp, path, { ...opts.replace, stillCurrent: unchanged }))) {
+        await rm(tmp, { force: true });
+        continue;
+      }
     } catch (e) {
       // A failed write must not leave the new content beside the destination.
       await rm(tmp, { force: true }).catch(() => undefined);
