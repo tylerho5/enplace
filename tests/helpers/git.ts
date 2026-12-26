@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gitBin } from "../../src/git.js";
 
 export function tempDir(): string {
   return realpathSync.native(mkdtempSync(join(tmpdir(), "enplace-git-")));
@@ -100,9 +101,10 @@ function repath(root: string, from: string, to: string): void {
 
 export function git(cwd: string, ...args: string[]): string {
   const home = join(cwd, ".home-isolated");
-  return execFileSync("git", args, {
+  return execFileSync(gitBin(), args, {
     cwd,
     encoding: "utf8",
+    windowsHide: true,
     env: {
       ...fastConfigEnv(),
       PATH: process.env.PATH ?? "",

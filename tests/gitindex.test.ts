@@ -8,6 +8,7 @@ import { trackedStatus, trackedStatusSync } from "../src/fsedit.js";
 import { clearIndexViews, indexCacheDir, indexKey, indexStamp, indexView } from "../src/gitindex.js";
 import { trackedPaths } from "../src/worktrees.js";
 import { git, tempDir } from "./helpers/git.js";
+import { gitBin } from "../src/git.js";
 
 const write = (path: string, text: string) => {
   mkdirSync(dirname(path), { recursive: true });
@@ -27,7 +28,7 @@ function fixture() {
 }
 
 const rel = (dir: string, path: string) => relative(dir, path).split(sep).join("/");
-const raw = (dir: string, args: string[]) => spawnSync("git", args, { cwd: dir, encoding: "utf8" });
+const raw = (dir: string, args: string[]) => spawnSync(gitBin(), args, { cwd: dir, encoding: "utf8", windowsHide: true });
 
 // What each caller asked git before the view; `entry` is the path's own index line, empty for a folder.
 function direct(dir: string, path: string) {

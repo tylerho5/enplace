@@ -4,9 +4,10 @@ import { dirname, join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { merge3, mergeFetched, mergeIndex, preferOurs, type ConflictInput, type Resolution } from "../../src/memory/merge.js";
 import { fromTemplate, tempDir } from "../helpers/git.js";
+import { gitBin } from "../../src/git.js";
 
 const g = (cwd: string, ...args: string[]) =>
-  execFileSync("git", args, {
+  execFileSync(gitBin(), args, {
     cwd,
     encoding: "utf8",
     env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
