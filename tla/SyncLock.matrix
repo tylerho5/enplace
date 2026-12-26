@@ -4,7 +4,7 @@
 #
 # Block 1 asserts mutual exclusion and what a restore may write, in runs whose
 # MaxAge < LiveMax. Below LiveMax the stale test refuses to take over a lock
-# whose pid still answers (src/repo.ts:477-493), so a live holder cannot be
+# whose pid still answers (src/repo.ts:766-784), so a live holder cannot be
 # displaced and both Exclusive and LockRecordsHolder have to hold.
 #
 # Block 2 crosses the LiveMax boundary: a lock at least LiveMax old is stale
@@ -16,18 +16,34 @@
 # a live holder to be taken over.
 #
 # Block 3 asserts liveness: a lock left by a crashed process, aged past StaleMs,
-# is eventually taken over.
+# is eventually taken over (StaleRecovered).
+#
+# Block 4 asserts the same without the age: the owner's pid no longer answers on
+# this machine, so its lock is taken over at once (DeadRecovered). The
+# dead-at-once runs keep the clock below StaleMs, so the pid test is the only
+# way in. This block leaves out the runs that cross LiveMax. There a live
+# holder's lock can be taken over, and that takeover combined with the orphaned
+# lock below replaces a dead owner's body with a live process's leftover written
+# at the clock bound, which the model's saturated clock can never age. In the
+# code that leftover ages and is taken over after the lease, so the delay is
+# real and the endless wait is the bound's.
 #
 # Residual, measured outside this matrix: the acquire's judgement read
-# (src/repo.ts:545) and its rename (558-564) are two syscalls, so a lock another
+# (src/repo.ts:866) and its rename (879-885) are two syscalls, so a lock another
 # process creates between them is the one the rename carries aside, leaving
 # sync.lock empty while its holder is inside. With four contenders (one crashed,
 # one claimer, one taker, one newcomer) a newcomer creates sync.lock in that gap
 # and Exclusive is violated. That run needs Procs={p,q,r,s} StaleMs=1 LiveMax=2
-# MaxAge=1, where TLC finds the violation in 15309 distinct states, so it is not
+# MaxAge=1, where TLC finds the violation in a 13-state trace, so it is not
 # a run in this file: three contenders leave no fourth process to create in the
 # gap, which is why every asserted run here passes. tests/sync-lock-race.test.ts
 # with tests/helpers/hold-lock.mjs is the multi-process measurement of it.
+#
+# A second residual of the same two syscalls is inside this matrix as a reach,
+# not a property: OrphanedLock, where a put-back restores the body of a process
+# that has already finished, so the lock reads busy with nobody inside until
+# that process exits or the one-hour cap passes. SyncLock.tla's header tells the
+# steps.
 #
 # Constants. Procs is the contender count (2 and 3 are the required sizes; the
 # one-process run is the uncontended release). StaleMs is the lease, LiveMax the
@@ -43,6 +59,11 @@ check INVARIANTS TypeOK Exclusive LockRecordsHolder ReleaseKeepsNewer RestoresFa
 reach StaleTakeover | three-contenders
 # the claimer is handing a fresh lock back instead of entering it
 reach PutBackPending | three-contenders
+# a dead owner's lock was taken over before it reached the lease
+reach FreshDeadTakeover | dead-at-once
+# LIMITATION WITNESS, not a passing property: a put-back left sync.lock holding
+# the body of a live process that had already finished its section
+reach OrphanedLock | three-contenders
 # one process: create, enter, release, with no contender to interleave
 run one-contender | Procs={p} StaleMs=1 LiveMax=3 MaxAge=2
 # two contenders, both StaleMs and LiveMax boundaries below MaxAge
@@ -52,6 +73,9 @@ run three-contenders | Procs={p,q,r} StaleMs=1 LiveMax=3 MaxAge=2
 # StaleMs=2 with MaxAge=3: a live holder ages past StaleMs, just below LiveMax
 run two-boundary | Procs={p,q} StaleMs=2 LiveMax=4 MaxAge=3
 run three-boundary | Procs={p,q,r} StaleMs=2 LiveMax=4 MaxAge=3
+# the clock never reaches StaleMs: a crashed owner's lock is taken over by its dead pid alone
+run dead-at-once | Procs={p,q} StaleMs=3 LiveMax=4 MaxAge=2
+run dead-at-once-three | Procs={p,q,r} StaleMs=3 LiveMax=4 MaxAge=2
 
 # ---- the LiveMax trade-off: a live holder past LiveMax may be taken over -----
 spec SyncLock.tla
@@ -73,6 +97,18 @@ run three-boundary | Procs={p,q,r} StaleMs=2 LiveMax=4 MaxAge=3
 run live-crossed | Procs={p,q,r} StaleMs=1 LiveMax=3 MaxAge=3
 run live-crossed-two | Procs={p,q} StaleMs=2 LiveMax=4 MaxAge=4
 
+# ---- liveness: a crashed owner's lock is taken over whatever its age --------
+spec SyncLock.tla
+check INVARIANTS TypeOK
+check PROPERTIES DeadRecovered
+run one-contender | Procs={p} StaleMs=1 LiveMax=3 MaxAge=2
+run two-contenders | Procs={p,q} StaleMs=1 LiveMax=3 MaxAge=2
+run three-contenders | Procs={p,q,r} StaleMs=1 LiveMax=3 MaxAge=2
+run two-boundary | Procs={p,q} StaleMs=2 LiveMax=4 MaxAge=3
+run three-boundary | Procs={p,q,r} StaleMs=2 LiveMax=4 MaxAge=3
+run dead-at-once | Procs={p,q} StaleMs=3 LiveMax=4 MaxAge=2
+run dead-at-once-three | Procs={p,q,r} StaleMs=3 LiveMax=4 MaxAge=2
+
 #@ smoke
 # Smoke tier: one run per block above, the smallest that still exercises it (two contenders).
 # verify:formal runs this section by default and the section above with --full.
@@ -86,3 +122,7 @@ spec SyncLock.tla
 check INVARIANTS TypeOK
 check PROPERTIES StaleRecovered
 run two-contenders | Procs={p,q} StaleMs=1 LiveMax=3 MaxAge=2
+spec SyncLock.tla
+check INVARIANTS TypeOK
+check PROPERTIES DeadRecovered
+run dead-at-once | Procs={p,q} StaleMs=3 LiveMax=4 MaxAge=2

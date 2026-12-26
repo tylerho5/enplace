@@ -11,29 +11,41 @@
    commits, a failure or a crash can lose an uncommitted edit, move the branch
    off a commit the user made, or land a result that was never built.
 
-   Sources followed (src/repo.ts):
-     rebaseOwnCommits     the authorship check, then integrateOwnCommits
-     integrateOwnCommits  reads the original HEAD and branch; planReplay; the
-                          scratch build (rebase unless a commit carries a
-                          follow move, then replay); the guard that HEAD and
-                          the branch are unchanged; `reset --keep <built>`;
-                          dropBackupTags
+   Sources followed:
+     src/repo.ts:112-135  pull: a dirty clone returns before any integration
+                          (123); ahead and behind runs rebaseOwnCommits (128)
+     src/repo.ts:190-194  rebaseOwnCommits: the authorship check, then
+                          integrateOwnCommits
+     src/repo.ts:201-224  integrateOwnCommits: reads the original HEAD (202)
+                          and refuses a detached one (203-204); planReplay
+                          (206); the scratch build (208-216: rebase unless a
+                          commit carries a follow move, then replay); the
+                          refusal when nothing was built (217); the guard that
+                          HEAD and the branch are unchanged (218-219);
+                          `reset --keep <built>` (220-221); dropBackupTags
+     src/repo.ts:232-247  withScratch: sweepScratch (233), `worktree add
+                          --detach` (239-240), the build (241), then `worktree
+                          remove --force`, rmSync and a prune fallback in the
+                          finally (242-246), all before it returns
+     src/repo.ts:250-268  sweepScratch: removes a scratch worktree a killed
+                          sync left behind once it is ten minutes old (263,
+                          STALE_LOCK_MS at 683), and leaves a younger one
      planReplay           read-only: merge base, the both-sides agreement
                           check, op replay over git objects; null refuses
-     withScratch          sweepScratch, `worktree add --detach`, the build,
-                          then `worktree remove --force`, rmSync and a prune
-                          fallback in the finally
-     sweepScratch         removes a scratch worktree a killed sync left behind
      applyReplay          inside the scratch worktree only: `reset --hard`,
                           checkout and rm of the local commits' paths from git
                           objects, the policy text, commit
      pushWithRetry        a rejected push fetches and runs the same
                           integrateOwnCommits before pushing again
 
-   The run, in order: Sweep, Plan, Add, Rebase (skipped when Moves), Replay
-   (when the rebase failed or was skipped), Guard, Land, Cleanup. A refusal in
-   Replay, Guard or Land still runs Cleanup. A crashed process skips Cleanup,
-   so its scratch worktree stays registered until a later run's Sweep.
+   The run, in order: Check, Plan, Sweep, Add, Rebase (skipped when Moves),
+   Replay (when the rebase failed or was skipped), Cleanup, Guard, Land. The
+   cleanup is withScratch's finally, so it runs after a build and after a
+   refusal alike, and before the guard: by the time the result lands, the
+   scratch worktree is gone and only the built commit's id is left. A crashed
+   process skips whatever came next, so a crash between Add and Cleanup leaves
+   its scratch worktree registered until a later run's Sweep finds it old
+   enough.
 
    Assumptions:
    - Every git command is atomic: a failure or a kill leaves the repository as
@@ -50,13 +62,20 @@
      an uncommitted change), so the branch moves off it and only HEAD's reflog
      still names it. The model keeps that window and checks that it is the only
      way a user commit leaves the branch.
+   - A stray worktree's age is fixed for the run (StrayYoung). A young one
+     belongs to a sync that may still be running, or to one killed less than
+     ten minutes ago.
    Omitted:
    - Op computation and TOML text. planReplay and applyOp are opaque: a replay
      that refuses is the constant PlanRefuses, a replay commit that fails is
      ReplayFails. Lean's PolicyReplay covers the op algebra.
    - The push itself, and the remote moving again after the fetch.
-   - The sync lock and a second enplace process; sweeping a live scratch
-     worktree of another process is excluded by the age check and the lock.
+   - The sync lock and a second enplace process.
+   - A cleanup that throws (rmSync after its retries), and a `git gc
+     --prune=now` between the cleanup and the landing, which would remove the
+     built commit and make `reset --keep` refuse.
+   - HEAD detached by the user during the run: the guard compares the branch
+     name as well (218), and the model folds that into "HEAD moved".
 *)
 EXTENDS Naturals
 
@@ -69,10 +88,12 @@ EXTENDS Naturals
 \*         "remote" (a file the result changes) or "other"
 \* UserCommits: the user commits in the clone at some point during the run
 \* CrashAt: "none", or the step after which the process dies
-\* Stray: a killed earlier run left its scratch worktree registered
-CONSTANTS Moves, RebaseFails, PlanRefuses, ReplayFails, AddFails, EditOn, UserCommits, CrashAt, Stray
+\* Stray: an earlier run left its scratch worktree registered
+\* StrayYoung: that worktree is less than ten minutes old
+\* Detached: the clone's HEAD is detached when the run starts
+CONSTANTS Moves, RebaseFails, PlanRefuses, ReplayFails, AddFails, EditOn, UserCommits, CrashAt, Stray, StrayYoung, Detached
 
-Steps == {"sweep", "plan", "add", "rebase", "replay", "guard", "land", "cleanup"}
+Steps == {"check", "plan", "sweep", "add", "rebase", "replay", "cleanup", "guard", "land"}
 Stages == Steps \cup {"landed", "refused", "crashed"}
 Terminal == {"landed", "refused", "crashed"}
 
@@ -80,16 +101,17 @@ Terminal == {"landed", "refused", "crashed"}
 \* head: "orig", "user" (the user's commit) or "built" (the integrated result)
 \* late: the user's commit landed inside the guard-to-land window
 \* scratch: this run's worktree is registered; stray: an earlier run's is
-\* outcome: what the run reports once Cleanup ran
+\* swept: this run's sweep has run
+\* outcome: what the run reports
 \* over: the result landed while an edit to a file it changes was on disk
-VARIABLES pc, built, head, edit, committed, late, scratch, stray, outcome, over
-vars == <<pc, built, head, edit, committed, late, scratch, stray, outcome, over>>
+VARIABLES pc, built, head, edit, committed, late, scratch, stray, swept, outcome, over
+vars == <<pc, built, head, edit, committed, late, scratch, stray, swept, outcome, over>>
 user == <<edit, committed, late>>
 
 Init ==
-  /\ pc = "sweep" /\ built = FALSE /\ head = "orig"
+  /\ pc = "check" /\ built = FALSE /\ head = "orig"
   /\ edit = "none" /\ committed = FALSE /\ late = FALSE
-  /\ scratch = FALSE /\ stray = Stray /\ outcome = "none" /\ over = FALSE
+  /\ scratch = FALSE /\ stray = Stray /\ swept = FALSE /\ outcome = "none" /\ over = FALSE
 
 Go(s, next) == pc' = IF CrashAt = s THEN "crashed" ELSE next
 
@@ -97,77 +119,94 @@ Go(s, next) == pc' = IF CrashAt = s THEN "crashed" ELSE next
 UserEdit ==
   /\ pc \notin Terminal /\ EditOn # "none" /\ edit = "none"
   /\ edit' = "kept"
-  /\ UNCHANGED <<pc, built, head, committed, late, scratch, stray, outcome, over>>
+  /\ UNCHANGED <<pc, built, head, committed, late, scratch, stray, swept, outcome, over>>
 UserCommit ==
   /\ pc \notin Terminal /\ UserCommits /\ ~committed
   /\ committed' = TRUE /\ head' = "user" /\ late' = (pc = "land")
-  /\ UNCHANGED <<pc, built, edit, scratch, stray, outcome, over>>
+  /\ UNCHANGED <<pc, built, edit, scratch, stray, swept, outcome, over>>
 
 \* ---- the run -------------------------------------------------------------
+\* repo.ts:202-204: a detached HEAD is refused before anything is planned.
+Check ==
+  /\ pc = "check"
+  /\ IF Detached
+     THEN /\ outcome' = "refused" /\ pc' = "refused"
+     ELSE /\ Go("check", "plan") /\ UNCHANGED outcome
+  /\ UNCHANGED <<built, head, user, scratch, stray, swept, over>>
+\* repo.ts:206: planReplay reads only git objects; its verdict is used if the
+\* rebase fails.
+Plan ==
+  /\ pc = "plan" /\ Go("plan", "sweep")
+  /\ UNCHANGED <<built, head, user, scratch, stray, swept, outcome, over>>
+\* repo.ts:233, 250-268: an old stray worktree is removed, a young one stays.
 Sweep ==
   /\ pc = "sweep"
-  /\ stray' = FALSE /\ Go("sweep", "plan")
+  /\ stray' = (stray /\ StrayYoung) /\ swept' = TRUE /\ Go("sweep", "add")
   /\ UNCHANGED <<built, head, user, scratch, outcome, over>>
-\* planReplay reads only git objects; its verdict is used if the rebase fails.
-Plan ==
-  /\ pc = "plan" /\ Go("plan", "add")
-  /\ UNCHANGED <<built, head, user, scratch, stray, outcome, over>>
-\* withScratch returns null before fn runs; the finally has nothing registered.
+\* repo.ts:239-240: a failed `worktree add` returns null before fn runs; the
+\* finally still runs, with nothing registered.
 Add ==
   /\ pc = "add"
   /\ IF AddFails
-     THEN /\ outcome' = "refused" /\ pc' = "refused" /\ UNCHANGED scratch
+     THEN /\ outcome' = "refused" /\ Go("add", "cleanup") /\ UNCHANGED scratch
      ELSE /\ scratch' = TRUE /\ Go("add", IF Moves THEN "replay" ELSE "rebase") /\ UNCHANGED outcome
-  /\ UNCHANGED <<built, head, user, stray, over>>
+  /\ UNCHANGED <<built, head, user, stray, swept, over>>
+\* repo.ts:209-213
 Rebase ==
   /\ pc = "rebase"
   /\ built' = ~RebaseFails
-  /\ Go("rebase", IF RebaseFails THEN "replay" ELSE "guard")
-  /\ UNCHANGED <<head, user, scratch, stray, outcome, over>>
+  /\ Go("rebase", IF RebaseFails THEN "replay" ELSE "cleanup")
+  /\ UNCHANGED <<head, user, scratch, stray, swept, outcome, over>>
+\* repo.ts:215: the planned replay is applied in the scratch worktree, or there
+\* is no plan and nothing is built.
 Replay ==
   /\ pc = "replay"
   /\ IF PlanRefuses \/ ReplayFails
      THEN /\ outcome' = "refused" /\ Go("replay", "cleanup") /\ UNCHANGED built
-     ELSE /\ built' = TRUE /\ Go("replay", "guard") /\ UNCHANGED outcome
-  /\ UNCHANGED <<head, user, scratch, stray, over>>
-\* integrateOwnCommits re-reads HEAD and the branch before it lands anything.
+     ELSE /\ built' = TRUE /\ Go("replay", "cleanup") /\ UNCHANGED outcome
+  /\ UNCHANGED <<head, user, scratch, stray, swept, over>>
+\* repo.ts:242-246, then 217: withScratch's finally removes the worktree, and a
+\* run that built nothing is refused there.
+AfterCleanup == IF outcome = "refused" THEN "refused" ELSE "guard"
+Cleanup ==
+  /\ pc = "cleanup"
+  /\ scratch' = FALSE /\ Go("cleanup", AfterCleanup)
+  /\ UNCHANGED <<built, head, user, stray, swept, outcome, over>>
+\* repo.ts:218-219: integrateOwnCommits re-reads HEAD and the branch before it
+\* lands anything.
 Guard ==
   /\ pc = "guard"
   /\ IF head # "orig"
-     THEN /\ outcome' = "refused" /\ Go("guard", "cleanup")
+     THEN /\ outcome' = "refused" /\ Go("guard", "refused")
      ELSE /\ Go("guard", "land") /\ UNCHANGED outcome
-  /\ UNCHANGED <<built, head, user, scratch, stray, over>>
-\* `reset --keep`: refuses on an uncommitted edit to a file the result changes.
-\* A user commit made after the guard is not an uncommitted change, so the
-\* reset moves the branch off it.
+  /\ UNCHANGED <<built, head, user, scratch, stray, swept, over>>
+\* repo.ts:220-221, `reset --keep`: refuses on an uncommitted edit to a file
+\* the result changes. A user commit made after the guard is not an
+\* uncommitted change, so the reset moves the branch off it.
 Land ==
   /\ pc = "land"
   /\ IF edit = "kept" /\ EditOn = "remote"
      THEN /\ outcome' = "refused" /\ UNCHANGED head
      ELSE /\ outcome' = "landed" /\ head' = "built"
   /\ over' = (head' = "built" /\ edit = "kept" /\ EditOn = "remote")
-  /\ Go("land", "cleanup")
-  /\ UNCHANGED <<built, user, scratch, stray>>
-Cleanup ==
-  /\ pc = "cleanup"
-  /\ scratch' = FALSE /\ pc' = outcome
-  /\ UNCHANGED <<built, head, user, stray, outcome, over>>
+  /\ Go("land", outcome')
+  /\ UNCHANGED <<built, user, scratch, stray, swept>>
 
 \* Stutter at a terminal state, so a stopped run is not reported as a deadlock.
 Done == /\ pc \in Terminal /\ UNCHANGED vars
 
-Next == Sweep \/ Plan \/ Add \/ Rebase \/ Replay \/ Guard \/ Land \/ Cleanup
+Next == Check \/ Plan \/ Sweep \/ Add \/ Rebase \/ Replay \/ Cleanup \/ Guard \/ Land
         \/ UserEdit \/ UserCommit \/ Done
 
 Spec == Init /\ [][Next]_vars
-        /\ WF_vars(Sweep) /\ WF_vars(Plan) /\ WF_vars(Add) /\ WF_vars(Rebase)
-        /\ WF_vars(Replay) /\ WF_vars(Guard) /\ WF_vars(Land) /\ WF_vars(Cleanup)
+        /\ WF_vars(Check) /\ WF_vars(Plan) /\ WF_vars(Sweep) /\ WF_vars(Add) /\ WF_vars(Rebase)
+        /\ WF_vars(Replay) /\ WF_vars(Cleanup) /\ WF_vars(Guard) /\ WF_vars(Land)
 
 \* ---- checks ---------------------------------------------------------------
 TypeOK ==
   /\ pc \in Stages /\ built \in BOOLEAN /\ head \in {"orig", "user", "built"}
   /\ edit \in {"none", "kept", "lost"} /\ committed \in BOOLEAN /\ late \in BOOLEAN
-  /\ scratch \in BOOLEAN /\ stray \in BOOLEAN
+  /\ scratch \in BOOLEAN /\ stray \in BOOLEAN /\ swept \in BOOLEAN
   /\ outcome \in {"none", "landed", "refused"} /\ over \in BOOLEAN
 \* EditKept: no step ever discards the user's uncommitted edit.
 EditKept == edit # "lost"
@@ -179,8 +218,13 @@ UserCommitKept == (committed /\ head # "user") => late
 \* LandsBuilt: HEAD reaches the integrated result only once a build finished.
 LandsBuilt == head = "built" => built
 \* ScratchGone: a run that ended without crashing removed its scratch worktree,
-\* and the sweep cleared any stray one before the run went on.
-ScratchGone == (pc \in {"landed", "refused"} => ~scratch) /\ (pc \notin {"sweep", "crashed"} => ~stray)
+\* and its sweep removed a stray one that was old enough.
+ScratchGone == (pc \in {"landed", "refused"} => ~scratch) /\ ((swept /\ ~StrayYoung) => ~stray)
+\* YoungStrayKept: the sweep never removes a worktree younger than ten minutes,
+\* which may belong to a sync that is still running (repo.ts:263).
+YoungStrayKept == (Stray /\ StrayYoung) => stray
+\* DetachedLeft: a detached HEAD is never moved, and nothing is built for it.
+DetachedLeft == Detached => (head # "built" /\ ~built /\ ~scratch)
 \* Reported: a run that reports landed left the clone at the result, unless the
 \* user committed on top of it afterwards.
 Reported == pc = "landed" => (head = "built" \/ committed)
@@ -188,7 +232,7 @@ Reported == pc = "landed" => (head = "built" \/ committed)
 \* Every run ends: landed, refused or crashed.
 Ends == <>(pc \in Terminal)
 \* A run with a build and nothing in its way lands.
-Clear == EditOn # "remote" /\ ~UserCommits /\ CrashAt = "none" /\ ~AddFails
+Clear == EditOn # "remote" /\ ~UserCommits /\ CrashAt = "none" /\ ~AddFails /\ ~Detached
 Builds == (~Moves /\ ~RebaseFails) \/ ~(PlanRefuses \/ ReplayFails)
 Lands == (Clear /\ Builds) => <>(pc = "landed")
 
@@ -199,6 +243,12 @@ LandedWithEdit == pc = "landed" /\ edit = "kept"
 CommitBeforeGuard == pc = "refused" /\ committed /\ ~late /\ built
 \* The window the model keeps: a commit after the guard is left to the reflog.
 CommitInWindow == pc = "landed" /\ committed /\ late
-\* A crashed run leaves its scratch worktree for the next sweep.
+\* A run killed during the build leaves its scratch worktree for a later sweep.
 StrayLeft == pc = "crashed" /\ scratch
+\* A run killed after the cleanup leaves none, with the result built but not landed.
+CrashedClean == pc = "crashed" /\ ~scratch /\ built /\ head # "built"
+\* A young stray worktree is still there when the run has landed.
+YoungStrayLeft == pc = "landed" /\ stray
+\* A detached HEAD was refused.
+DetachedRefused == pc = "refused" /\ Detached
 ====

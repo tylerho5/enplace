@@ -15,7 +15,7 @@ only no-failures
 +         /\ nextOwn' = [nextOwn EXCEPT ![cur] = "added"]
 
 mutation add-json runs over an entry that is already present
-# runClaudeMcp's present-check remove (claude.ts:82-94) is skipped, so add-json
+# runClaudeMcp's present-check remove (claude.ts:107-119) is skipped, so add-json
 # is called for a name the surface still defines and reports "already exists".
 detects NoAddOverPresent
 only one-failure
@@ -23,16 +23,16 @@ only one-failure
 -           \/ native[n] = "none" /\ pc' = "cliAdd" /\ cur' = n
 +        /\ pc' = "cliAdd" /\ cur' = n
 
-mutation deny a removal without checking the entry is absent
-# capture's deny loop loses its "name in servers" guard (capture.ts:291), so an
-# entry still on the surface is captured as the user's removal.
-detects NoDenyWhilePresent
+mutation record a removal without checking the entry is absent
+# capture's removal loop loses its "name in servers" guard (capture.ts:360), so
+# an entry still on the surface is recorded as the user's removal.
+detects NoRecordWhilePresent
 only one-failure
-- DenyTarget(n) == Desired(n) /\ owned[n] # "none" /\ Absent(n) /\ pending[n] = FALSE
-+ DenyTarget(n) == Desired(n) /\ owned[n] # "none" /\ pending[n] = FALSE
+- RemovalTarget(n) == owned[n] # "none" /\ Absent(n) /\ pending[n] = FALSE /\ n \notin Ignored
++ RemovalTarget(n) == owned[n] # "none" /\ pending[n] = FALSE /\ n \notin Ignored
 
 mutation an add failure after a remove records no marker
-# claude.ts:101/106 push res.pendingAdd, which mcp.ts:559 merges into the marker
+# claude.ts:130/137 push res.pendingAdd, which mcp.ts:989 merges into the marker
 # set. Dropping that leaves an owned absence with nothing to protect it.
 detects AbsenceAttributed
 only one-failure
@@ -41,15 +41,41 @@ only one-failure
 +         /\ nextPending' = nextPending
 
 mutation capture ignores the pending marker
-# capture.ts:291 drops the pending guard, the pre-fix behaviour: our own failed
-# add is captured as the user's removal and a deny rule is written.
-detects PolicyStaysGiven
+# capture.ts:360 drops the pending guard, the pre-fix behaviour: our own failed
+# add is recorded as the user's removal and the server stays off for Claude.
+detects OwnAbsenceNotRecorded
 only one-failure
-- DenyTarget(n) == Desired(n) /\ owned[n] # "none" /\ Absent(n) /\ pending[n] = FALSE
-+ DenyTarget(n) == Desired(n) /\ owned[n] # "none" /\ Absent(n)
+- RemovalTarget(n) == owned[n] # "none" /\ Absent(n) /\ pending[n] = FALSE /\ n \notin Ignored
++ RemovalTarget(n) == owned[n] # "none" /\ Absent(n) /\ n \notin Ignored
+
+mutation capture writes a user removal into the shared policy
+# the rule before 82d508d: a server removed inside one agent became a deny in
+# enplace.toml and went off on every device. capture.ts:365-366 keeps it in the
+# device's own state.
+detects PolicyUntouched
+only no-failures
+-   /\ policy' = policy
++   /\ policy' = [n \in Names |-> IF RemovalTarget(n) THEN "dropped" ELSE policy[n]]
+
+mutation capture records the removal of a server the agent manages itself
+# capture.ts:360 skips a name in the agent's mcp.ignore list. Without that a
+# server the user took out of Claude by hand, and told enplace to leave alone,
+# gets a removal record and a removed_locally note.
+detects IgnoredLeftAlone
+only ignored
+- RemovalTarget(n) == owned[n] # "none" /\ Absent(n) /\ pending[n] = FALSE /\ n \notin Ignored
++ RemovalTarget(n) == owned[n] # "none" /\ Absent(n) /\ pending[n] = FALSE
+
+mutation a held run strips an unowned entry
+# mcp.ts:647 plans the strip list only when capture ran, because capture is
+# what moves an entry's inline credentials to the store before it is removed.
+detects NoStripWhileHeld
+only strip
+- StripAllowed == ~hold
++ StripAllowed == TRUE
 
 mutation apply keeps a marker for an entry it saw on the surface
-# mcp.ts:559 keeps a state marker only while current[name] is undefined. Keeping
+# mcp.ts:989 keeps a state marker only while current[name] is undefined. Keeping
 # it for a present entry lets a stale marker outlive the run that read it.
 detects MarkerClearedOnSight
 only stale-remove
@@ -57,7 +83,7 @@ only stale-remove
 +   /\ nextPending' = pending
 
 mutation reconcile holds an owned absence that carries a marker
-# mcp.ts:118-120 keeps an owned absence out of r.set only while it is missing
+# mcp.ts:177-179 keeps an owned absence out of r.set only while it is missing
 # from the retry list. Dropping that test holds our own failed add forever.
 detects NoMarkedHold
 only held-sync
@@ -65,7 +91,7 @@ only held-sync
 + Held(n) == HoldCandidate(n)
 
 mutation a held run re-adds an absent entry
-# reconcile's hold branch (mcp.ts:118-120) is skipped, so a run without capture
+# reconcile's hold branch (mcp.ts:177-179) is skipped, so a run without capture
 # writes over an absence it never saw, including the user's removal.
 detects NoReAddUserRemoval
 only held-sync
@@ -83,32 +109,33 @@ only fresh-failure
 +         /\ todo' = todo
 
 mutation reconcile only rewrites an entry it can see
-# The set branch (mcp.ts:121-123) also covers an absent owned entry, the retry.
+# The set branch (mcp.ts:180-182) also covers an absent owned entry, the retry.
 # Requiring the native entry makes a failed add permanent.
 detects Restored
 only one-failure
--              (Absent(n) \/ native[n] = owned[n])
-+              native[n] = owned[n]
+-              (Absent(n) \/ native[n] = OwnedView(n))
++              native[n] = OwnedView(n)
 
 mutation the hold branch ignores both the hold flag and the retry list
 # reconcile holds every wanted owned absence: a marked one is never queued, so
 # no later run restores it and its marker stands forever.
 detects MarkedRestored
 only one-failure
-- HoldCandidate(n) == hold /\ Desired(n) /\ OwnedAbsent(n)
-- \* ... and is skipped while the name is in the retry list (pendingAddAt, 118)
+- HoldCandidate(n) == hold /\ Desired(n) /\ OwnedView(n) # "none" /\ Absent(n)
+- \* ... and is skipped while the name is in the retry list (pendingAddAt, 177)
 - Held(n) == HoldCandidate(n) /\ pending[n] = FALSE
-+ HoldCandidate(n) == Desired(n) /\ OwnedAbsent(n)
-+ \* ... and is skipped while the name is in the retry list (pendingAddAt, 118)
++ HoldCandidate(n) == Desired(n) /\ OwnedView(n) # "none" /\ Absent(n)
++ \* ... and is skipped while the name is in the retry list (pendingAddAt, 177)
 + Held(n) == HoldCandidate(n)
 
-mutation capture records a user removal as a policy drop
-# capture.ts:296-302 writes a deny rule. Recording only the ownership deletion
-# leaves the removal unrecorded: the policy keeps giving a name nobody wants.
-detects GenuineRemovalRecorded
+mutation capture forgets a user removal
+# capture.ts:366 and 373 write the removal record. Deleting only the ownership
+# leaves the removal unrecorded: the next render sees a wanted, absent, unowned
+# name and installs it again.
+detects RemovalRecorded
 only held-sync
--   /\ policy' = [n \in Names |-> IF DenyTarget(n) THEN "denied" ELSE policy[n]]
-+   /\ policy' = [n \in Names |-> IF DenyTarget(n) THEN "dropped" ELSE policy[n]]
+-   /\ removedHere' = [n \in Names |-> RecordKept(n) \/ (RemovalTarget(n) /\ Given(n))]
++   /\ removedHere' = [n \in Names |-> RecordKept(n)]
 
 mutation an add failure after a remove records no marker (reach witness)
 # The same missing marker as above, checked against the reach witness: with no

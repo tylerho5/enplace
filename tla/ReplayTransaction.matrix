@@ -8,81 +8,96 @@
 # scratch worktree and landing them with `reset --keep` never discards an
 # uncommitted edit, never lands a result over an edit to a file it changes,
 # never moves the branch off a user commit the guard could see, never reports
-# landed without landing, and never leaves a scratch worktree behind except
-# after a crash, which the next run's sweep clears.
+# landed without landing, never leaves a scratch worktree behind except after
+# a crash during the build, which a later run's sweep clears once it is ten
+# minutes old, never removes a younger one, and never moves a detached HEAD.
 #
 # Constants. Runs are labelled <path>-<case>. Moves skips the rebase (a follow
 # move), RebaseFails sends the run to the replay, PlanRefuses and ReplayFails
 # make the replay refuse, AddFails fails `worktree add`, EditOn is the file the
 # user edits during the run ("none", "remote" = a file the result changes,
 # "other"), UserCommits lets the user commit at any point, CrashAt is the step
-# after which the process dies, and Stray starts with a scratch worktree a
-# killed run left behind.
+# after which the process dies, Stray starts with a scratch worktree an
+# earlier run left behind, StrayYoung makes it less than ten minutes old, and
+# Detached starts the run on a detached HEAD.
 
 # ---- the user edits during the run: rebase, replay, follow-move replay ------
 spec ReplayTransaction.tla
-check INVARIANTS TypeOK EditKept EditRefusesLanding UserCommitKept LandsBuilt ScratchGone Reported
+check INVARIANTS TypeOK EditKept EditRefusesLanding UserCommitKept LandsBuilt ScratchGone Reported YoungStrayKept DetachedLeft
 reach LandedWithEdit | rebase-edit-other
-run rebase-edit-other | Moves=FALSE RebaseFails=FALSE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="other" UserCommits=FALSE CrashAt="none" Stray=FALSE
-run rebase-edit-remote | Moves=FALSE RebaseFails=FALSE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="remote" UserCommits=FALSE CrashAt="none" Stray=FALSE
-run replay-edit-other | Moves=FALSE RebaseFails=TRUE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="other" UserCommits=FALSE CrashAt="none" Stray=FALSE
-run replay-edit-remote | Moves=FALSE RebaseFails=TRUE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="remote" UserCommits=FALSE CrashAt="none" Stray=FALSE
-run moves-edit-remote | Moves=TRUE RebaseFails=FALSE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="remote" UserCommits=FALSE CrashAt="none" Stray=FALSE
+run rebase-edit-other | Moves=FALSE RebaseFails=FALSE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="other" UserCommits=FALSE CrashAt="none" Stray=FALSE StrayYoung=FALSE Detached=FALSE
+run rebase-edit-remote | Moves=FALSE RebaseFails=FALSE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="remote" UserCommits=FALSE CrashAt="none" Stray=FALSE StrayYoung=FALSE Detached=FALSE
+run replay-edit-other | Moves=FALSE RebaseFails=TRUE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="other" UserCommits=FALSE CrashAt="none" Stray=FALSE StrayYoung=FALSE Detached=FALSE
+run replay-edit-remote | Moves=FALSE RebaseFails=TRUE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="remote" UserCommits=FALSE CrashAt="none" Stray=FALSE StrayYoung=FALSE Detached=FALSE
+run moves-edit-remote | Moves=TRUE RebaseFails=FALSE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="remote" UserCommits=FALSE CrashAt="none" Stray=FALSE StrayYoung=FALSE Detached=FALSE
 
 # ---- the user commits during the run --------------------------------------
 spec ReplayTransaction.tla
-check INVARIANTS TypeOK EditKept EditRefusesLanding UserCommitKept LandsBuilt ScratchGone Reported
+check INVARIANTS TypeOK EditKept EditRefusesLanding UserCommitKept LandsBuilt ScratchGone Reported YoungStrayKept DetachedLeft
 reach CommitBeforeGuard | replay-commit
 reach CommitInWindow | replay-commit
-run rebase-commit | Moves=FALSE RebaseFails=FALSE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="none" UserCommits=TRUE CrashAt="none" Stray=FALSE
-run replay-commit | Moves=FALSE RebaseFails=TRUE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="none" UserCommits=TRUE CrashAt="none" Stray=FALSE
-run replay-commit-and-edit | Moves=FALSE RebaseFails=TRUE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="remote" UserCommits=TRUE CrashAt="none" Stray=FALSE
+run rebase-commit | Moves=FALSE RebaseFails=FALSE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="none" UserCommits=TRUE CrashAt="none" Stray=FALSE StrayYoung=FALSE Detached=FALSE
+run replay-commit | Moves=FALSE RebaseFails=TRUE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="none" UserCommits=TRUE CrashAt="none" Stray=FALSE StrayYoung=FALSE Detached=FALSE
+run replay-commit-and-edit | Moves=FALSE RebaseFails=TRUE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="remote" UserCommits=TRUE CrashAt="none" Stray=FALSE StrayYoung=FALSE Detached=FALSE
 
 # ---- refusals: the replay cannot be built, or the worktree cannot be added --
 spec ReplayTransaction.tla
-check INVARIANTS TypeOK EditKept EditRefusesLanding UserCommitKept LandsBuilt ScratchGone Reported
-run replay-plan-refuses | Moves=FALSE RebaseFails=TRUE PlanRefuses=TRUE ReplayFails=FALSE AddFails=FALSE EditOn="other" UserCommits=FALSE CrashAt="none" Stray=FALSE
-run replay-commit-fails | Moves=FALSE RebaseFails=TRUE PlanRefuses=FALSE ReplayFails=TRUE AddFails=FALSE EditOn="remote" UserCommits=FALSE CrashAt="none" Stray=FALSE
-run moves-plan-refuses | Moves=TRUE RebaseFails=FALSE PlanRefuses=TRUE ReplayFails=FALSE AddFails=FALSE EditOn="none" UserCommits=TRUE CrashAt="none" Stray=FALSE
-run add-fails | Moves=FALSE RebaseFails=FALSE PlanRefuses=FALSE ReplayFails=FALSE AddFails=TRUE EditOn="other" UserCommits=FALSE CrashAt="none" Stray=FALSE
+check INVARIANTS TypeOK EditKept EditRefusesLanding UserCommitKept LandsBuilt ScratchGone Reported YoungStrayKept DetachedLeft
+run replay-plan-refuses | Moves=FALSE RebaseFails=TRUE PlanRefuses=TRUE ReplayFails=FALSE AddFails=FALSE EditOn="other" UserCommits=FALSE CrashAt="none" Stray=FALSE StrayYoung=FALSE Detached=FALSE
+run replay-commit-fails | Moves=FALSE RebaseFails=TRUE PlanRefuses=FALSE ReplayFails=TRUE AddFails=FALSE EditOn="remote" UserCommits=FALSE CrashAt="none" Stray=FALSE StrayYoung=FALSE Detached=FALSE
+run moves-plan-refuses | Moves=TRUE RebaseFails=FALSE PlanRefuses=TRUE ReplayFails=FALSE AddFails=FALSE EditOn="none" UserCommits=TRUE CrashAt="none" Stray=FALSE StrayYoung=FALSE Detached=FALSE
+run add-fails | Moves=FALSE RebaseFails=FALSE PlanRefuses=FALSE ReplayFails=FALSE AddFails=TRUE EditOn="other" UserCommits=FALSE CrashAt="none" Stray=FALSE StrayYoung=FALSE Detached=FALSE
 
-# ---- one crash per run, and a stray worktree from an earlier crash --------
+# ---- one crash per run, a stray worktree, and a detached HEAD --------------
 spec ReplayTransaction.tla
-check INVARIANTS TypeOK EditKept EditRefusesLanding UserCommitKept LandsBuilt ScratchGone Reported
+check INVARIANTS TypeOK EditKept EditRefusesLanding UserCommitKept LandsBuilt ScratchGone Reported YoungStrayKept DetachedLeft
+# a kill during the build leaves the scratch worktree
 reach StrayLeft | replay-crash-replay
-run replay-crash-add | Moves=FALSE RebaseFails=TRUE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="remote" UserCommits=FALSE CrashAt="add" Stray=FALSE
-run replay-crash-rebase | Moves=FALSE RebaseFails=TRUE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="remote" UserCommits=FALSE CrashAt="rebase" Stray=FALSE
-run replay-crash-replay | Moves=FALSE RebaseFails=TRUE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="remote" UserCommits=FALSE CrashAt="replay" Stray=FALSE
-run replay-crash-guard | Moves=FALSE RebaseFails=TRUE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="other" UserCommits=TRUE CrashAt="guard" Stray=FALSE
-run replay-crash-land | Moves=FALSE RebaseFails=TRUE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="other" UserCommits=FALSE CrashAt="land" Stray=FALSE
-run rebase-stray | Moves=FALSE RebaseFails=FALSE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="other" UserCommits=FALSE CrashAt="none" Stray=TRUE
+# a kill after the cleanup leaves none: the guard and the landing run without it
+reach CrashedClean | replay-crash-guard
+# a young stray worktree is left alone
+reach YoungStrayLeft | rebase-stray-young
+# a detached HEAD is refused before anything is built
+reach DetachedRefused | detached
+run replay-crash-check | Moves=FALSE RebaseFails=TRUE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="remote" UserCommits=FALSE CrashAt="check" Stray=TRUE StrayYoung=FALSE Detached=FALSE
+run replay-crash-add | Moves=FALSE RebaseFails=TRUE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="remote" UserCommits=FALSE CrashAt="add" Stray=FALSE StrayYoung=FALSE Detached=FALSE
+run replay-crash-rebase | Moves=FALSE RebaseFails=TRUE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="remote" UserCommits=FALSE CrashAt="rebase" Stray=FALSE StrayYoung=FALSE Detached=FALSE
+run replay-crash-replay | Moves=FALSE RebaseFails=TRUE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="remote" UserCommits=FALSE CrashAt="replay" Stray=FALSE StrayYoung=FALSE Detached=FALSE
+run replay-crash-guard | Moves=FALSE RebaseFails=TRUE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="other" UserCommits=TRUE CrashAt="guard" Stray=FALSE StrayYoung=FALSE Detached=FALSE
+run replay-crash-land | Moves=FALSE RebaseFails=TRUE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="other" UserCommits=FALSE CrashAt="land" Stray=FALSE StrayYoung=FALSE Detached=FALSE
+run replay-crash-cleanup | Moves=FALSE RebaseFails=TRUE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="other" UserCommits=TRUE CrashAt="cleanup" Stray=FALSE StrayYoung=FALSE Detached=FALSE
+run rebase-stray | Moves=FALSE RebaseFails=FALSE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="other" UserCommits=FALSE CrashAt="none" Stray=TRUE StrayYoung=FALSE Detached=FALSE
+run rebase-stray-young | Moves=FALSE RebaseFails=FALSE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="other" UserCommits=FALSE CrashAt="none" Stray=TRUE StrayYoung=TRUE Detached=FALSE
+run add-fails-stray-young | Moves=FALSE RebaseFails=FALSE PlanRefuses=FALSE ReplayFails=FALSE AddFails=TRUE EditOn="other" UserCommits=FALSE CrashAt="none" Stray=TRUE StrayYoung=TRUE Detached=FALSE
+run detached | Moves=FALSE RebaseFails=FALSE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="remote" UserCommits=TRUE CrashAt="none" Stray=TRUE StrayYoung=FALSE Detached=TRUE
 
 # ---- liveness: every run ends, and a run with nothing in its way lands -----
 spec ReplayTransaction.tla
 check PROPERTIES Ends Lands
-run rebase-clean | Moves=FALSE RebaseFails=FALSE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="none" UserCommits=FALSE CrashAt="none" Stray=TRUE
-run replay-clean | Moves=FALSE RebaseFails=TRUE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="other" UserCommits=FALSE CrashAt="none" Stray=FALSE
-run moves-clean | Moves=TRUE RebaseFails=FALSE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="other" UserCommits=FALSE CrashAt="none" Stray=FALSE
-run replay-edit-commit | Moves=FALSE RebaseFails=TRUE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="remote" UserCommits=TRUE CrashAt="none" Stray=FALSE
+run rebase-clean | Moves=FALSE RebaseFails=FALSE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="none" UserCommits=FALSE CrashAt="none" Stray=TRUE StrayYoung=FALSE Detached=FALSE
+run replay-clean | Moves=FALSE RebaseFails=TRUE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="other" UserCommits=FALSE CrashAt="none" Stray=FALSE StrayYoung=FALSE Detached=FALSE
+run moves-clean | Moves=TRUE RebaseFails=FALSE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="other" UserCommits=FALSE CrashAt="none" Stray=FALSE StrayYoung=FALSE Detached=FALSE
+run replay-edit-commit | Moves=FALSE RebaseFails=TRUE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="remote" UserCommits=TRUE CrashAt="none" Stray=FALSE StrayYoung=FALSE Detached=FALSE
+run detached-ends | Moves=FALSE RebaseFails=FALSE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="other" UserCommits=FALSE CrashAt="none" Stray=FALSE StrayYoung=FALSE Detached=TRUE
 
 #@ smoke
 # Smoke tier: one run per block above, the smallest that still exercises it.
 # verify:formal runs this section by default and the section above with --full.
 spec ReplayTransaction.tla
-check INVARIANTS TypeOK EditKept EditRefusesLanding UserCommitKept LandsBuilt ScratchGone Reported
+check INVARIANTS TypeOK EditKept EditRefusesLanding UserCommitKept LandsBuilt ScratchGone Reported YoungStrayKept DetachedLeft
 reach LandedWithEdit | rebase-edit-other
-run rebase-edit-other | Moves=FALSE RebaseFails=FALSE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="other" UserCommits=FALSE CrashAt="none" Stray=FALSE
+run rebase-edit-other | Moves=FALSE RebaseFails=FALSE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="other" UserCommits=FALSE CrashAt="none" Stray=FALSE StrayYoung=FALSE Detached=FALSE
 spec ReplayTransaction.tla
-check INVARIANTS TypeOK EditKept EditRefusesLanding UserCommitKept LandsBuilt ScratchGone Reported
+check INVARIANTS TypeOK EditKept EditRefusesLanding UserCommitKept LandsBuilt ScratchGone Reported YoungStrayKept DetachedLeft
 reach CommitInWindow | replay-commit
-run replay-commit | Moves=FALSE RebaseFails=TRUE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="none" UserCommits=TRUE CrashAt="none" Stray=FALSE
+run replay-commit | Moves=FALSE RebaseFails=TRUE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="none" UserCommits=TRUE CrashAt="none" Stray=FALSE StrayYoung=FALSE Detached=FALSE
 spec ReplayTransaction.tla
-check INVARIANTS TypeOK EditKept EditRefusesLanding UserCommitKept LandsBuilt ScratchGone Reported
-run replay-commit-fails | Moves=FALSE RebaseFails=TRUE PlanRefuses=FALSE ReplayFails=TRUE AddFails=FALSE EditOn="remote" UserCommits=FALSE CrashAt="none" Stray=FALSE
+check INVARIANTS TypeOK EditKept EditRefusesLanding UserCommitKept LandsBuilt ScratchGone Reported YoungStrayKept DetachedLeft
+run replay-commit-fails | Moves=FALSE RebaseFails=TRUE PlanRefuses=FALSE ReplayFails=TRUE AddFails=FALSE EditOn="remote" UserCommits=FALSE CrashAt="none" Stray=FALSE StrayYoung=FALSE Detached=FALSE
 spec ReplayTransaction.tla
-check INVARIANTS TypeOK EditKept EditRefusesLanding UserCommitKept LandsBuilt ScratchGone Reported
+check INVARIANTS TypeOK EditKept EditRefusesLanding UserCommitKept LandsBuilt ScratchGone Reported YoungStrayKept DetachedLeft
 reach StrayLeft | replay-crash-replay
-run replay-crash-replay | Moves=FALSE RebaseFails=TRUE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="remote" UserCommits=FALSE CrashAt="replay" Stray=FALSE
+run replay-crash-replay | Moves=FALSE RebaseFails=TRUE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="remote" UserCommits=FALSE CrashAt="replay" Stray=FALSE StrayYoung=FALSE Detached=FALSE
 spec ReplayTransaction.tla
 check PROPERTIES Ends Lands
-run replay-clean | Moves=FALSE RebaseFails=TRUE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="other" UserCommits=FALSE CrashAt="none" Stray=FALSE
+run replay-clean | Moves=FALSE RebaseFails=TRUE PlanRefuses=FALSE ReplayFails=FALSE AddFails=FALSE EditOn="other" UserCommits=FALSE CrashAt="none" Stray=FALSE StrayYoung=FALSE Detached=FALSE

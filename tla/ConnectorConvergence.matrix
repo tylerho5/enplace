@@ -1,124 +1,82 @@
 # Matrix for tlc-matrix.sh over ConnectorConvergence.tla.
 #
 # Every run checks one group of properties, because a run stops at its first
-# violation. ConnectorConvergence.tla's header names the source lines, the
-# assumptions and the one documented limitation behind these blocks.
+# violation. ConnectorConvergence.tla's header names the source lines and the
+# assumptions behind these blocks.
 #
-# Contract checked here: a connector leaves the pulled policy only when the
-# device that introduced it no longer lists it (OwnedRemoval + IntroducedOwn);
-# a sync that merely observes another device's connector never claims deletion
-# authority over it; stable inventories converge and stop committing; failed
-# queries preserve both the policy and the reported set.
+# Contract checked here: each device records its connectors in its own file,
+# devices/<device>.toml. A sync writes only that file; a failed query leaves
+# it as it was; it is rewritten only when what was observed changed; with
+# inventories that stop changing, commits stop and every file holds its
+# device's inventory.
 #
-# NOT checked, by design: global live-union preservation, "every connector in
-# any device's live inventory is in the policy at all times". Device inventories
-# are never shared, so an authorized withdrawal by the introducer can drop a
-# connector another device still lists, until that device re-adds it on its next
-# sync. That stronger property is false under the plan's contract and is not
-# recorded as a passing run: reach LiveUnionBroken (block 5) only witnesses that
-# such a state is reachable. UnionKept is therefore asserted on stable-* runs
-# only, where no inventory moves. RecordedStays (everSeen subset shared) is
-# likewise stable-only: an authorized withdrawal legitimately removes a
-# committed connector.
+# NOT checked: anything about one device's file agreeing with another's. The
+# files are independent by design, so there is no shared connector set, no
+# removal authority and no union to preserve. Two devices configured with one
+# device name are outside the model.
 #
 # Constants. Runs are labelled stable-* (Changes=0: each device's inventory is
-# fixed, the constant-inventory contract) or change-* (Changes>0: a device's
-# claude.ai account gains or loses a connector between its syncs, the legitimate
-# removal). Devices is bounded to 1-3, Connectors to 1-2 in every asserted run
-# (stable-three-connectors adds a third for the stable boundary), each device's
-# account to at most two of them, QueryBudget to 0-2 failed `claude mcp list`
-# calls and Changes to 0-2 inventory changes. Has is the account universe as one
-# two-element set per {device, connector} pair. CommittedAtStart is the connector
-# set already in enplace.toml when the model starts ({} is a fresh policy).
+# fixed) or change-* (Changes>0: a device's claude.ai account gains or loses a
+# connector between its syncs). Devices is bounded to 1-3, Connectors to 2-3,
+# each device's account to at most two of them, QueryBudget to 0-2 failed
+# `claude mcp list` calls and Changes to 0-2 inventory changes. Has is the
+# account universe as one two-element set per {device, connector} pair.
+# CommittedAtStart is the connector set every device's file holds when the
+# model starts ({} is no file; a set the account lacks is a stale file).
+# LegacyAtStart puts a legacy [external] section in enplace.toml.
 
-# ---- stable inventories: every asserted property holds ---------------------
+# ---- safety: one writer per file, no write on failure, no churn ------------
 spec ConnectorConvergence.tla
-check INVARIANTS TypeOK NoWriteOnFailure OnFailureKeepsOwnership Owned IntroducedOwn ClaimsInPolicy UnionKept RecordsOwn
-# the failed-query carry-forward arm reaches the commit stage
+check INVARIANTS TypeOK WritesOwnOnly NoWriteOnFailure NoChurn RecordsOwn LegacyStays
+# the failed-query carry-forward arm reaches the commit stage with entries to carry
 reach CarriedForward | stable-failed-query
-# a commit that keeps a connector its own device does not report
-reach ForeignKept | stable-precommitted
-# non-vacuity of IntroducedOwn/OwnedRemoval: a device holds a claim
-reach IntroducedClaim | stable-two-devices
-run stable-one-device | Devices={d1} Connectors={c1,c2} Has={{d1,c1}} CommittedAtStart={} QueryBudget=1 Changes=0
-run stable-two-devices | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d2,c2}} CommittedAtStart={} QueryBudget=1 Changes=0
-run stable-precommitted | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d2,c2}} CommittedAtStart={c1} QueryBudget=1 Changes=0
-run stable-shared-connector | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d1,c2},{d2,c1}} CommittedAtStart={c1} QueryBudget=1 Changes=0
-run stable-failed-query | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d2,c2}} CommittedAtStart={c2} QueryBudget=2 Changes=0
-run stable-no-failures | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d2,c2}} CommittedAtStart={c1,c2} QueryBudget=0 Changes=0
-run stable-one-device-empty | Devices={d1} Connectors={c1,c2} Has={} CommittedAtStart={c1} QueryBudget=1 Changes=0
-run stable-three-devices | Devices={d1,d2,d3} Connectors={c1,c2} Has={{d1,c1},{d2,c2},{d3,c1}} CommittedAtStart={} QueryBudget=1 Changes=0
-run stable-three-connectors | Devices={d1,d2} Connectors={c1,c2,c3} Has={{d1,c1},{d1,c2},{d2,c2},{d2,c3}} CommittedAtStart={} QueryBudget=1 Changes=0
+# ... and leaves a stale file as it was
+reach StaleKept | stable-stale-files
+# a sync wrote its own file beside another device's different one
+reach WroteBesideAnother | stable-two-devices
+# a successful query that writes nothing
+reach Quiet | stable-no-failures
+# two devices record the same connector, each in its own file
+reach BothRecord | stable-shared-connector
+# the legacy [external] section was removed and the removal committed
+reach LegacyStripped | stable-legacy
+# a device recorded the removal of a connector
+reach RemovalRecorded | change-one-removal
+run stable-one-device | Devices={d1} Connectors={c1,c2} Has={{d1,c1}} CommittedAtStart={} LegacyAtStart=FALSE QueryBudget=1 Changes=0
+run stable-two-devices | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d2,c2}} CommittedAtStart={} LegacyAtStart=FALSE QueryBudget=1 Changes=0
+run stable-stale-files | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d2,c2}} CommittedAtStart={c1} LegacyAtStart=FALSE QueryBudget=1 Changes=0
+run stable-shared-connector | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d1,c2},{d2,c1}} CommittedAtStart={c1} LegacyAtStart=FALSE QueryBudget=1 Changes=0
+run stable-failed-query | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d2,c2}} CommittedAtStart={c2} LegacyAtStart=FALSE QueryBudget=2 Changes=0
+run stable-no-failures | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d2,c2}} CommittedAtStart={c1,c2} LegacyAtStart=FALSE QueryBudget=0 Changes=0
+run stable-one-device-empty | Devices={d1} Connectors={c1,c2} Has={} CommittedAtStart={c1} LegacyAtStart=FALSE QueryBudget=1 Changes=0
+run stable-legacy | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d2,c2}} CommittedAtStart={} LegacyAtStart=TRUE QueryBudget=1 Changes=0
+run stable-three-devices | Devices={d1,d2,d3} Connectors={c1,c2} Has={{d1,c1},{d2,c2},{d3,c1}} CommittedAtStart={} LegacyAtStart=FALSE QueryBudget=1 Changes=0
+run stable-three-connectors | Devices={d1,d2} Connectors={c1,c2,c3} Has={{d1,c1},{d1,c2},{d2,c2},{d2,c3}} CommittedAtStart={} LegacyAtStart=FALSE QueryBudget=1 Changes=0
+run change-one-removal | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d2,c2}} CommittedAtStart={} LegacyAtStart=FALSE QueryBudget=1 Changes=1
+run change-shared-removal | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d1,c2},{d2,c1},{d2,c2}} CommittedAtStart={} LegacyAtStart=FALSE QueryBudget=1 Changes=1
+run change-two-removals | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d1,c2},{d2,c1},{d2,c2}} CommittedAtStart={c1} LegacyAtStart=TRUE QueryBudget=2 Changes=2
 
-# ---- stable inventories: a committed connector never leaves ----------------
+# ---- liveness: commits stop and every file ends up holding its inventory ---
 spec ConnectorConvergence.tla
-check INVARIANTS RecordedStays
-run stable-one-device | Devices={d1} Connectors={c1,c2} Has={{d1,c1}} CommittedAtStart={} QueryBudget=1 Changes=0
-run stable-two-devices | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d2,c2}} CommittedAtStart={} QueryBudget=1 Changes=0
-run stable-precommitted | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d2,c2}} CommittedAtStart={c1} QueryBudget=1 Changes=0
-run stable-shared-connector | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d1,c2},{d2,c1}} CommittedAtStart={c1} QueryBudget=1 Changes=0
-run stable-failed-query | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d2,c2}} CommittedAtStart={c2} QueryBudget=2 Changes=0
-run stable-no-failures | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d2,c2}} CommittedAtStart={c1,c2} QueryBudget=0 Changes=0
-run stable-three-devices | Devices={d1,d2,d3} Connectors={c1,c2} Has={{d1,c1},{d2,c2},{d3,c1}} CommittedAtStart={} QueryBudget=1 Changes=0
-
-# ---- the fixed point exists, with and without inventory changes ------------
-spec ConnectorConvergence.tla
-check PROPERTIES Converges
-run stable-one-device | Devices={d1} Connectors={c1,c2} Has={{d1,c1}} CommittedAtStart={} QueryBudget=1 Changes=0
-run stable-two-devices | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d2,c2}} CommittedAtStart={} QueryBudget=1 Changes=0
-run stable-shared-connector | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d1,c2},{d2,c1}} CommittedAtStart={c1} QueryBudget=1 Changes=0
-run stable-failed-query | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d2,c2}} CommittedAtStart={c2} QueryBudget=2 Changes=0
-run stable-three-devices | Devices={d1,d2,d3} Connectors={c1,c2} Has={{d1,c1},{d2,c2},{d3,c1}} CommittedAtStart={} QueryBudget=1 Changes=0
-run change-one-removal | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d2,c2}} CommittedAtStart={} QueryBudget=1 Changes=1
-run change-shared-removal | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d1,c2},{d2,c1},{d2,c2}} CommittedAtStart={} QueryBudget=1 Changes=1
-run change-two-removals | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d1,c2},{d2,c1},{d2,c2}} CommittedAtStart={} QueryBudget=2 Changes=2
-
-# ---- commits stop, including after a legitimate removal --------------------
-spec ConnectorConvergence.tla
-check PROPERTIES CommitsStop
-# the introducer's withdrawal is reachable: a start-committed connector left
-reach RemovalCommitted | change-one-removal
-# OwnedRemoval's "no longer lists it" half is non-vacuous at the removal
-reach StaleReport | change-shared-removal
-run stable-one-device | Devices={d1} Connectors={c1,c2} Has={{d1,c1}} CommittedAtStart={c2} QueryBudget=1 Changes=0
-run stable-two-devices | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d2,c2}} CommittedAtStart={} QueryBudget=1 Changes=0
-run stable-no-failures | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d2,c2}} CommittedAtStart={} QueryBudget=0 Changes=0
-run change-one-removal | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d2,c2}} CommittedAtStart={} QueryBudget=1 Changes=1
-run change-shared-removal | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d1,c2},{d2,c1},{d2,c2}} CommittedAtStart={} QueryBudget=1 Changes=1
-run change-two-removals | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d1,c2},{d2,c1},{d2,c2}} CommittedAtStart={} QueryBudget=2 Changes=2
-
-# ---- change-* runs: the ownership contract still holds ---------------------
-# The properties asserted here do not claim live-union preservation: a withdrawal
-# removes a connector another device lists (reach below), and that device re-adds
-# it on its next sync. Asserting UnionKept or RecordedStays here would be a false
-# requirement, not a stronger guarantee.
-spec ConnectorConvergence.tla
-check INVARIANTS TypeOK NoWriteOnFailure OnFailureKeepsOwnership Owned IntroducedOwn ClaimsInPolicy OwnedRemoval RecordsOwn
-# LIMITATION WITNESS, not a passing property: the introducer withdrew a connector
-# while another device's live inventory still reported it. The stronger
-# live-union guarantee is false under the plan's contract; this reach records where.
-reach LiveUnionBroken | change-shared-removal
-run change-one-removal | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d2,c2}} CommittedAtStart={} QueryBudget=1 Changes=1
-run change-shared-removal | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d1,c2},{d2,c1},{d2,c2}} CommittedAtStart={} QueryBudget=1 Changes=1
-run change-two-removals | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d1,c2},{d2,c1},{d2,c2}} CommittedAtStart={} QueryBudget=2 Changes=2
+check PROPERTIES CommitsStop Converges
+run stable-one-device | Devices={d1} Connectors={c1,c2} Has={{d1,c1}} CommittedAtStart={} LegacyAtStart=FALSE QueryBudget=1 Changes=0
+run stable-two-devices | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d2,c2}} CommittedAtStart={} LegacyAtStart=FALSE QueryBudget=1 Changes=0
+run stable-stale-files | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d2,c2}} CommittedAtStart={c1} LegacyAtStart=FALSE QueryBudget=1 Changes=0
+run stable-shared-connector | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d1,c2},{d2,c1}} CommittedAtStart={c1} LegacyAtStart=FALSE QueryBudget=1 Changes=0
+run stable-failed-query | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d2,c2}} CommittedAtStart={c2} LegacyAtStart=FALSE QueryBudget=2 Changes=0
+run stable-legacy | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d2,c2}} CommittedAtStart={} LegacyAtStart=TRUE QueryBudget=1 Changes=0
+run stable-three-devices | Devices={d1,d2,d3} Connectors={c1,c2} Has={{d1,c1},{d2,c2},{d3,c1}} CommittedAtStart={} LegacyAtStart=FALSE QueryBudget=1 Changes=0
+run change-one-removal | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d2,c2}} CommittedAtStart={} LegacyAtStart=FALSE QueryBudget=1 Changes=1
+run change-shared-removal | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d1,c2},{d2,c1},{d2,c2}} CommittedAtStart={} LegacyAtStart=FALSE QueryBudget=1 Changes=1
+run change-two-removals | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d1,c2},{d2,c1},{d2,c2}} CommittedAtStart={c1} LegacyAtStart=TRUE QueryBudget=2 Changes=2
 
 #@ smoke
 # Smoke tier: one run per block above, the smallest that still exercises it (two devices, one change at most).
 # verify:formal runs this section by default and the section above with --full.
 spec ConnectorConvergence.tla
-check INVARIANTS TypeOK NoWriteOnFailure OnFailureKeepsOwnership Owned IntroducedOwn ClaimsInPolicy UnionKept RecordsOwn
-reach IntroducedClaim | stable-two-devices
-run stable-two-devices | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d2,c2}} CommittedAtStart={} QueryBudget=1 Changes=0
+check INVARIANTS TypeOK WritesOwnOnly NoWriteOnFailure NoChurn RecordsOwn LegacyStays
+reach WroteBesideAnother | stable-two-devices
+run stable-two-devices | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d2,c2}} CommittedAtStart={} LegacyAtStart=FALSE QueryBudget=1 Changes=0
 spec ConnectorConvergence.tla
-check INVARIANTS RecordedStays
-run stable-one-device | Devices={d1} Connectors={c1,c2} Has={{d1,c1}} CommittedAtStart={} QueryBudget=1 Changes=0
-spec ConnectorConvergence.tla
-check PROPERTIES Converges
-run stable-one-device | Devices={d1} Connectors={c1,c2} Has={{d1,c1}} CommittedAtStart={} QueryBudget=1 Changes=0
-spec ConnectorConvergence.tla
-check PROPERTIES CommitsStop
-reach RemovalCommitted | change-one-removal
-run change-one-removal | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d2,c2}} CommittedAtStart={} QueryBudget=1 Changes=1
-spec ConnectorConvergence.tla
-check INVARIANTS TypeOK NoWriteOnFailure OnFailureKeepsOwnership Owned IntroducedOwn ClaimsInPolicy OwnedRemoval RecordsOwn
-run change-one-removal | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d2,c2}} CommittedAtStart={} QueryBudget=1 Changes=1
+check PROPERTIES CommitsStop Converges
+run change-one-removal | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d2,c2}} CommittedAtStart={} LegacyAtStart=FALSE QueryBudget=1 Changes=1

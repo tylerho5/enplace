@@ -1,23 +1,39 @@
 # Matrix for tlc-matrix.sh over ClaudeRetry.tla.
 #
-# Block 1 holds the safety properties the integrated pending-add protocol gives,
-# and the reach witnesses that make them non-vacuous. Block 2 holds liveness,
-# which TLC checks separately so a safety counter-example is not masked by a
-# lasso. Every run here is expected to pass; see ClaudeRetry.mutations for the
-# bugs each property must catch.
+# Block 1 holds the safety properties the pending-add protocol and the
+# device-local removal record give, and the reach witnesses that make them
+# non-vacuous. Block 2 holds liveness, which TLC checks separately so a safety
+# counter-example is not masked by a lasso. Every run here is expected to pass;
+# see ClaudeRetry.mutations for the bugs each property must catch.
 #
 # Names is the server count, FailBudget the number of CLI calls that fail before
-# the environment stops failing, HoldBudget the number of runs that may skip
-# capture (hold = !captured), OwnedAtStart the names present and owned as v1.
+# the environment stops failing, ThrowBudget the number that throw, HoldBudget
+# the number of runs that may skip capture (hold = !captured), OwnedAtStart the
+# names present and owned as v1, Ignored the names in the agent's mcp.ignore,
+# RestoreBudget the `enplace restore` runs the user may make and HandAddBudget
+# the hand adds under a dropped name.
 #
 # stale-remove is the trace of the second reproduced gap: one failed add spends
 # the first failure, claude puts the entry back, and the held run's remove then
 # fails, so the marker has to be dropped by the apply read alone.
+#
+# BLOCKED ON PRODUCT BUG B1: every run with two or more servers has
+# ThrowBudget=0. A CLI call that throws aborts the apply before it persists,
+# and the marker of a server whose add had already failed in that apply is
+# lost; the next capture records enplace's own absence as the user's removal.
+# The run below fails AbsenceAttributed (and OwnAbsenceNotRecorded one step
+# later). One server is enough when a remove times out after its write, since
+# the throw records no marker. No run shows that: the model takes a thrown
+# remove to have changed nothing (see Assumptions in the .tla), and the B1 fix
+# must cover it. The model's Abort action has the lost marker written in, so
+# once src/agents/claude.ts and src/render/mcp.ts:970 keep the marker across a
+# throw, update Abort to the fixed code first, then restore the run in block 1:
+#   run two-throw | Names={s1,s2} FailBudget=1 ThrowBudget=1 HoldBudget=0 OwnedAtStart={s1} Ignored={} RestoreBudget=0 HandAddBudget=0
 
-# ---- safety: a stranded add stays owned and marked, never denied ------------
+# ---- safety: a stranded add stays owned and marked, never recorded as removed
 spec ClaudeRetry.tla
-check INVARIANTS TypeOK NoAddOverPresent NoDenyWhilePresent AbsenceAttributed
-check INVARIANTS PolicyStaysGiven MarkerClearedOnSight NoMarkedHold NoReAddUserRemoval
+check INVARIANTS TypeOK NoAddOverPresent NoRecordWhilePresent AbsenceAttributed OwnAbsenceNotRecorded
+check INVARIANTS PolicyUntouched IgnoredLeftAlone NoStripWhileHeld MarkerClearedOnSight NoMarkedHold NoReAddUserRemoval
 # the failed add leaves an owned, absent, marked entry
 reach PendingMarker | one-failure
 # a held run still queues the marked absence
@@ -28,47 +44,67 @@ reach StaleMarkerSeen | stale-remove
 reach HeldUserAbsence | held-sync
 # the user removes an entry it had put back after a strand
 reach RemovedAfterReappear | stale-remove
-# a later capture records that removal as a deny rule
-reach DeniedUserRemoval | stale-remove
+# a later capture records that removal on this device
+reach RecordedUserRemoval | stale-remove
+# a restore brings a removed entry back
+reach RestoredAfterRemoval | restore
+# the policy stops giving a name that had a removal record, and the record ends
+reach RecordEndedByDrop | restore
+# the user removes an entry the agent manages itself, and nothing is recorded
+reach IgnoredRemovalSeen | ignored
+# a hand-added entry under a dropped name is stripped
+reach Stripped | strip
 # the goal Restored asks for: every name given, every entry installed
 reach RestoredGoal | no-failures
 # no CLI call fails: the boundary where nothing is ever stranded
-run no-failures | Names={s1} FailBudget=0 HoldBudget=0 OwnedAtStart={s1}
+run no-failures | Names={s1} FailBudget=0 ThrowBudget=0 HoldBudget=0 OwnedAtStart={s1} Ignored={} RestoreBudget=0 HandAddBudget=0
 # one failed call: the remove succeeds and the add fails
-run one-failure | Names={s1} FailBudget=1 HoldBudget=0 OwnedAtStart={s1}
+run one-failure | Names={s1} FailBudget=1 ThrowBudget=0 HoldBudget=0 OwnedAtStart={s1} Ignored={} RestoreBudget=0 HandAddBudget=0
 # a fresh entry whose add fails: nothing was removed, so nothing is stranded
-run fresh-failure | Names={s1} FailBudget=2 HoldBudget=0 OwnedAtStart={}
+run fresh-failure | Names={s1} FailBudget=2 ThrowBudget=0 HoldBudget=0 OwnedAtStart={} Ignored={} RestoreBudget=0 HandAddBudget=0
 # one owned name and one held run: the retry is held, then runs
-run held-sync | Names={s1} FailBudget=1 HoldBudget=1 OwnedAtStart={s1}
+run held-sync | Names={s1} FailBudget=1 ThrowBudget=0 HoldBudget=1 OwnedAtStart={s1} Ignored={} RestoreBudget=0 HandAddBudget=0
+# a CLI call may throw: one name survives a throw that changed nothing
+run one-thrown | Names={s1} FailBudget=1 ThrowBudget=1 HoldBudget=1 OwnedAtStart={s1} Ignored={} RestoreBudget=0 HandAddBudget=0
 # the reappearance trace: a failed add, a stale marker, a failed remove
-run stale-remove | Names={s1} FailBudget=2 HoldBudget=1 OwnedAtStart={s1}
+run stale-remove | Names={s1} FailBudget=2 ThrowBudget=0 HoldBudget=1 OwnedAtStart={s1} Ignored={} RestoreBudget=0 HandAddBudget=0
 # two names, one of them owned: the loops interleave
-run two-servers | Names={s1,s2} FailBudget=2 HoldBudget=0 OwnedAtStart={s1}
+run two-servers | Names={s1,s2} FailBudget=2 ThrowBudget=0 HoldBudget=0 OwnedAtStart={s1} Ignored={} RestoreBudget=0 HandAddBudget=0
 # both names owned, with a held run available
-run two-held | Names={s1,s2} FailBudget=2 HoldBudget=1 OwnedAtStart={s1,s2}
+run two-held | Names={s1,s2} FailBudget=2 ThrowBudget=0 HoldBudget=1 OwnedAtStart={s1,s2} Ignored={} RestoreBudget=0 HandAddBudget=0
 # three names, two owned: the marker set holds several entries at once
-run three-servers | Names={s1,s2,s3} FailBudget=3 HoldBudget=1 OwnedAtStart={s1,s2}
+run three-servers | Names={s1,s2,s3} FailBudget=3 ThrowBudget=0 HoldBudget=1 OwnedAtStart={s1,s2} Ignored={} RestoreBudget=0 HandAddBudget=0
+# a removal the user takes back with `enplace restore`, and may make again
+run restore | Names={s1} FailBudget=1 ThrowBudget=0 HoldBudget=1 OwnedAtStart={s1} Ignored={} RestoreBudget=1 HandAddBudget=0
+# two owned names, one of which the agent manages itself
+run ignored | Names={s1,s2} FailBudget=1 ThrowBudget=0 HoldBudget=1 OwnedAtStart={s1,s2} Ignored={s2} RestoreBudget=0 HandAddBudget=0
+# a hand-added entry under a name the policy dropped: stripped, but not by a held run
+run strip | Names={s1,s2} FailBudget=1 ThrowBudget=0 HoldBudget=1 OwnedAtStart={s1} Ignored={} RestoreBudget=0 HandAddBudget=1
 
 # ---- liveness: runs finish, marked retries restore, removals are recorded --
 spec ClaudeRetry.tla
-check PROPERTIES RunsFinish Restored MarkedRestored GenuineRemovalRecorded
-run no-failures | Names={s1} FailBudget=0 HoldBudget=0 OwnedAtStart={s1}
-run one-failure | Names={s1} FailBudget=1 HoldBudget=0 OwnedAtStart={s1}
-run fresh-failure | Names={s1} FailBudget=2 HoldBudget=0 OwnedAtStart={}
-run held-sync | Names={s1} FailBudget=1 HoldBudget=1 OwnedAtStart={s1}
-run stale-remove | Names={s1} FailBudget=2 HoldBudget=1 OwnedAtStart={s1}
-run two-servers | Names={s1,s2} FailBudget=2 HoldBudget=0 OwnedAtStart={s1}
-run two-held | Names={s1,s2} FailBudget=2 HoldBudget=1 OwnedAtStart={s1,s2}
-run three-servers | Names={s1,s2,s3} FailBudget=3 HoldBudget=1 OwnedAtStart={s1,s2}
+check PROPERTIES RunsFinish Restored MarkedRestored RemovalRecorded
+run no-failures | Names={s1} FailBudget=0 ThrowBudget=0 HoldBudget=0 OwnedAtStart={s1} Ignored={} RestoreBudget=0 HandAddBudget=0
+run one-failure | Names={s1} FailBudget=1 ThrowBudget=0 HoldBudget=0 OwnedAtStart={s1} Ignored={} RestoreBudget=0 HandAddBudget=0
+run fresh-failure | Names={s1} FailBudget=2 ThrowBudget=0 HoldBudget=0 OwnedAtStart={} Ignored={} RestoreBudget=0 HandAddBudget=0
+run held-sync | Names={s1} FailBudget=1 ThrowBudget=0 HoldBudget=1 OwnedAtStart={s1} Ignored={} RestoreBudget=0 HandAddBudget=0
+run one-thrown | Names={s1} FailBudget=1 ThrowBudget=1 HoldBudget=1 OwnedAtStart={s1} Ignored={} RestoreBudget=0 HandAddBudget=0
+run stale-remove | Names={s1} FailBudget=2 ThrowBudget=0 HoldBudget=1 OwnedAtStart={s1} Ignored={} RestoreBudget=0 HandAddBudget=0
+run two-servers | Names={s1,s2} FailBudget=2 ThrowBudget=0 HoldBudget=0 OwnedAtStart={s1} Ignored={} RestoreBudget=0 HandAddBudget=0
+run two-held | Names={s1,s2} FailBudget=2 ThrowBudget=0 HoldBudget=1 OwnedAtStart={s1,s2} Ignored={} RestoreBudget=0 HandAddBudget=0
+run three-servers | Names={s1,s2,s3} FailBudget=3 ThrowBudget=0 HoldBudget=1 OwnedAtStart={s1,s2} Ignored={} RestoreBudget=0 HandAddBudget=0
+run restore | Names={s1} FailBudget=1 ThrowBudget=0 HoldBudget=1 OwnedAtStart={s1} Ignored={} RestoreBudget=1 HandAddBudget=0
+run ignored | Names={s1,s2} FailBudget=1 ThrowBudget=0 HoldBudget=1 OwnedAtStart={s1,s2} Ignored={s2} RestoreBudget=0 HandAddBudget=0
+run strip | Names={s1,s2} FailBudget=1 ThrowBudget=0 HoldBudget=1 OwnedAtStart={s1} Ignored={} RestoreBudget=0 HandAddBudget=1
 
 #@ smoke
 # Smoke tier: one run per block above, the smallest that still exercises it (one failed CLI call on one name).
 # verify:formal runs this section by default and the section above with --full.
 spec ClaudeRetry.tla
-check INVARIANTS TypeOK NoAddOverPresent NoDenyWhilePresent AbsenceAttributed
-check INVARIANTS PolicyStaysGiven MarkerClearedOnSight NoMarkedHold NoReAddUserRemoval
+check INVARIANTS TypeOK NoAddOverPresent NoRecordWhilePresent AbsenceAttributed OwnAbsenceNotRecorded
+check INVARIANTS PolicyUntouched IgnoredLeftAlone NoStripWhileHeld MarkerClearedOnSight NoMarkedHold NoReAddUserRemoval
 reach PendingMarker | one-failure
-run one-failure | Names={s1} FailBudget=1 HoldBudget=0 OwnedAtStart={s1}
+run one-failure | Names={s1} FailBudget=1 ThrowBudget=0 HoldBudget=0 OwnedAtStart={s1} Ignored={} RestoreBudget=0 HandAddBudget=0
 spec ClaudeRetry.tla
-check PROPERTIES RunsFinish Restored MarkedRestored GenuineRemovalRecorded
-run one-failure | Names={s1} FailBudget=1 HoldBudget=0 OwnedAtStart={s1}
+check PROPERTIES RunsFinish Restored MarkedRestored RemovalRecorded
+run one-failure | Names={s1} FailBudget=1 ThrowBudget=0 HoldBudget=0 OwnedAtStart={s1} Ignored={} RestoreBudget=0 HandAddBudget=0

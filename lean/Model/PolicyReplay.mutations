@@ -1,33 +1,100 @@
 # Mutations for mutate.py. Each one swaps a piece of PolicyReplay.lean for a
-# plausible bug. The text after `- ` must occur exactly once in the model;
+# plausible bug in src/repo.ts:292-435. The text after `- ` must occur exactly once in the model;
 # `+ ` lines replace it. mutate.py reports the declarations that fail on each.
 
-mutation merge ignores the removal floor
-- def merge (remote : ItemSet) (d : Delta) : ItemSet := (remote \ d.removed) ∪ d.added
-+ def merge (remote : ItemSet) (d : Delta) : ItemSet := remote ∪ d.added
+# The `was` guard is dropped, so an entry both sides changed takes the local value.
+mutation both-changed lets the local value win
+-   else if !exempt && decide (start ≠ op.was) then .refuse
+-   else .write op.now
++   else if false then .refuse
++   else .write op.now
 
-mutation merge discards the remote's items
-- def merge (remote : ItemSet) (d : Delta) : ItemSet := (remote \ d.removed) ∪ d.added
-+ def merge (remote : ItemSet) (d : Delta) : ItemSet := d.added
+# The check that the remote already holds the local value is dropped.
+mutation the same change on both sides is a conflict
+-   if start = op.now then .keep
+-   else if !exempt && decide (start ≠ op.was) then .refuse
++   if !exempt && decide (start ≠ op.was) then .refuse
 
-mutation merge discards the local additions
-- def merge (remote : ItemSet) (d : Delta) : ItemSet := (remote \ d.removed) ∪ d.added
-+ def merge (remote : ItemSet) (d : Delta) : ItemSet := remote \ d.removed
+mutation a landing change writes the remote's value back
+-   else if !exempt && decide (start ≠ op.was) then .refuse
+-   else .write op.now
++   else if !exempt && decide (start ≠ op.was) then .refuse
++   else .write start
 
-mutation merge adds only the items the remote already lacks
-- def merge (remote : ItemSet) (d : Delta) : ItemSet := (remote \ d.removed) ∪ d.added
-+ def merge (remote : ItemSet) (d : Delta) : ItemSet := (remote \ d.removed) ∪ (d.added \ remote)
+# The exemption of line 421 is dropped, so pin and follow are guarded like any other field.
+mutation pin and follow are guarded like every other field
+-   else if !exempt && decide (start ≠ op.was) then .refuse
+-   else .write op.now
++   else if decide (start ≠ op.was) then .refuse
++   else .write op.now
 
-mutation pairing rule removed, every id-less edit unpaired
--   if beforeCandidates = 1 ∧ afterCandidates = 1 then d else unpairedDelta d
-+   unpairedDelta d
+mutation a conflicting op is skipped and the rest of the commit lands
+-     | .refuse => .refused
++     | .refuse => applyOps exempt start rest text
 
-mutation merged item list repeats the added items
-- def mergeList (all : List Item) (remote : ItemSet) (d : Delta) : List Item :=
--   (merge remote d).toList all
-+ def mergeList (all : List Item) (remote : ItemSet) (d : Delta) : List Item :=
-+   (remote \ d.removed).toList all ++ (d.added.toList all ++ d.added.toList all)
+mutation a write lands on every key of the table
+-     | .write v => applyOps exempt start rest (setKey text k v)
++     | .write v => applyOps exempt start rest (setKey (fun _ => v) k v)
 
-mutation pre-fix fallback applies the removal instead of no-oping it
-- def fallbackMerge (remote : ItemSet) (d : Delta) : ItemSet := merge remote (unpairedDelta d)
-+ def fallbackMerge (remote : ItemSet) (d : Delta) : ItemSet := merge remote d
+mutation a refused replay empties the table
+-   | .refused => remote
++   | .refused => fun _ => none
+
+# `op.def ? defineItem(...) : text` loses its null branch.
+mutation a removed definition deletes the entry itself
+-   | .write none => .keep
++   | .write none => .write none
+
+mutation an unchanged entry still emits an op
+-   if before = after then none else some ⟨before, after⟩
++   if before = after then some ⟨before, after⟩ else some ⟨before, after⟩
+
+mutation an op forgets the value before the commit
+-   if before = after then none else some ⟨before, after⟩
++   if before = after then none else some ⟨after, after⟩
+
+# src/repo.ts:347 before eed8ed5: a removed export key produced no entry in the op.
+mutation a removed export key is skipped
+-   keys.filterMap fun k => (opOf (before k) (after k)).map fun op => (k, op)
++   keys.filterMap fun k => ((opOf (before k) (after k)).filter fun op => op.now.isSome).map fun op => (k, op)
+
+# `{ ...current, ...todo }` loses `...current`.
+mutation an export overwrites the remote's other keys
+-   applyOps (fun _ => false) current ops current
++   applyOps (fun _ => false) current ops (fun _ => none)
+
+mutation the pin always counts in the source comparison
+-   d.map fun s => (if follows then none else some s.pin, s.follow, s.rest)
++   d.map fun s => (some s.pin, s.follow, s.rest)
+
+mutation the pin never counts in the source comparison
+-   d.map fun s => (if follows then none else some s.pin, s.follow, s.rest)
++   d.map fun s => (none, s.follow, s.rest)
+
+mutation a source removal lands over any remote change
+-   else if cmpForm (remoteFollows cur) cur ≠ cmpForm (remoteFollows cur) op.was then .refuse
++   else if false then .refuse
+
+mutation a field edit recreates a source the remote removed
+-   | none => .refused
++   | none => applyOps exempt (fun _ => none) ops (fun _ => none)
+
+mutation a recorded follow move also replays as a deliberate pin
+-   followChanged || (pinChanged && !hasMove)
++   followChanged || pinChanged
+
+mutation a follow change is not deliberate
+-   followChanged || (pinChanged && !hasMove)
++   pinChanged && !hasMove
+
+mutation a follow move lands when the remote stopped following
+-     if s.follow && decide (s.pin = from_) then (some { s with pin := to }, true) else (some s, false)
++     if decide (s.pin = from_) then (some { s with pin := to }, true) else (some s, false)
+
+mutation a follow move lands from any pin
+-     if s.follow && decide (s.pin = from_) then (some { s with pin := to }, true) else (some s, false)
++     if s.follow && (decide (s.pin = from_) || true) then (some { s with pin := to }, true) else (some s, false)
+
+mutation a landed follow move is not kept
+-     if s.follow && decide (s.pin = from_) then (some { s with pin := to }, true) else (some s, false)
++     if s.follow && decide (s.pin = from_) then (some { s with pin := to }, false) else (some s, false)

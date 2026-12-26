@@ -6,37 +6,43 @@ Source files and line ranges followed:
 - `src/policy/types.ts:9-24` `Axis`, `Rect`, `Reach`: an axis is omitted or `"all"`, a list, or
   `{ in?, except }` with `in` missing meaning every member; a reach is a list of rectangles (the
   `on` flag records only how the entry is written).
-- `src/policy/parse.ts:391-430` `readAxis`, `readRect`, `readReach`: an omitted `agents` or `repos`
+- `src/policy/parse.ts:599-643` `readAxis`, `readRect`, `readReach`: an omitted `agents` or `repos`
   key is every member, `on = [...]` lists rectangles, and a bare repo token must be a `[groups]` key.
-- `src/policy/parse.ts:262-265` a retired skill gets the `everywhere()` reach and its retirement.
-- `src/policy/parse.ts:310-320` `[plugins]` entries; `parse.ts:362-372` a source's reach, `pick`
+- `src/policy/parse.ts:362-367` a retired skill gets the `everywhere()` reach and its retirement.
+- `src/policy/parse.ts:430-441` `[plugins]` entries; `parse.ts:501-510` a source's reach, `pick`
   and `exclude`.
-- `src/policy/reach.ts:7-8` `everywhere`, `nowhere`; `reach.ts:187-202` `scopeHolds`, `axisHolds`,
+- `src/policy/parse.ts:416-428` `[hook.*]` entries: a hook reach whose `repos` axis names anything
+  but `"user"` is refused (`userOnlyViolation`, `parse.ts:538-539`); an omitted `repos` is accepted.
+- `src/policy/reach.ts:7-8` `everywhere`, `nowhere`; `reach.ts:233-247` `scopeHolds`, `axisHolds`,
   `reaches`: a cell is in a reach when some rectangle's agents axis holds the agent and its repos
   axis holds the scope. `"user"` holds only user scope, a `[groups]` key holds what any member
   holds, and any other token is a repo pattern that never holds user scope.
-- `src/policy/resolve.ts:72-99` `sourcesOf`, `sourceReaches`, `explain`: a retired skill is
-  invisible; otherwise an item is visible where its own entry reaches, and a skill also where a
+- `src/policy/resolve.ts:75-103` `sourcesOf`, `sourceReaches`, `explain`: a retired skill is
+  invisible; a hook is invisible in every repo scope (`resolve.ts:90`); otherwise an item is visible
+  where its own entry reaches, and a skill also where a
   source that picks it, does not exclude it and reaches the cell delivers it. An item with no
   entry is unmanaged, and an unmanaged plugin is `observed`.
-- `src/policy/resolve.ts:108-128` `effective`: a managed plugin is `on` where its entry reaches and
-  `off` everywhere else; an observed plugin is neither.
-- `src/policy/resolve.ts` `repoChoice`: for a repo that ships a skill in tracked files, `subscribe` where
+- `src/policy/resolve.ts:129-146` `effective`: a managed plugin is `on` where its entry reaches and
+  `off` everywhere else; an observed plugin is neither; a visible hook is listed under `hooks` (`:142`).
+- `src/policy/resolve.ts:112-119` `repoChoice`: for a repo that ships a skill in tracked files, `subscribe` where
   the entry's `repo_copy` reach holds the cell, otherwise `override` where the entry makes the skill
   visible and `disable` where it does not; no choice for a skill with no entry or a retired skill. Section 11 takes the
-  `repo_copy` reach as its own argument, so the `Policy` structure above is unchanged.
-- `src/commands/sources.ts:178` `source off` writes the `nowhere()` reach.
-- `src/render/links.ts:296-320` the two placement strategies: an agent with a per-checkout hide
+  `repo_copy` reach as its own argument, so the `Policy` structure above is unchanged. Section 12 takes a
+  hook's reach the same way.
+- `src/commands/sources.ts:179` `source off` writes the `nowhere()` reach.
+- `src/render/links.ts:348-399` the two placement strategies: an agent with a per-checkout hide
   lever (`registry[a].skillHide`) keeps its whole user-scope placement and hides the excess copy in
-  each checkout; an agent without one is demoted out of user scope for every item that at least one
+  each discovered checkout (`links.ts:370-375`: the lever is written only there, so a repo the device
+  never discovered keeps the user placement, reported as `reach_gap`); an agent without one is demoted
+  out of user scope for every item that at least one
   discovered checkout resolves invisible, then re-placed per checkout. The shared family-root guard
-  is at `links.ts:379-390`.
-- `src/render/links.ts:391-397` the user-scope fallback: when the shared family root refuses an
+  is at `links.ts:479-490`.
+- `src/render/links.ts:491-506` the user-scope fallback: when the shared family root refuses an
   item and the agent has a skill lever whose user settings can be written, the item is linked into
-  the agent's user-scope folder, and `links.ts:706` records the link.
-  `src/render/overrides.ts:128-141` writes a user-scope "off" for every recorded fallback link,
-  `overrides.ts:187-191` a checkout "on" where the checkout resolves it, and `overrides.ts:395-440`
-  writes each entry's value. Claude merges `skillOverrides` per name, the checkout's value over the
+  the agent's user-scope folder, and `links.ts:819` records the link.
+  `src/render/overrides.ts:163-177` writes a user-scope "off" for every recorded fallback link,
+  `overrides.ts:224-228` a checkout "on" where the checkout resolves it, and `overrides.ts:291-302`
+  and `:522` write each entry's value. Claude merges `skillOverrides` per name, the checkout's value over the
   user's, and an "off" hides every copy of the name.
 
 Assumptions, i.e. the places where the model is smaller than the code:
@@ -47,17 +53,21 @@ Assumptions, i.e. the places where the model is smaller than the code:
    (`src/identity.ts:49-59`) normalizes and compares a literal, which the model writes as `r == q`;
    a glob other than `*` is not modelled. A group member is not itself looked up as a group, as in
    `scopeHolds({}, ...)`.
-3. The edits `give`, `deny`, `only` and `fmt` (`reach.ts:98-185`) are outside the model: it takes
+3. The edits `give`, `deny`, `only` and `fmt` (`reach.ts:161-231`, `:307`) are outside the model: it takes
    an entry as written and proves what membership it means, not that an edit writes the reach a
    command asked for.
 4. A source's `skills` is its `pick` (or the skills its pinned tree lists); `null` (unknown) is a
    source that picks nothing. `mcp:` entries resolve as a plugin entry does, without `observed`.
-5. Demotion runs with `scope = "all"`, so it sees every discovered checkout (`links.ts:305`). The
+5. Demotion runs with `scope = "all"`, so it sees every discovered checkout (`links.ts:382`). The
    `--here` path, which skips demotion, is not modelled, and a demoting agent has a project skill
-   root, so `links.ts:312` takes the `placed` branch instead of the `cannot_enforce` bail-out.
+   root, so `links.ts:387` takes the `placed` branch instead of the `cannot_enforce` bail-out.
 6. `repoChoice` is modelled for library skills only. A skill or server only repos ship (`repoOnly`) is
    `subscribe` inside its reach and `disable` outside it, which the model does not cover; nor does it
    model `ships`, which the caller decides from the checkout.
+7. `checkoutOn` has one source, the recorded fallback links. The owned "on" the lever holds over a
+   committed "off" (`overrides.ts:303-320`) and its `tracked_settings` ask are not modelled. Nor are
+   `skillsFor`'s removals of plugin-delivered, subscribed and repo-only skills (`links.ts:266-275`),
+   `namedElsewhere`, or the demoted strategy's view in a checkout outside `cs`.
 -/
 
 namespace PolicyResolution
@@ -132,7 +142,7 @@ def allItems : List Item := [.itA, .itB]
 
 /-! ## 2. Membership, transcribed from `reach.ts` -/
 
-/-- `scopeHolds` (`reach.ts:188-192`) for a token that is not a group key: `"user"` holds only user
+/-- `scopeHolds` (`reach.ts:233-237`) for a token that is not a group key: `"user"` holds only user
 scope, and a repo pattern holds no user scope (`repo !== null && repoMatches(...)`). -/
 def baseHolds (b : Base) (s : Scope) : Bool :=
   match b, s with
@@ -149,7 +159,7 @@ def tokHolds (G : Groups) (t : Tok) (s : Scope) : Bool :=
   | .base b => baseHolds b s
   | .group g => (G g).any fun b => baseHolds b s
 
-/-- `axisHolds` (`reach.ts:194-198`). -/
+/-- `axisHolds` (`reach.ts:239-243`). -/
 def Axis.holds {α : Type} (ax : Axis α) (m : α → Bool) : Bool :=
   match ax with
   | .all => true
@@ -162,7 +172,7 @@ def Axis.holds {α : Type} (ax : Axis α) (m : α → Bool) : Bool :=
 def rectHolds (G : Groups) (r : Rect) (a : Agent) (s : Scope) : Bool :=
   r.agents.holds (fun t => t == a) && r.repos.holds (fun t => tokHolds G t s)
 
-/-- `reaches` (`reach.ts:200-202`): some rectangle holds both the agent and the scope. -/
+/-- `reaches` (`reach.ts:245-247`): some rectangle holds both the agent and the scope. -/
 def reaches (G : Groups) (rs : Reach) (a : Agent) (s : Scope) : Bool :=
   rs.any fun r => rectHolds G r a s
 
@@ -193,17 +203,17 @@ structure Policy where
   /-- `p.reach["plugin:<name>"]`. -/
   plugins : Plugin → Option Reach
 
-/-- The skill's own entry reaches the cell (`resolve.ts:86`). -/
+/-- The skill's own entry reaches the cell (`resolve.ts:91`). -/
 def ownHolds (p : Policy) (i : Item) (a : Agent) (s : Scope) : Bool :=
   match p.own i with
   | none => false
   | some rs => reaches p.groups rs a s
 
-/-- `sourceReaches` for some source in `sourcesOf` (`resolve.ts:72-79, 88-89`). -/
+/-- `sourceReaches` for some source in `sourcesOf` (`resolve.ts:75-82, 92-94`). -/
 def viaSource (p : Policy) (i : Item) (a : Agent) (s : Scope) : Bool :=
   p.sources.any fun src => src.members i && !src.exclude i && reaches p.groups src.reach a s
 
-/-- `explain(p, "skill:<i>", a, s).visible` (`resolve.ts:81-99`). -/
+/-- `explain(p, "skill:<i>", a, s).visible` (`resolve.ts:84-103`). -/
 def explain (p : Policy) (i : Item) (a : Agent) (s : Scope) : Bool :=
   if p.retired i then false else ownHolds p i a s || viaSource p i a s
 
@@ -213,14 +223,14 @@ inductive PluginState
   | observed
   deriving DecidableEq, Repr, BEq
 
-/-- A plugin's cell in `effective` (`resolve.ts:116-117`): no entry is `observed`, otherwise `on` where
+/-- A plugin's cell in `effective` (`resolve.ts:137-138`): no entry is `observed`, otherwise `on` where
 the entry reaches and `off` everywhere else. -/
 def pluginState (p : Policy) (x : Plugin) (a : Agent) (s : Scope) : PluginState :=
   match p.plugins x with
   | none => .observed
   | some rs => if reaches p.groups rs a s then .on else .off
 
-/-- `effective(p, a, repo).skills` (`resolve.ts:108-128`) at one item. -/
+/-- `effective(p, a, repo).skills` (`resolve.ts:129-146`) at one item. -/
 def resolved (p : Policy) (a : Agent) (s : Scope) : ItemSet := fun i => explain p i a s
 
 def userResolved (p : Policy) (a : Agent) : ItemSet := resolved p a .user
@@ -229,13 +239,13 @@ def repoResolved (p : Policy) (a : Agent) (c : Repo) : ItemSet := resolved p a (
 
 /-! ## 4. The two placement strategies -/
 
-/-- `links.ts:300-310`: an agent without a hide lever drops from its user-scope placement every
+/-- `links.ts:378-386`: an agent without a hide lever drops from its user-scope placement every
 item that at least one discovered checkout resolves invisible. The code accumulates `hidden`
 over every checkout, so the dropped set is `userResolved \ ⋂_c repoResolved c`. -/
 def demoted (p : Policy) (a : Agent) (cs : List Repo) : ItemSet :=
   fun i => userResolved p a i && !(cs.all fun c => repoResolved p a c i)
 
-/-- `links.ts:319`: `placed[a] = userSkills[a].filter(s => !hidden.has(s))`. -/
+/-- `links.ts:398`: `placed[a] = userSkills[a].filter(s => !hidden.has(s))`. -/
 def placed (p : Policy) (a : Agent) (cs : List Repo) : ItemSet :=
   fun i => userResolved p a i && !(demoted p a cs i)
 
@@ -249,12 +259,20 @@ agent's native view in `c` is `placed ∪ (repoResolved c \ placed)`. -/
 def nativeDemoted (p : Policy) (a : Agent) (cs : List Repo) (c : Repo) : ItemSet :=
   fun i => placed p a cs i || (repoResolved p a c i && !(placed p a cs i))
 
-/-- The lever strategy keeps the whole user placement and hides the excess copy per checkout:
-`(userResolved ∪ repoResolved c) \ hideLever c`. -/
-def nativeLever (p : Policy) (a : Agent) (c : Repo) : ItemSet :=
-  fun i => (userResolved p a i || repoResolved p a c i) && !(hideLever p a c i)
+/-- `c` is one of the discovered checkouts `cs`. Core has no `Decidable (c ∈ cs)` instance for the
+derived `BEq`, so the test is spelled out. -/
+def discovered (cs : List Repo) (c : Repo) : Bool := cs.any fun d => decide (d = c)
 
-/-! ## 5. The shared family-root guard (`links.ts:379-390`) -/
+/-- The lever strategy keeps the whole user placement and hides the excess copy per discovered
+checkout: `(userResolved ∪ repoResolved c) \ hideLever c`. The lever and the checkout's own links are
+written only in the checkouts the device discovered (`links.ts:370-375`, `:529`), so in any other
+checkout the agent loads its user placement as it is. -/
+def nativeLever (p : Policy) (a : Agent) (cs : List Repo) (c : Repo) : ItemSet :=
+  fun i =>
+    if discovered cs c then (userResolved p a i || repoResolved p a c i) && !(hideLever p a c i)
+    else userResolved p a i
+
+/-! ## 5. The shared family-root guard (`links.ts:479-490`) -/
 
 /-- The readers of one family root, the per-checkout links placed for them, and the skills each
 reader already links at user scope. -/
@@ -281,11 +299,11 @@ private theorem memAgent_eq_true_iff (l : List Agent) (a : Agent) : memAgent l a
 /-- `decide`-based item equality, used where a proof has to reduce the test. -/
 def itemEq (a b : Item) : Bool := decide (a = b)
 
-/-- `seers` of `links.ts:380`: the readers this checkout places the item for. -/
+/-- `seers` of `links.ts:480`: the readers this checkout places the item for. -/
 def seers (rd : List Agent) (pl : Placement) (i : Item) : List Agent :=
   rd.filter fun b => pl.sets b i
 
-/-- The two branches of `links.ts:381` and `links.ts:387` that write a link into a family root read by
+/-- The two branches of `links.ts:481` and `links.ts:487` that write a link into a family root read by
 `rd`: every reader is a seer, or at least one reader is a seer and every other reader already links
 the item at user scope. -/
 def familyGuard (rd : List Agent) (pl : Placement) (i : Item) : Bool :=
@@ -293,13 +311,13 @@ def familyGuard (rd : List Agent) (pl : Placement) (i : Item) : Bool :=
     (!(seers rd pl i).isEmpty &&
       rd.all fun b => memAgent (seers rd pl i) b || pl.atUser b i)
 
-/-! ## 5b. The user-scope fallback (`links.ts:391-397`, `overrides.ts:128-141, 187-191`) -/
+/-! ## 5b. The user-scope fallback (`links.ts:491-506`, `overrides.ts:163-177, 224-228`) -/
 
 /-- `soloAtUser`: the user-scope "off" entries, the recorded fallback links. -/
 def userOff (_p : Policy) (_a : Agent) (linked : ItemSet) : ItemSet :=
   fun i => linked i
 
-/-- `shown` (`overrides.ts:187-191`): the checkout's "on" entries, those items the checkout resolves. -/
+/-- `shown` (`overrides.ts:224-228`): the checkout's "on" entries, those items the checkout resolves. -/
 def checkoutOn (p : Policy) (a : Agent) (linked : ItemSet) (c : Repo) : ItemSet :=
   fun i => userOff p a linked i && repoResolved p a c i
 
@@ -430,7 +448,7 @@ def P4 (p : Policy) (a : Agent) (cs : List Repo) : Bool :=
   cs.all fun c => (nativeDemoted p a cs c).agree (repoResolved p a c)
 
 def P5 (p : Policy) (a : Agent) (cs : List Repo) : Bool :=
-  cs.all fun c => (nativeLever p a c).agree (repoResolved p a c)
+  cs.all fun c => (nativeLever p a cs c).agree (repoResolved p a c)
 
 def badPlacement : List (Nat × List Repo × Agent) :=
   somePolicies.zipIdx.flatMap fun (p, k) =>
@@ -487,7 +505,10 @@ def reachCases : Bool :=
     explain p .itA a s && !ownHolds p .itA a s) &&
   (somePolicies.any fun p => allAgents.any fun a => allScopes.any fun s =>
     pluginState p .pA a s == .off) &&
-  (somePolicies.any fun p => allAgents.any fun a => demoted p a [.r0, .r1] .itA)
+  (somePolicies.any fun p => allAgents.any fun a => demoted p a [.r0, .r1] .itA) &&
+  -- A lever agent in a checkout the device never discovered loads something that checkout excludes.
+  (somePolicies.any fun p => allAgents.any fun a =>
+    !((nativeLever p a [.r0] .r1).agree (repoResolved p a .r1)))
 
 #eval badReach.length
 #guard badReach.isEmpty
@@ -683,22 +704,43 @@ theorem demoted_keeps_user_visible (p : Policy) (a : Agent) (cs : List Repo) (c 
   cases hU : userResolved p a i <;> cases hA : (cs.all fun c' => repoResolved p a c' i) <;>
     cases hR : repoResolved p a c i <;> simp_all
 
-/-- With the per-checkout lever, the agent's native visibility in every checkout is exactly what
-that checkout resolves. -/
-theorem lever_keeps_user_visible (p : Policy) (a : Agent) (c : Repo) :
-    nativeLever p a c = repoResolved p a c := by
+private theorem discovered_of_mem (cs : List Repo) (c : Repo) (hc : c ∈ cs) : discovered cs c = true :=
+  List.any_eq_true.mpr ⟨c, hc, decide_eq_true rfl⟩
+
+private theorem not_discovered_of_not_mem (cs : List Repo) (c : Repo) (hc : c ∉ cs) :
+    discovered cs c = false := by
+  cases h : discovered cs c with
+  | false => rfl
+  | true =>
+    unfold discovered at h
+    obtain ⟨d, hd, he⟩ := List.any_eq_true.mp h
+    exact absurd (of_decide_eq_true he ▸ hd) hc
+
+/-- With the per-checkout lever, the agent's native visibility in every discovered checkout is exactly
+what that checkout resolves. -/
+theorem lever_keeps_user_visible (p : Policy) (a : Agent) (cs : List Repo) (c : Repo)
+    (hc : c ∈ cs) :
+    nativeLever p a cs c = repoResolved p a c := by
   funext i
-  simp only [nativeLever, hideLever]
+  simp only [nativeLever, hideLever, discovered_of_mem cs c hc, ite_true]
   cases hU : userResolved p a i <;> cases hR : repoResolved p a c i <;> simp_all
+
+/-- In a checkout the device never discovered, a lever agent loads its user placement unchanged: no
+lever hides a copy there and no checkout link is added (`links.ts:370-375`, the `reach_gap` note). -/
+theorem lever_undiscovered_keeps_user_placement (p : Policy) (a : Agent) (cs : List Repo) (c : Repo)
+    (hc : c ∉ cs) :
+    nativeLever p a cs c = userResolved p a := by
+  funext i
+  simp [nativeLever, not_discovered_of_not_mem cs c hc]
 
 /-- Both placement strategies compile to the same native visibility: the checkout's own
 resolution. -/
 theorem strategies_agree (p : Policy) (a : Agent) (cs : List Repo) (c : Repo) (hc : c ∈ cs) :
-    nativeDemoted p a cs c = nativeLever p a c := by
+    nativeDemoted p a cs c = nativeLever p a cs c := by
   funext i
   have hall : (cs.all fun c' => repoResolved p a c' i) = true → repoResolved p a c i = true :=
     fun h => (List.all_eq_true.mp h) c hc
-  simp only [nativeDemoted, placed, demoted, nativeLever, hideLever]
+  simp only [nativeDemoted, placed, demoted, nativeLever, hideLever, discovered_of_mem cs c hc, ite_true]
   cases hU : userResolved p a i <;> cases hA : (cs.all fun c' => repoResolved p a c' i) <;>
     cases hR : repoResolved p a c i <;> simp_all
 
@@ -987,8 +1029,16 @@ private theorem exclude_leaves_siblings.witness :
     ∃ (p : Policy), ∃ (i : Item), ∃ (j : Item), ∃ (a : Agent), ∃ (s : Scope), i ≠ j :=
   ⟨base, .itA, .itB, .a0, .user, by decide⟩
 
+private theorem lever_keeps_user_visible.witness :
+    ∃ (p : Policy), ∃ (a : Agent), ∃ (cs : List Repo), ∃ (c : Repo), c ∈ cs :=
+  ⟨base, .a0, [.r0], .r0, List.mem_singleton_self _⟩
 
-/-! ## 11. A repo's own copy (`resolve.ts` `repoChoice`)
+private theorem lever_undiscovered_keeps_user_placement.witness :
+    ∃ (p : Policy), ∃ (a : Agent), ∃ (cs : List Repo), ∃ (c : Repo), c ∉ cs :=
+  ⟨base, .a0, [], .r0, List.not_mem_nil⟩
+
+
+/-! ## 11. A repo's own copy (`resolve.ts:112-119` `repoChoice`)
 
 For a repo that ships a skill in tracked files: `subscribe` uses the repo's copy, `override` uses yours and
 hides the repo's, `disable` turns both off. `copy` is the entries' `repo_copy` reaches. -/
@@ -1109,5 +1159,80 @@ def choiceVectors : List ChoiceVector := [
 #eval do
   for v in choiceVectors do
     IO.println s!"CHOICE \{\"name\":{jsonStr v.name},\"policy\":{jsonStr (choiceToml v.policy v.copy)},\"item\":{jsonStr ("skill:" ++ v.item.tag)},\"agent\":{jsonStr v.agent.tag},\"repo\":{quoted (repoId v.repo)},\"choice\":{jsonStr (choiceTag (repoChoice v.policy v.copy v.item v.agent v.repo))}}"
+
+/-! ## 12. Hooks (`resolve.ts:90`, `:142`, `parse.ts:416-428`)
+
+A hook is delivered to the agent's user-level hooks file, so no repo scope sees it. The parser refuses a
+hook reach that names a repo, but accepts an omitted `repos` axis, which `reaches` holds in every repo;
+the guard in `explain` is what keeps such a hook out of repo scope. `hook` is the entry's reach, `none`
+for a hook with no entry. -/
+
+/-- `explain(p, "hook:<h>", a, s).visible` (`resolve.ts:84-103`). -/
+def hookVisible (G : Groups) (hook : Option Reach) (a : Agent) (s : Scope) : Bool :=
+  decide (s = .user) && (match hook with
+    | none => false
+    | some rs => reaches G rs a s)
+
+/-- No repo scope sees a hook, whatever its entry reaches. -/
+theorem hook_never_in_repo (G : Groups) (hook : Option Reach) (a : Agent) (r : Repo) :
+    hookVisible G hook a (.repo r) = false := by
+  simp [hookVisible]
+
+/-- A visible hook is at user scope, and its own entry reaches the agent there. -/
+theorem hook_user_scope_only (G : Groups) (hook : Option Reach) (a : Agent) (s : Scope)
+    (h : hookVisible G hook a s = true) :
+    s = .user ∧ ∃ rs, hook = some rs ∧ reaches G rs a .user = true := by
+  unfold hookVisible at h
+  rw [Bool.and_eq_true] at h
+  obtain ⟨hs, hr⟩ := h
+  have hs' : s = .user := of_decide_eq_true hs
+  subst hs'
+  cases hook with
+  | none => cases hr
+  | some rs => exact ⟨rfl, rs, rfl, hr⟩
+
+private theorem hook_user_scope_only.witness :
+    ∃ (G : Groups), ∃ (hook : Option Reach), ∃ (a : Agent), ∃ (s : Scope),
+      hookVisible G hook a s = true :=
+  ⟨fun _ => [], some everywhere, .a0, .user, by decide⟩
+
+-- An omitted `repos` axis reaches every repo, and the hook still stays out of repo scope.
+#guard reaches (fun _ => []) everywhere .a0 (.repo .r0) && !hookVisible (fun _ => []) (some everywhere) .a0 (.repo .r0)
+-- A hook is visible at user scope for the agents its entry names, and for no other.
+#guard hookVisible (fun _ => []) (some a0Only) .a0 .user && !hookVisible (fun _ => []) (some a0Only) .a1 .user
+-- A hook with no entry is visible nowhere.
+#guard allAgents.all fun a => allScopes.all fun s => !hookVisible (fun _ => []) none a s
+
+/-! The hook vectors: `HOOK` lines, one JSON object each, in the shape of the `CHOICE` lines. No test
+file reads them yet; `explain` and `effective(...).hooks` are the functions to run them through. -/
+
+structure HookVector where
+  name : String
+  hook : Option Reach
+  agent : Agent
+  scope : Scope
+  expected : Bool
+
+def hookToml : Option Reach → String
+  | none => ""
+  | some rs => "[hook.hA]" ++ nl ++ "event = \"after_tool\"" ++ nl ++ "command = \"true\"" ++ nl ++
+      String.join ((reachKeys rs).map fun l => l ++ nl)
+
+def hookVectors : List HookVector := [
+  ⟨"hook-user-scope", some everywhere, .a0, .user, true⟩,
+  ⟨"hook-omitted-repos-not-in-repo", some everywhere, .a0, .repo .r0, false⟩,
+  ⟨"hook-agent-listed", some a0Only, .a0, .user, true⟩,
+  ⟨"hook-agent-not-listed", some a0Only, .a1, .user, false⟩,
+  ⟨"hook-user-token", some [rect .all (.list [userTok])], .a1, .user, true⟩,
+  ⟨"hook-user-token-not-in-repo", some [rect .all (.list [userTok])], .a1, .repo .r1, false⟩,
+  ⟨"hook-nowhere", some nowhere, .a0, .user, false⟩,
+  ⟨"hook-no-entry", none, .a0, .user, false⟩
+]
+
+#guard hookVectors.all fun v => hookVisible (fun _ => []) v.hook v.agent v.scope == v.expected
+
+#eval do
+  for v in hookVectors do
+    IO.println s!"HOOK \{\"name\":{jsonStr v.name},\"policy\":{jsonStr (hookToml v.hook)},\"item\":\"hook:hA\",\"agent\":{jsonStr v.agent.tag},\"repo\":{v.scope.json},\"visible\":{v.expected}}"
 
 end PolicyResolution

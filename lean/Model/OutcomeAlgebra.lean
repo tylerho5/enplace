@@ -6,27 +6,34 @@ Model of the finite result algebra the enplace CLI relies on: the exit code a
 the command/render result merge.
 
 Sources (enplace working tree):
-- `src/output.ts:1` (`Status`), `:8-18` (`Effect.state`), `:67` (`Result.plannedExit`),
-  `:123-134` (`exitCode`).
-- `src/sync.ts:64-74` (`RenderOutcome`), `:507-514` (`unit`: a throwing render is a
-  failed row), `:526-550` (link rows), `:596-620` (mcp rows), `:861` (the journal maps
-  every effect whose state is not `unchanged`), `:873` (`finish`: the status).
-- `src/commands/change.ts:316-330` (`planned`: `plannedExit` is 0 or 2),
-  `:406-438` (`refineConfig`: a failed destination stays unchanged, and the render's
-  applied rows are appended), `:492-505` (`restartNotes`).
-- `src/status.ts:398`: a planned result with Needs you sets `plannedExit` to 1.
+- `src/output.ts:1` (`Status`), `:11-20` (`Effect.state`), `:76` (`Result.plannedExit`),
+  `:155-166` (`exitCode`).
+- `src/sync.ts:92-102` (`RenderOutcome`), `:712-720` (`unit`: a throwing render is a
+  failed row), `:735-766` (link rows), `:864-899` (mcp rows), `:1292` (the journal maps
+  every effect whose state is not `unchanged`), `:1318` (`finish`: the status).
+- `src/journal.ts:28-35` (`appendJournal`: appends the events it is handed, in order).
+- `src/commands/change.ts:293-310` (`planned`: `plannedExit` is 0 or 2),
+  `:403-433` (`refineConfig`: a failed destination stays unchanged, and the render's
+  applied rows are appended), `:489-505` (`restartNotes`).
+- `src/status.ts:511`: a planned result with Needs you sets `plannedExit` to 1.
+
+Not modelled: `sync()` returns `refused` for a skipped run (`src/sync.ts:312`), which
+`statusOf` never produces; `exitCode_refused` covers its exit code. The mcp partial
+write, where an applied effect is journaled while its destination's render row is
+`failed` (`src/sync.ts:884-893`); a blocked journal; `restartNotes`.
 
 Types and widths, as transcribed:
 - `needsYou : Nat` is `Result.needsYou.length`. Production only tests zero/nonzero.
 - `plannedExit : Nat` is `Result.plannedExit`; the declared type is `0 | 1 | 2`
-  (`output.ts:67`). `planned()` emits 0 or 2 (`change.ts:323`) and `status.ts:398`
+  (`output.ts:76`). `planned()` emits 0 or 2 (`change.ts:301`), as does every other
+  writer outside `status.ts`, and `status.ts:511`
   emits 1 when Needs you is non-empty, so a plan can exit 1. Law L3 therefore
   carries `plannedExit = 0 ∨ plannedExit = 2` as a hypothesis: "a plan never exits
   1" only holds for those values, and `plannedExit = 1` exits 1 by design.
-- `exitCode` on an unset `plannedExit` is 2 in production (`output.ts:130`); the
+- `exitCode` on an unset `plannedExit` is 2 in production (`output.ts:162`); the
   model makes `plannedExit` total, so that default is outside the model.
 - `exitCode`, `exitOf`, `doneExit` : `Nat`, returning 0, 1, 2 or 3 as
-  `output.ts:129` does (production type `0 | 1 | 2 | 3`).
+  `output.ts:155` does (production type `0 | 1 | 2 | 3`).
 - `nativeBefore`, `nativeAfter`, `wanted`, `attempted`, `ok` : `Bool`, collapsing
   the harness strings `absent` / `linked` / `enabled` / `shown` / `hidden` to
   false = absent, true = present.
@@ -37,7 +44,7 @@ Types and widths, as transcribed:
 
 namespace OutcomeAlgebra
 
-/-! ## Exit codes (`src/output.ts:120-134`) -/
+/-! ## Exit codes (`src/output.ts:155-166`) -/
 
 /-- `Status` of a command result. -/
 inductive Status where
@@ -61,7 +68,7 @@ deriving DecidableEq, Repr
 /-- Exit code for a completed run: `1` when Needs you is non-empty, else `0`. -/
 def doneExit (needsYou : Nat) : Nat := if needsYou > 0 then 1 else 0
 
-/-- `exitCode` of `src/output.ts:123-134`: conflict 3, refused 2, planned
+/-- `exitCode` of `src/output.ts:155-166`: conflict 3, refused 2, planned
 `plannedExit`, otherwise done. -/
 def exitCode (o : Outcome) : Nat :=
   match o.status with
@@ -71,7 +78,7 @@ def exitCode (o : Outcome) : Nat :=
   | .applied => doneExit o.needsYou
   | .noChange => doneExit o.needsYou
 
-/-! ## Render rows (`src/sync.ts:60-74`, `:498-600`, `:621-660`) -/
+/-! ## Render rows (`src/sync.ts:92-102`, `:712-766`, `:864-899`) -/
 
 /-- Per-destination render outcome. -/
 inductive RowState where
@@ -101,8 +108,8 @@ deriving DecidableEq, Repr
 
 /-- The render step: an attempted write that succeeded and changed the native
 state is `applied`; one that succeeded without a change is `unchanged`; a
-failure is `failed` and leaves the native state as it was (`sync.ts:507-514`
-failure row, `:534-546` applied and unchanged rows, `change.ts:428-434` where a
+failure is `failed` and leaves the native state as it was (`sync.ts:712-720`
+failure row, `:749-764` applied and unchanged rows, `change.ts:425-428` where a
 failed destination is rewritten to unchanged). -/
 def renderRow (before wanted ok : Bool) : Row :=
   if ok ∧ before ≠ wanted then
@@ -112,10 +119,10 @@ def renderRow (before wanted ok : Bool) : Row :=
   else
     { itemId := 0, nativeBefore := before, nativeAfter := before, wanted := wanted, attempted := true, ok := false, state := .failed }
 
-/-! ## Journal (`src/sync.ts:857-870`) -/
+/-! ## Journal (`src/sync.ts:1290-1296`, `src/journal.ts:28-35`) -/
 
 /-- Journal entries a render run writes: every effect row whose state is not
-`unchanged`, which is the applied rows, in order (`sync.ts:861`). -/
+`unchanged`, which is the applied rows, in order (`sync.ts:1292`). -/
 def journalOf (rows : List Row) : List Nat :=
   (rows.filter (fun r => r.state = .applied)).map (fun r => r.itemId)
 
@@ -123,7 +130,7 @@ def journalOf (rows : List Row) : List Nat :=
 def appliedIds (rows : List Row) : List Nat :=
   (rows.filter (fun r => r.state = .applied)).map (fun r => r.itemId)
 
-/-- The merge key of `change.ts:433`: `layer|item|agent|scope`. -/
+/-- The merge key of `change.ts:430`: `layer|item|agent|scope`. -/
 def Row.key (r : Row) : Nat × Nat × Nat × Nat := (r.layer, r.itemId, r.agent, r.scope)
 
 /-- Spec helper: the merge keys of the applied rows, in order. -/
@@ -133,10 +140,10 @@ def appliedKeys (rows : List Row) : List (Nat × Nat × Nat × Nat) :=
 /-- Number of applied rows. -/
 def appliedCount (rows : List Row) : Nat := (rows.filter (fun r => r.state = .applied)).length
 
-/-! ## Command/render result merge (`change.ts:441-460`, `sync.ts:521-660`) -/
+/-! ## Command/render result merge (`change.ts:403-433`, `sync.ts:735-899`) -/
 
 /-- The command's own rows, then the render rows for items the command did not
-already report (`change.ts:436-437`). The production key is
+already report (`change.ts:430-432`). The production key is
 `layer|item|agent|scope`, which `Row.key` carries. Production's `seen`
 set is built from every kept row, applied or not, so it also drops a render row
 for an item the command reported unchanged; the model drops a render row only
@@ -144,22 +151,22 @@ when `mine` already has it as applied. -/
 def mergeApplied (mine extra : List Row) : List Row :=
   mine ++ extra.filter (fun e => decide (e.state = .applied ∧ e.key ∉ appliedKeys mine))
 
-/-! ## Status and exit of a composed run (`src/sync.ts:874`) -/
+/-! ## Status and exit of a composed run (`src/sync.ts:1318`) -/
 
 /-- A conflict outranks completed work. `finish` computes `conflict` as
-`needsYou.some(n => DEDUPED.has(n.reason_code))` (`sync.ts:873`) and `anyApplied`
+`needsYou.some(n => DEDUPED.has(n.reason_code))` (`sync.ts:1318`) and `anyApplied`
 as `changed.length > 0`; the model takes both as opaque Booleans. -/
 def statusOf (conflict anyApplied : Bool) : Status :=
   if conflict then .conflict
   else if anyApplied then .applied
   else .noChange
 
-/-- Exit code of a composed run (`sync.ts:873` then `exitCode`); `plannedExit` is
+/-- Exit code of a composed run (`sync.ts:1318` then `exitCode`); `plannedExit` is
 2 because `statusOf` never returns `planned`. -/
 def exitOf (conflict anyApplied : Bool) (needs : Nat) : Nat :=
   exitCode { status := statusOf conflict anyApplied, needsYou := needs, plannedExit := 2 }
 
-/-! ## Dry run (`src/commands/change.ts:303-311`) -/
+/-! ## Dry run (`src/commands/change.ts:293-303`) -/
 
 /-- A rendered harness file plus the journal length. -/
 structure Machine where
@@ -376,8 +383,8 @@ theorem exitCode_conflict (o : Outcome) (h : o.status = .conflict) : exitCode o 
 theorem exitCode_refused (o : Outcome) (h : o.status = .refused) : exitCode o = 2 := by
   simp [exitCode, h]
 
-/-- `Result.plannedExit` admits 0, 1 and 2 (`output.ts:56`); `planned()` emits only
-0 or 2 (`change.ts:310`). Under that production hypothesis a plan never exits 1 or 3. -/
+/-- `Result.plannedExit` admits 0, 1 and 2 (`output.ts:76`); `planned()` emits only
+0 or 2 (`change.ts:301`). Under that production hypothesis a plan never exits 1 or 3. -/
 theorem exitCode_planned (o : Outcome) (h : o.status = .planned)
     (h0 : o.plannedExit = 0 ∨ o.plannedExit = 2) :
     exitCode o = o.plannedExit ∧ exitCode o ≠ 1 ∧ exitCode o ≠ 3 := by
@@ -437,7 +444,7 @@ theorem merge_retains_applied (mine extra : List Row) :
   exact List.mem_append_left _ hr
 
 /-- Filtering by a stronger predicate, `q` and `p`, keeps a sublist of filtering by `q`. -/
-theorem filter_and_sublist {α : Type} (q p : α → Bool) (l : List α) :
+private theorem filter_and_sublist {α : Type} (q p : α → Bool) (l : List α) :
     (l.filter (fun a => q a && p a)).Sublist (l.filter q) := by
   induction l with
   | nil => simp
