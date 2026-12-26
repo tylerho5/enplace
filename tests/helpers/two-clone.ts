@@ -3,13 +3,19 @@ import { dirname, join } from "node:path";
 import type { Runner } from "../../src/exec.js";
 import { ensureIgnore } from "../../src/repo.js";
 import type { SyncDeps } from "../../src/sync.js";
-import { git, tempDir } from "./git.js";
+import { fromTemplate, git, tempDir } from "./git.js";
 
 export const later = () => new Date(Date.now() + 11 * 60_000);
 export const okRunner: Runner = async () => ({ status: 0, stdout: "", stderr: "" });
 export const linkTarget = (p: string) => (lstatSync(p).isSymbolicLink() ? realpathSync(p) : null);
 
 export function remote(root: string, policy = "# policy\n", files: Record<string, string> = {}, ignore = true): string {
+  const bare = join(root, "remote.git");
+  fromTemplate(JSON.stringify(["remote", policy, files, ignore]), root, (dir) => buildRemote(dir, policy, files, ignore));
+  return bare;
+}
+
+function buildRemote(root: string, policy: string, files: Record<string, string>, ignore: boolean): void {
   const bare = join(root, "remote.git");
   git(root, "init", "-q", "--bare", "-b", "main", bare);
   const seed = join(root, "seed");
@@ -24,7 +30,6 @@ export function remote(root: string, policy = "# policy\n", files: Record<string
   git(seed, "add", "-A");
   git(seed, "-c", "user.name=s", "-c", "user.email=s@example.com", "commit", "-q", "-m", "seed");
   git(seed, "push", "-q", "-u", "origin", "main");
-  return bare;
 }
 
 export interface Dev {
@@ -39,9 +44,7 @@ export function device(root: string, name: string, bare: string, searchRoots: st
   const home = join(root, `home-${name}`);
   const clone = join(home, "skills");
   mkdirSync(home, { recursive: true });
-  git(root, "clone", "-q", bare, clone);
-  git(clone, "config", "user.name", name);
-  git(clone, "config", "user.email", `${name}@example.com`);
+  git(root, "clone", "-q", "-c", `user.name=${name}`, "-c", `user.email=${name}@example.com`, bare, clone);
   const cfg = join(home, ".config/enplace");
   mkdirSync(cfg, { recursive: true });
   const roots = searchRoots.map((r) => JSON.stringify(r)).join(", ");

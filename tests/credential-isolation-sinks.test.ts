@@ -16,6 +16,7 @@ import { sync, type SyncDeps } from "../src/sync.js";
 import { run } from "../src/cli.js";
 import { installFixture, restoreEnv, saveEnv } from "./helpers/install.js";
 import { git, tempDir } from "./helpers/git.js";
+import { remote as sharedRemote } from "./helpers/two-clone.js";
 
 // The classification this file pins: a credential is any value carried by a URL (userinfo, query, opaque
 // path segment or credential-named fragment) or by a credential-named field (a secret-word flag, an
@@ -62,27 +63,13 @@ const CLEAN_SERVERS = [
 
 // ---- a two-file fixture: a bare remote and one device HOME -------------------------------------------------
 
-function remote(policy = `${BASE}`): string {
-  const root = tempDir();
-  const bare = join(root, "remote.git");
-  git(root, "init", "-q", "--bare", "-b", "main", bare);
-  const seed = join(root, "seed");
-  git(root, "clone", "-q", bare, seed);
-  git(seed, "checkout", "-q", "-B", "main");
-  writeFileSync(join(seed, "enplace.toml"), policy);
-  git(seed, "add", "-A");
-  git(seed, "-c", "user.name=s", "-c", "user.email=s@example.com", "commit", "-q", "-m", "seed");
-  git(seed, "push", "-q", "-u", "origin", "main");
-  return bare;
-}
+const remote = (policy = `${BASE}`): string => sharedRemote(tempDir(), policy, {}, false);
 
 function device(bare: string) {
   const home = join(tempDir(), "home");
   const clone = join(home, "skills");
   mkdirSync(home, { recursive: true });
-  git(home, "clone", "-q", bare, clone);
-  git(clone, "config", "user.name", "t");
-  git(clone, "config", "user.email", "t@example.com");
+  git(home, "clone", "-q", "-c", "user.name=t", "-c", "user.email=t@example.com", bare, clone);
   write(join(home, ".config/enplace/device.toml"), `device = "probe"\nrepo = ${JSON.stringify(clone)}\nsearch_roots = []\n`);
   delete process.env.CLAUDE_CONFIG_DIR;
   Object.assign(process.env, {
