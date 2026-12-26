@@ -150,8 +150,13 @@ mutation exclude removes every skill
 
 # The lever strategy forgets the per-checkout hide.
 mutation lever forgets the hide
--   fun i => (userResolved p a i || repoResolved p a c i) && !(hideLever p a c i)
-+   fun i => userResolved p a i || repoResolved p a c i
+-     if discovered cs c then (userResolved p a i || repoResolved p a c i) && !(hideLever p a c i)
++     if discovered cs c then userResolved p a i || repoResolved p a c i
+
+# The lever is treated as written in every checkout, discovered or not (src/render/links.ts:370-375).
+mutation the lever is written in an undiscovered checkout
+-     else userResolved p a i
++     else (userResolved p a i || repoResolved p a c i) && !(hideLever p a c i)
 
 mutation repoChoice ignores repo_copy
 - else if copyHolds p copy i a c then some .subscribe
@@ -164,3 +169,8 @@ mutation repoChoice treats a skill with no entry as off
 mutation repoChoice overrides where the skill is hidden
 -  else if explain p i a (.repo c) then some .override
 +  else if true then some .override
+
+# The guard of src/policy/resolve.ts:90 is dropped, so a hook with an omitted repos axis is visible in a repo.
+mutation a hook is visible in a repo
+-   decide (s = .user) && (match hook with
++   (match hook with
