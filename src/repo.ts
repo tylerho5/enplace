@@ -2,15 +2,16 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { DEFAULT_ACTIVE } from "./agents/registry.js";
 import { configDir } from "./device.js";
 import { failure, gitObjects, GitError, memoGitState, runGit, type GitObjects, type GitOptions, type GitResult } from "./git.js";
 import { mergeExclude } from "./gitexclude.js";
 import { NAME, POLICY_FILE } from "./name.js";
-import { defineItem, setExport, setGroup, setReach, setRepoCopy, writeSource } from "./policy/edit.js";
+import { defineItem, setExport, setGroup, setMcpIgnore, setReach, setRepoCopy, writeSource } from "./policy/edit.js";
 import { parsePolicy } from "./policy/parse.js";
 import { sameReach } from "./policy/reach.js";
 import { DEVICES_DIR, parseInventory, repoSkillNamesIn } from "./inventory.js";
-import type { McpDef, Policy, Reach, SkillSettings, SourceFields } from "./policy/types.js";
+import type { HookDef, McpDef, Policy, Reach, SkillSettings, SourceFields } from "./policy/types.js";
 import { sourceSkillNames, type PinMove } from "./sources/catalog.js";
 import { redactUrl } from "./redact.js";
 
@@ -179,8 +180,8 @@ interface LocalCommit {
   moves: FollowMove[];
 }
 
-async function localCommits(repo: string, ref: string): Promise<LocalCommit[]> {
-  const log = (await must(repo, ["log", "--no-show-signature", "--reverse", "--format=%x00%H%n%B", `${ref}..HEAD`])).stdout;
+async function localCommits(repo: string, ref: string, tip = "HEAD"): Promise<LocalCommit[]> {
+  const log = (await must(repo, ["log", "--no-show-signature", "--reverse", "--format=%x00%H%n%B", `${ref}..${tip}`])).stdout;
   return log.split("\0").filter(Boolean).map((entry) => {
     const [sha = "", subject = "", ...body] = entry.split("\n");
     const moves = [...body.join("\n").matchAll(FOLLOW_LINE)].map(([, alias, from, to]) => ({ alias: alias!, from: from!, to: to! }));
@@ -282,6 +283,8 @@ type ReplayOp =
   | { kind: "group"; name: string; was: string[] | null; repos: string[] | null }
   | { kind: "mcp"; name: string; was: McpDef | null; def: McpDef | null }
   | { kind: "skill"; name: string; was: SkillSettings | null; def: SkillSettings | null }
+  | { kind: "hook_removal"; name: string; was: HookDef }
+  | { kind: "mcp_ignore"; agent: string; was: string[] | null; names: string[] }
   | { kind: "export"; repo: string; was: Record<string, string | null>; skills: Record<string, string | null> }
   | { kind: "source"; alias: string; was: SourceFields | null; def: SourceFields | null }
   | { kind: "source_fields"; alias: string; was: Partial<SourceFields>; set: Partial<SourceFields>; def: SourceFields }
@@ -291,8 +294,39 @@ const sortKeys = (v: unknown): unknown =>
   Array.isArray(v) ? v.map(sortKeys) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v as object).sort().map((k) => [k, sortKeys((v as Record<string, unknown>)[k])])) : v;
 const canon = (v: unknown) => JSON.stringify(sortKeys(v));
 
+// null: the policy does not have the agent. A default agent is there without a table.
+const agentAt = (p: Policy, agent: string) => p.agents[agent] ?? (DEFAULT_ACTIVE.includes(agent) ? {} : null);
+const ignoreAt = (p: Policy, agent: string) => {
+  const def = agentAt(p, agent);
+  return def && (def.mcp?.ignore ?? []);
+};
+
+// The policy without the parts opsBetween turns into ops, and without repoOnly, which the parser derives.
+function unreplayed(p: Policy, agents: string[]): string {
+  const { mcp: _m, skills: _s, hook: _h, sources: _o, groups: _g, reach: _r, exports: _e, repoCopy: _c, repoOnly: _d, agents: _a, ...rest } = p;
+  const settings = agents.map((agent) => {
+    const def = agentAt(p, agent);
+    return def && { ...def, mcp: { ...def.mcp, ignore: undefined } };
+  });
+  return canon({ ...rest, settings });
+}
+
 function opsBetween(before: Policy, after: Policy, moves: FollowMove[]): ReplayOp[] {
   const ops: ReplayOp[] = [];
+  const agents = [...new Set([...Object.keys(before.agents), ...Object.keys(after.agents)])];
+  if (unreplayed(before, agents) !== unreplayed(after, agents)) throw new Error("cannot replay a commit that edits a policy table no replay op covers");
+  for (const agent of agents) {
+    const was = ignoreAt(before, agent);
+    const names = ignoreAt(after, agent);
+    if (names && canon(was) !== canon(names)) ops.push({ kind: "mcp_ignore", agent, was, names });
+  }
+  for (const name of new Set([...Object.keys(before.hook), ...Object.keys(after.hook)])) {
+    const was = before.hook[name];
+    const def = after.hook[name];
+    if (canon(was) === canon(def)) continue;
+    if (!was || def) throw new Error(`cannot replay hook:${name}: a commit defined it`);
+    ops.push({ kind: "hook_removal", name, was });
+  }
   // A removed definition replays as a check-only op (def null); the reach op that follows deletes the entry.
   for (const name of new Set([...Object.keys(before.mcp), ...Object.keys(after.mcp)])) {
     const was = before.mcp[name] ?? null;
@@ -354,7 +388,7 @@ function opsBetween(before: Policy, after: Policy, moves: FollowMove[]): ReplayO
 
 // An entry both sides changed since the merge base cannot be composed, so the replay stops and the device reports the conflict.
 // start is the remote policy before this commit's ops, so an entry a definition op just created still reads as new.
-function applyOp(text: string, op: ReplayOp, start: Policy, library: string[], shipped: string[], kept: FollowMove[]): string {
+function applyOp(text: string, op: ReplayOp, start: Policy, library: string[], shipped: string[], kept: FollowMove[], localMoves: FollowMove[], remoteMoves: FollowMove[]): string {
   const parse = (t: string) => parsePolicy(t, library, sourceSkillNames(t), undefined, shipped);
   const sourceAt = (alias: string): SourceFields | undefined => {
     const def = parse(text).policy.sources[alias];
@@ -393,6 +427,18 @@ function applyOp(text: string, op: ReplayOp, start: Policy, library: string[], s
       if (canon(current) !== canon(op.was)) throw new Error(`cannot replay skill:${op.name}: the remote changed its definition too`);
       return op.def ? defineItem(text, `skill:${op.name}`, op.def) : text;
     }
+    // Check only, like a removed mcp definition: the reach op that follows deletes the table.
+    case "hook_removal": {
+      const current = start.hook[op.name];
+      if (current && canon(current) !== canon(op.was)) throw new Error(`cannot replay hook:${op.name}: the remote changed its definition too`);
+      return text;
+    }
+    case "mcp_ignore": {
+      const current = ignoreAt(start, op.agent);
+      if (canon(current) === canon(op.names)) return text;
+      if (canon(current) !== canon(op.was)) throw new Error(`cannot replay the ignore list of ${op.agent}: the remote changed it too`);
+      return setMcpIgnore(text, op.agent, op.names, DEFAULT_ACTIVE.includes(op.agent));
+    }
     case "export": {
       const current = start.exports[op.repo] ?? {};
       const todo = Object.fromEntries(Object.entries(op.skills).filter(([k, v]) => {
@@ -419,8 +465,9 @@ function applyOp(text: string, op: ReplayOp, start: Policy, library: string[], s
       const todo = Object.fromEntries(Object.entries(op.set).filter(([k, v]) => {
         const key = k as keyof SourceFields;
         if (canon(current[key]) === canon(v)) return false;
-        // A deliberate update of pin and follow replays over the remote's own move.
-        if (key !== "pin" && key !== "follow" && canon(current[key]) !== canon(op.was[key])) throw new Error(`cannot replay source ${op.alias}: the remote changed ${k} too`);
+        const followedFrom = (from: string) => from === op.was.pin || localMoves.some((m) => m.alias === op.alias && m.from === from && m.to === op.was.pin);
+        const followed = key === "pin" && remoteMoves.some((m) => m.alias === op.alias && m.to === current.pin && followedFrom(m.from));
+        if (!followed && canon(current[key]) !== canon(op.was[key])) throw new Error(`cannot replay source ${op.alias}: the remote changed ${k} too`);
         return true;
       }));
       return Object.keys(todo).length ? writeSource(text, op.alias, { ...current, ...todo }) : text;
@@ -495,6 +542,7 @@ async function replayPlan(repo: string, ref: string, original: string, objects: 
   }
   const commits = await localCommits(repo, ref);
   if (!commits.length) return null;
+  const remoteMoves = (await localCommits(repo, mb, ref)).reduce<FollowMove[]>((moves, c) => mergeMoves(moves, c.moves), []);
   const remoteText = await objects.read(`${ref}:${POLICY_FILE}`);
   if (remoteText === null) return null;
 
@@ -503,7 +551,9 @@ async function replayPlan(repo: string, ref: string, original: string, objects: 
   const parse = (t: string) => parsePolicy(t, library, sourceSkillNames(t), undefined, shipped);
   let text = remoteText;
   const kept: FollowMove[] = [];
+  let localMoves: FollowMove[] = [];
   for (const { sha: c, moves } of commits) {
+    localMoves = mergeMoves(localMoves, moves);
     const before = (await objects.read(`${c}^:${POLICY_FILE}`)) ?? "# policy\n";
     const after = await objects.read(`${c}:${POLICY_FILE}`);
     if (after === null) return null;
@@ -520,7 +570,7 @@ async function replayPlan(repo: string, ref: string, original: string, objects: 
     const start = parse(text).policy;
     for (const op of ops) {
       try {
-        text = applyOp(text, op, start, library, shipped, kept);
+        text = applyOp(text, op, start, library, shipped, kept, localMoves, remoteMoves);
       } catch {
         return null;
       }

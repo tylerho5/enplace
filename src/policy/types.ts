@@ -110,6 +110,7 @@ export interface SourceDef {
 export type SourceFields = Omit<SourceDef, "skills">;
 
 export interface Policy {
+  minVersion?: string;
   skills: Record<string, SkillSettings>;
   mcp: Record<string, McpDef>;
   hook: Record<string, HookDef>;

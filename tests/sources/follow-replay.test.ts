@@ -63,21 +63,17 @@ async function race(layout?: Parameters<typeof policy>[2]) {
   return { up, rolledBack, pinned, head, bare, a, b, reconnect };
 }
 
-type Offline = "sync" | "sync with an adoption" | "update";
+type Offline = "sync" | "sync with an adoption";
 
 describe("a followed source when two devices race", { timeout: 60_000 }, () => {
-  it.each<[string, Offline, { pin: "rolledBack" | "head"; follow: boolean; beta: boolean }]>([
-    ["an automatic follow move yields to a rollback", "sync", { pin: "rolledBack", follow: false, beta: false }],
-    ["a sync commit drops its follow move and keeps its adoption", "sync with an adoption", { pin: "rolledBack", follow: false, beta: true }],
-    ["a deliberate source update still replays over the rollback", "update", { pin: "head", follow: true, beta: false }],
-  ])("%s", async (_n, offline, want) => {
+  it.each<[string, Offline, boolean]>([
+    ["an automatic follow move yields to a rollback", "sync", false],
+    ["a sync commit drops its follow move and keeps its adoption", "sync with an adoption", true],
+  ])("%s", async (_n, offline, beta) => {
     const { rolledBack, head, bare, a, b, reconnect } = await race();
     b.use();
-    if (offline === "update") expect((await sh(b, "source", "update", "matt")).code).toBe(0);
-    else {
-      if (offline === "sync with an adoption") skillFolder(join(b.home, ".claude/skills"), "beta");
-      expect((await syncOn(b)).pushed).toBe(false);
-    }
+    if (offline === "sync with an adoption") skillFolder(join(b.home, ".claude/skills"), "beta");
+    expect((await syncOn(b)).pushed).toBe(false);
     expect(policyOf(b)).toContain(head);
 
     expect((await sh(a, "source", "update", "matt", "--to", rolledBack)).code).toBe(0);
@@ -85,11 +81,78 @@ describe("a followed source when two devices race", { timeout: 60_000 }, () => {
     reconnect();
     const r = await syncOn(b);
     expect(r.needsYou.map((n) => n.reason_code)).not.toContain("diverged_clone");
-    const wantPin = want.pin === "head" ? head : rolledBack;
-    expect(sharedSource(bare)).toMatchObject({ pin: wantPin, follow: want.follow });
+    expect(sharedSource(bare)).toMatchObject({ pin: rolledBack, follow: false });
     const shared = parsePolicy(git(bare, "show", "main:enplace.toml"), ["beta"]).policy;
-    expect("skill:beta" in shared.reach).toBe(want.beta);
-    expect(servedPin(b)).toContain(join("pins", wantPin));
+    expect("skill:beta" in shared.reach).toBe(beta);
+    expect(servedPin(b)).toContain(join("pins", rolledBack));
+  });
+
+  it("a deliberate source update parks the device when the remote rolled the source back", async () => {
+    const { rolledBack, head, bare, a, b, reconnect } = await race();
+    expect((await sh(b, "source", "update", "matt")).code).toBe(0);
+    const local = git(b.clone, "rev-parse", "HEAD");
+    expect((await sh(a, "source", "update", "matt", "--to", rolledBack)).code).toBe(0);
+
+    reconnect();
+    const r = await syncOn(b);
+    expect(r.needsYou.map((n) => n.reason_code)).toContain("diverged_clone");
+    expect(sharedSource(bare)).toMatchObject({ pin: rolledBack, follow: false });
+    expect(git(b.clone, "rev-parse", "HEAD")).toBe(local);
+    expect(policyOf(b)).toContain(head);
+  });
+
+  it.each<[string, string[], "rolledBack" | "pinned" | "latest", boolean]>([
+    ["--to", ["--to"], "rolledBack", false],
+    ["--no-follow", ["--no-follow"], "pinned", false],
+    ["a plain update, then follows on", [], "latest", true],
+  ])("a deliberate source update (%s) lands over the remote's automatic follow moves", async (_n, flags, pin, follow) => {
+    const fixture = await race();
+    const { up, bare, a, b, reconnect } = fixture;
+    const argv = flags[0] === "--to" ? ["--to", fixture.rolledBack] : flags;
+    expect((await sh(b, "source", "update", "matt", ...argv)).code).toBe(0);
+    for (const body of ["d", "e"]) {
+      const next = up.commit(grilling(body));
+      await syncOn(a);
+      expect(sharedSource(bare)).toMatchObject({ pin: next, follow: true });
+    }
+
+    reconnect();
+    const r = await syncOn(b);
+    expect(r.needsYou.map((n) => n.reason_code)).not.toContain("diverged_clone");
+    expect(sharedSource(bare)).toMatchObject({ pin: pin === "latest" ? up.head() : fixture[pin], follow });
+  });
+
+  it.each([
+    ["one move past", ["d"]],
+    ["the same move, then another", [null, "d"]],
+  ])("a deliberate source update after an unpushed follow move lands over the remote's automatic follow moves (%s)", async (_n, bodies) => {
+    const { up, rolledBack, head, bare, a, b, reconnect } = await race();
+    expect((await syncOn(b)).pushed).toBe(false);
+    expect(policyOf(b)).toContain(head);
+    expect((await sh(b, "source", "update", "matt", "--to", rolledBack)).code).toBe(0);
+    for (const body of bodies) {
+      const next = body ? up.commit(grilling(body)) : head;
+      await syncOn(a);
+      expect(sharedSource(bare)).toMatchObject({ pin: next, follow: true });
+    }
+
+    reconnect();
+    const r = await syncOn(b);
+    expect(r.needsYou.map((n) => n.reason_code)).not.toContain("diverged_clone");
+    expect(sharedSource(bare)).toMatchObject({ pin: rolledBack, follow: false });
+  });
+
+  it("a deliberate source update parks when the remote moved the pin on purpose after an automatic follow move", async () => {
+    const { up, bare, a, b, reconnect } = await race();
+    expect((await sh(b, "source", "update", "matt", "--no-follow")).code).toBe(0);
+    await syncOn(a);
+    const chosen = up.commit(grilling("d"));
+    expect((await sh(a, "source", "update", "matt", "--to", chosen)).code).toBe(0);
+
+    reconnect();
+    const r = await syncOn(b);
+    expect(r.needsYou.map((n) => n.reason_code)).toContain("diverged_clone");
+    expect(sharedSource(bare)).toMatchObject({ pin: chosen, follow: false });
   });
 
   it("a source the remote stopped following keeps its pin when another device's follow move would rebase cleanly", async () => {
@@ -147,9 +210,9 @@ describe("a followed source when two devices race", { timeout: 60_000 }, () => {
     },
   );
 
-  it.each([["followed", "adjacent", true], ["pinned", "unfollowed", false]] as const)(
-    "a %s source's pin-only update that is committed by recovery still replays over a rollback",
-    async (_n, layout, follow) => {
+  it.each([["followed", "adjacent"], ["pinned", "unfollowed"]] as const)(
+    "a %s source's pin-only update that is committed by recovery parks instead of replaying over a rollback",
+    async (_n, layout) => {
       const { rolledBack, head, bare, a, b, reconnect } = await race(layout);
       expect((await sh(a, "source", "update", "matt", "--to", rolledBack)).code).toBe(0);
 
@@ -163,7 +226,9 @@ describe("a followed source when two devices race", { timeout: 60_000 }, () => {
       git(b.clone, "config", "user.email", "b@example.com");
       reconnect();
       await syncOn(b);
-      expect(sharedSource(bare)).toMatchObject({ pin: head, follow });
+      expect(sharedSource(bare)).toMatchObject({ pin: rolledBack, follow: false });
+      expect((await syncOn(b)).needsYou.map((n) => n.reason_code)).toContain("diverged_clone");
+      expect(policyOf(b)).toContain(head);
     },
   );
 
