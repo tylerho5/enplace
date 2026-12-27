@@ -122,6 +122,26 @@ describe("a followed source when two devices race", { timeout: 60_000 }, () => {
     expect(sharedSource(bare)).toMatchObject({ pin: pin === "latest" ? up.head() : fixture[pin], follow });
   });
 
+  it.each([
+    ["one move past", ["d"]],
+    ["the same move, then another", [null, "d"]],
+  ])("a deliberate source update after an unpushed follow move lands over the remote's automatic follow moves (%s)", async (_n, bodies) => {
+    const { up, rolledBack, head, bare, a, b, reconnect } = await race();
+    expect((await syncOn(b)).pushed).toBe(false);
+    expect(policyOf(b)).toContain(head);
+    expect((await sh(b, "source", "update", "matt", "--to", rolledBack)).code).toBe(0);
+    for (const body of bodies) {
+      const next = body ? up.commit(grilling(body)) : head;
+      await syncOn(a);
+      expect(sharedSource(bare)).toMatchObject({ pin: next, follow: true });
+    }
+
+    reconnect();
+    const r = await syncOn(b);
+    expect(r.needsYou.map((n) => n.reason_code)).not.toContain("diverged_clone");
+    expect(sharedSource(bare)).toMatchObject({ pin: rolledBack, follow: false });
+  });
+
   it("a deliberate source update parks when the remote moved the pin on purpose after an automatic follow move", async () => {
     const { up, bare, a, b, reconnect } = await race();
     expect((await sh(b, "source", "update", "matt", "--no-follow")).code).toBe(0);

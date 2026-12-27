@@ -388,7 +388,7 @@ function opsBetween(before: Policy, after: Policy, moves: FollowMove[]): ReplayO
 
 // An entry both sides changed since the merge base cannot be composed, so the replay stops and the device reports the conflict.
 // start is the remote policy before this commit's ops, so an entry a definition op just created still reads as new.
-function applyOp(text: string, op: ReplayOp, start: Policy, library: string[], shipped: string[], kept: FollowMove[], remoteMoves: FollowMove[]): string {
+function applyOp(text: string, op: ReplayOp, start: Policy, library: string[], shipped: string[], kept: FollowMove[], localMoves: FollowMove[], remoteMoves: FollowMove[]): string {
   const parse = (t: string) => parsePolicy(t, library, sourceSkillNames(t), undefined, shipped);
   const sourceAt = (alias: string): SourceFields | undefined => {
     const def = parse(text).policy.sources[alias];
@@ -465,7 +465,8 @@ function applyOp(text: string, op: ReplayOp, start: Policy, library: string[], s
       const todo = Object.fromEntries(Object.entries(op.set).filter(([k, v]) => {
         const key = k as keyof SourceFields;
         if (canon(current[key]) === canon(v)) return false;
-        const followed = key === "pin" && remoteMoves.some((m) => m.alias === op.alias && m.from === op.was.pin && m.to === current.pin);
+        const followedFrom = (from: string) => from === op.was.pin || localMoves.some((m) => m.alias === op.alias && m.from === from && m.to === op.was.pin);
+        const followed = key === "pin" && remoteMoves.some((m) => m.alias === op.alias && m.to === current.pin && followedFrom(m.from));
         if (!followed && canon(current[key]) !== canon(op.was[key])) throw new Error(`cannot replay source ${op.alias}: the remote changed ${k} too`);
         return true;
       }));
@@ -550,7 +551,9 @@ async function replayPlan(repo: string, ref: string, original: string, objects: 
   const parse = (t: string) => parsePolicy(t, library, sourceSkillNames(t), undefined, shipped);
   let text = remoteText;
   const kept: FollowMove[] = [];
+  let localMoves: FollowMove[] = [];
   for (const { sha: c, moves } of commits) {
+    localMoves = mergeMoves(localMoves, moves);
     const before = (await objects.read(`${c}^:${POLICY_FILE}`)) ?? "# policy\n";
     const after = await objects.read(`${c}:${POLICY_FILE}`);
     if (after === null) return null;
@@ -567,7 +570,7 @@ async function replayPlan(repo: string, ref: string, original: string, objects: 
     const start = parse(text).policy;
     for (const op of ops) {
       try {
-        text = applyOp(text, op, start, library, shipped, kept, remoteMoves);
+        text = applyOp(text, op, start, library, shipped, kept, localMoves, remoteMoves);
       } catch {
         return null;
       }
