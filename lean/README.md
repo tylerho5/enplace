@@ -44,6 +44,11 @@ source lines and lists its assumptions.
 A value attached to a flag, as in `--header=<token>`, goes through the same checks as a separate argument. The
 vectors cover a token, a header line, a URL, an assignment and a shell string attached to a flag.
 
+A shell string and the command line are split into words twice, as `wordSplits` does, and a credential in either
+split refuses. One split keeps a quoted section with the text it is attached to, which reads
+`--header="Bearer <token>"` as one flag. The other splits at every quote, which finds a flag inside a quoted
+section attached to other text, as in `sh -c"server --token <token>"`. The vectors cover both.
+
 Limits:
 
 - The model is hand-written, not generated from the TypeScript. It describes `src/policy/parse.ts`,
