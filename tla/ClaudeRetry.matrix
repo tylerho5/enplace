@@ -17,18 +17,13 @@
 # the first failure, claude puts the entry back, and the held run's remove then
 # fails, so the marker has to be dropped by the apply read alone.
 #
-# BLOCKED ON PRODUCT BUG B1: every run with two or more servers has
-# ThrowBudget=0. A CLI call that throws aborts the apply before it persists,
-# and the marker of a server whose add had already failed in that apply is
-# lost; the next capture records enplace's own absence as the user's removal.
-# The run below fails AbsenceAttributed (and OwnAbsenceNotRecorded one step
-# later). One server is enough when a remove times out after its write, since
-# the throw records no marker. No run shows that: the model takes a thrown
-# remove to have changed nothing (see Assumptions in the .tla), and the B1 fix
-# must cover it. The model's Abort action has the lost marker written in, so
-# once src/agents/claude.ts and src/render/mcp.ts:970 keep the marker across a
-# throw, update Abort to the fixed code first, then restore the run in block 1:
-#   run two-throw | Names={s1,s2} FailBudget=1 ThrowBudget=1 HoldBudget=0 OwnedAtStart={s1} Ignored={} RestoreBudget=0 HandAddBudget=0
+# two-throw is the trace of a third gap: s1's entry is removed and its add
+# fails, then the call for s2 throws. runClaudeMcp catches the throw, so s1's
+# marker still reaches the persist step.
+#
+# In every run with a failure or a throw, a pre-add remove that fails may have
+# deleted the entry or left it. one-failure and one-thrown are the smallest runs
+# of the two cases.
 
 # ---- safety: a stranded add stays owned and marked, never recorded as removed
 spec ClaudeRetry.tla
@@ -52,19 +47,26 @@ reach RestoredAfterRemoval | restore
 reach RecordEndedByDrop | restore
 # the user removes an entry the agent manages itself, and nothing is recorded
 reach IgnoredRemovalSeen | ignored
+# a pre-add remove fails, or throws, after deleting the entry: the second read marks it
+reach GoneAfterFailedRemove | one-failure
+reach GoneAfterThrownRemove | one-thrown
+# a pre-add remove fails and changes nothing: no marker
+reach KeptAfterFailedRemove | one-failure
 # a hand-added entry under a dropped name is stripped
 reach Stripped | strip
+# a thrown call does not cost an earlier server its marker
+reach MarkerKeptAcrossThrow | two-throw
 # the goal Restored asks for: every name given, every entry installed
 reach RestoredGoal | no-failures
 # no CLI call fails: the boundary where nothing is ever stranded
 run no-failures | Names={s1} FailBudget=0 ThrowBudget=0 HoldBudget=0 OwnedAtStart={s1} Ignored={} RestoreBudget=0 HandAddBudget=0
-# one failed call: the remove succeeds and the add fails
+# one failed call: the remove, before or after its write, or the add behind it
 run one-failure | Names={s1} FailBudget=1 ThrowBudget=0 HoldBudget=0 OwnedAtStart={s1} Ignored={} RestoreBudget=0 HandAddBudget=0
 # a fresh entry whose add fails: nothing was removed, so nothing is stranded
 run fresh-failure | Names={s1} FailBudget=2 ThrowBudget=0 HoldBudget=0 OwnedAtStart={} Ignored={} RestoreBudget=0 HandAddBudget=0
 # one owned name and one held run: the retry is held, then runs
 run held-sync | Names={s1} FailBudget=1 ThrowBudget=0 HoldBudget=1 OwnedAtStart={s1} Ignored={} RestoreBudget=0 HandAddBudget=0
-# a CLI call may throw: one name survives a throw that changed nothing
+# a CLI call may throw, and a thrown remove may have deleted the entry
 run one-thrown | Names={s1} FailBudget=1 ThrowBudget=1 HoldBudget=1 OwnedAtStart={s1} Ignored={} RestoreBudget=0 HandAddBudget=0
 # the reappearance trace: a failed add, a stale marker, a failed remove
 run stale-remove | Names={s1} FailBudget=2 ThrowBudget=0 HoldBudget=1 OwnedAtStart={s1} Ignored={} RestoreBudget=0 HandAddBudget=0
@@ -72,6 +74,10 @@ run stale-remove | Names={s1} FailBudget=2 ThrowBudget=0 HoldBudget=1 OwnedAtSta
 run two-servers | Names={s1,s2} FailBudget=2 ThrowBudget=0 HoldBudget=0 OwnedAtStart={s1} Ignored={} RestoreBudget=0 HandAddBudget=0
 # both names owned, with a held run available
 run two-held | Names={s1,s2} FailBudget=2 ThrowBudget=0 HoldBudget=1 OwnedAtStart={s1,s2} Ignored={} RestoreBudget=0 HandAddBudget=0
+# one add fails and a later server's call throws in the same run
+run two-throw | Names={s1,s2} FailBudget=1 ThrowBudget=1 HoldBudget=0 OwnedAtStart={s1} Ignored={} RestoreBudget=0 HandAddBudget=0
+# the same with both entries owned, so the throw can also hit the second remove
+run two-throw-owned | Names={s1,s2} FailBudget=1 ThrowBudget=1 HoldBudget=1 OwnedAtStart={s1,s2} Ignored={} RestoreBudget=0 HandAddBudget=0
 # three names, two owned: the marker set holds several entries at once
 run three-servers | Names={s1,s2,s3} FailBudget=3 ThrowBudget=0 HoldBudget=1 OwnedAtStart={s1,s2} Ignored={} RestoreBudget=0 HandAddBudget=0
 # a removal the user takes back with `enplace restore`, and may make again
@@ -80,6 +86,8 @@ run restore | Names={s1} FailBudget=1 ThrowBudget=0 HoldBudget=1 OwnedAtStart={s
 run ignored | Names={s1,s2} FailBudget=1 ThrowBudget=0 HoldBudget=1 OwnedAtStart={s1,s2} Ignored={s2} RestoreBudget=0 HandAddBudget=0
 # a hand-added entry under a name the policy dropped: stripped, but not by a held run
 run strip | Names={s1,s2} FailBudget=1 ThrowBudget=0 HoldBudget=1 OwnedAtStart={s1} Ignored={} RestoreBudget=0 HandAddBudget=1
+# a call that throws in the remove loop, before the set loop has run
+run strip-throw | Names={s1,s2} FailBudget=1 ThrowBudget=1 HoldBudget=0 OwnedAtStart={s1} Ignored={} RestoreBudget=0 HandAddBudget=1
 
 # ---- liveness: runs finish, marked retries restore, removals are recorded --
 spec ClaudeRetry.tla
@@ -92,10 +100,13 @@ run one-thrown | Names={s1} FailBudget=1 ThrowBudget=1 HoldBudget=1 OwnedAtStart
 run stale-remove | Names={s1} FailBudget=2 ThrowBudget=0 HoldBudget=1 OwnedAtStart={s1} Ignored={} RestoreBudget=0 HandAddBudget=0
 run two-servers | Names={s1,s2} FailBudget=2 ThrowBudget=0 HoldBudget=0 OwnedAtStart={s1} Ignored={} RestoreBudget=0 HandAddBudget=0
 run two-held | Names={s1,s2} FailBudget=2 ThrowBudget=0 HoldBudget=1 OwnedAtStart={s1,s2} Ignored={} RestoreBudget=0 HandAddBudget=0
+run two-throw | Names={s1,s2} FailBudget=1 ThrowBudget=1 HoldBudget=0 OwnedAtStart={s1} Ignored={} RestoreBudget=0 HandAddBudget=0
+run two-throw-owned | Names={s1,s2} FailBudget=1 ThrowBudget=1 HoldBudget=1 OwnedAtStart={s1,s2} Ignored={} RestoreBudget=0 HandAddBudget=0
 run three-servers | Names={s1,s2,s3} FailBudget=3 ThrowBudget=0 HoldBudget=1 OwnedAtStart={s1,s2} Ignored={} RestoreBudget=0 HandAddBudget=0
 run restore | Names={s1} FailBudget=1 ThrowBudget=0 HoldBudget=1 OwnedAtStart={s1} Ignored={} RestoreBudget=1 HandAddBudget=0
 run ignored | Names={s1,s2} FailBudget=1 ThrowBudget=0 HoldBudget=1 OwnedAtStart={s1,s2} Ignored={s2} RestoreBudget=0 HandAddBudget=0
 run strip | Names={s1,s2} FailBudget=1 ThrowBudget=0 HoldBudget=1 OwnedAtStart={s1} Ignored={} RestoreBudget=0 HandAddBudget=1
+run strip-throw | Names={s1,s2} FailBudget=1 ThrowBudget=1 HoldBudget=0 OwnedAtStart={s1} Ignored={} RestoreBudget=0 HandAddBudget=1
 
 #@ smoke
 # Smoke tier: one run per block above, the smallest that still exercises it (one failed CLI call on one name).

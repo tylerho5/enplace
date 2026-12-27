@@ -7,48 +7,35 @@ This model follows:
   `TOKEN_BODY_MIN`, `tokenValue`; `:51-52` — `opaqueSegment`; `:55-62` — `CREDENTIAL_NAME_WORDS`,
   `CREDENTIAL_WORD_END`, `credentialName`.
 * `src/policy/parse.ts:65-69` — `credentialParams`; `:73-81` — `assignmentName`, `assignmentCredential`.
-* `src/policy/parse.ts:85-95` — `urlCredential`; `:109-119` — `headerCredential`, `flagCredential`;
-  `:126-130` — `nativeCredential`, the same checks over an agent's native keys; `:133` — `words`;
-  `:135-150` — `argsCredential`, with its shell-string recursion; `:154-158` — `inlineCredential`, which
-  reads the command line like the args.
+* `src/policy/parse.ts:85-95` — `urlCredential`; `:109-112` — `headerCredential`; `:119-123` —
+  `nativeCredential`, the same checks over an agent's native keys; `:126-128` — `words`,
+  `wordsSplitAtQuotes` and `wordSplits`; `:130-146` — `argsCredential`, which calls itself on an attached
+  flag value and on each split of a shell string; `:150-154` — `inlineCredential`, which reads each split
+  of the command line like the args.
 * `src/capture.ts:108-143` — `toDef`, its two `capture_secret_inline` refusals (`:121-122`), and the
   native OAuth client secret it turns into a credential name (`:134-138`); `:164-178` — `safeValue`;
   `:296-301` — the refusal `needsYou` construction.
 * `src/importer.ts:163-168` — the same refusal in the import plan.
-* `src/redact.ts:7-10` — `REDACTED_NAME`, `NAME_PARAM`, `CREDENTIAL_NAME`, `OPAQUE_FRAGMENT`; `:15-23` —
-  the URL, authority, ssh and punctuation patterns; `:27-32` — `maskParams`; `:40-69` — `redactUrl` and
-  its three passes. `install` prints a repo URL through it, and so does `remoteReasonLine`
-  (`src/repo.ts:571-576`) for a git diagnostic, because git quotes the whole remote URL on a fetch or
-  push failure.
+* `src/redact.ts:7-10` — `REDACTED_WORD`, `redactedName`, `PARAM`, `OPAQUE_FRAGMENT`; `:15-23` —
+  the URL, authority, ssh and punctuation patterns; `:27-32` — `maskParams`; `:35-37` —
+  `maskNamedParams`; `:45-73` — `redactUrl` and its three passes. `install` prints a repo URL through
+  it, and so does `remoteReasonLine` (`src/repo.ts:628-633`) for a git diagnostic, because git quotes
+  the whole remote URL on a fetch or push failure.
 
-The classifier modelled here is the one in the source, with one stated exception (C1 below). A URL
-carries a credential when it has userinfo, a non-empty query, an opaque path segment, credential-named
+The classifier modelled here is the one in the source. A URL carries a credential when
+it has userinfo, a non-empty query, an opaque path segment, credential-named
 `name=value` pairs in its fragment (`&` or `;` separated, both sides non-empty) or an opaque
 `/`-separated fragment part. An opaque segment is a token value, 32 or more hex characters, or 20 or
 more characters holding a letter and a digit. A token value starts with a well-known prefix and has a
 body of 16 or more `[\w-]` characters. A header value names a credential-marked header. A `KEY=VALUE`
-token in any position has a credential-named key and a non-empty value. A flag's value, a positional
-and a native string are also tested as token values, and a positional that is a shell string is
-classified as an argument list of its own. A name is credential-marked when it is an auth header name,
+token in any position has a credential-named key and a non-empty value. A positional and a native
+string are also tested as token values. A value attached to a flag (`--flag=value`) and the words of a
+shell string are each classified as an argument list of their own; a separate flag value is read as
+the next argument. A shell string and the command line are split into words twice, once keeping a
+quoted section with the text it is attached to and once splitting at every quote, and a credential in
+either split counts. A name is credential-marked when it is an auth header name,
 or one of its words ends in a credential word (or `authorization`), with an optional `s`, or is a
 whole-word credential name.
-
-Product bugs found with this model, recorded and not proved away. Both were reproduced against the
-code at `12174cf`:
-
-* C1, which BLOCKS this model. `src/policy/parse.ts:55` makes `pat`, `pwd` and `bearer` whole-word
-  credential names (`b26497d`). `src/redact.ts:7` lists `CREDENTIAL_WORDS` plus `passwd` and `sig`, so
-  its comment "a name the classifier knows is always masked" no longer holds: `urlCredential` marks
-  `https://h/x#pat=abc`, and `redactUrl "/local/x?pat=SECRET123"` returns its input. With `parse.ts:55`
-  transcribed as it is, `redact_covers_classifier` is false at `k = "pat"`. The theorem is kept as it
-  was, and the three names are left out of the model's classifier (`blockedNameWords`) until
-  `redact.ts:7` lists them. Until then the model does not describe the code for these three names: the
-  code refuses `--bearer abc123` and a native `bearer` key, and the model accepts them.
-* C2. `flagCredential` (`src/policy/parse.ts:117`) does not test the value of a `--header` or
-  `--headers` flag as a token value, and an attached value (`--header=<token>`) is never read as a
-  positional (`:140-142`). So `["srv", "--header=ghp_…"]` is accepted and capture writes the token into
-  the synced policy, while `["srv", "--header", "ghp_…"]` is refused. The model transcribes this as it
-  is; the two `C2` vectors pin it.
 
 Assumptions, repeated in the report:
 
@@ -62,8 +49,8 @@ Assumptions, repeated in the report:
   summaries and the `needsYou` code and action.  The credential store and the
   native per-agent config may hold values.  The model does not check that a
   policy file which already contains a credential is rejected by `parsePolicy`.
-* The shell-string recursion of `argsCredential` is bounded by the longest argument's length
-  (`nestingBound`). Each level reads words shorter than the argument they came from, so the bound is
+* The recursion of `argsCredential` is bounded by the longest argument's length (`nestingBound`). Each
+  level reads an attached value or words shorter than the argument they came from, so the bound is
   never reached; that is argued, not proved.
 * A native table is flattened to pairs of a key and one string value, so nested native tables and
   native arrays are outside the model.
@@ -72,7 +59,8 @@ Assumptions, repeated in the report:
   the form `Cut.modelled` describes, for which the second and third passes change nothing the first
   pass left except an opaque run at the start of the fragment. The other is text with no `://` and no
   `?`, `&`, `;` or `#`, which no pass can change. Free text around a URL, trailing punctuation, and the
-  second pass on text outside a URL (where C1 shows) are outside the model.
+  second pass on text outside a URL are outside the model. That pass masks a parameter by the same
+  `redactName`.
 * Redaction does not mask an opaque **path** segment, while the classifier marks one
   as a credential.  `redactUrl` cannot tell `https://h/9f3a2b1c4d5e6f7a8b9c0d1e2f3a4b`
   from the legitimate `https://github.com/acme/skills-2026-release.git`, so masking it
@@ -84,7 +72,7 @@ Assumptions, repeated in the report:
   `refusal_why_is_fixed` that the check is all the outcome tells apart.
 
 Other callers of the same classifier and redactor that the model does not cover: `parsePolicy`'s
-refusals (`src/policy/parse.ts:402`, `:561`), `findSecret` (`src/commands/secret.ts:25-45`),
+refusals (`src/policy/parse.ts:399`, `:558`, `:653`), `findSecret` (`src/commands/secret.ts:25-45`),
 `sourceUrlCredential` and `redactRepoArg` (`src/commands/sources.ts:111-118`), and the separate
 classifier for synced personal files in `src/memory/guard.ts`.
 
@@ -123,7 +111,7 @@ def isAsciiDigit (c : Char) : Bool := '0' ≤ c && c ≤ '9'
 
 def isSchemeChar (c : Char) : Bool := isAsciiLetter c || isAsciiDigit c || c = '+' || c = '-' || c = '.'
 
-/-- `[\w.-]` of the flag regex in `inlineCredential`. -/
+/-- `[\w.-]` of the flag regex in `argsCredential`. -/
 def isFlagNameChar (c : Char) : Bool :=
   isAsciiLetter c || isAsciiDigit c || c = '_' || c = '.' || c = '-'
 
@@ -235,26 +223,16 @@ def credentialWordEnd (w : List Char) : Bool :=
   wordEndWords.any fun c =>
     (lower c).isSuffixOf (w.map Char.toLower) || (lower c ++ ['s']).isSuffixOf (w.map Char.toLower)
 
-/-- `CREDENTIAL_NAME_WORDS` of `src/policy/parse.ts:55`, as the code has it. -/
-def parseNameWords : List String := ["pat", "pwd", "passwd", "bearer"]
+/-- `CREDENTIAL_NAME_WORDS` of `src/policy/parse.ts:55`: names that count as a whole word only. -/
+def credentialNameWords : List String := ["pat", "pwd", "passwd", "bearer"]
 
-/-- BLOCKED on product bug C1. `src/policy/parse.ts:55` marks `pat`, `pwd` and `bearer` as credential
-names, and `src/redact.ts:7` does not list them, so `redact_covers_classifier` is false for the classifier
-as it is. These three are left out of the model's classifier until the redactor lists them; the guards
-after `redactName` check that the gap is exactly this. -/
-def blockedNameWords : List String := ["pat", "pwd", "bearer"]
-
-/-- The whole-word names the model's classifier uses: `parseNameWords` without `blockedNameWords`. -/
-def credentialNameWords : List String := ["passwd"]
-
-/-- `credentialName` of `src/policy/parse.ts:60-62` over a list of whole-word names: an auth header name,
-or a name one of whose words ends in a credential word or is one of the whole-word names. -/
-def credentialNameWith (names : List String) (s : String) : Bool :=
+/-- `credentialName` of `src/policy/parse.ts:60-62`: an auth header name, or a name one of whose words
+ends in a credential word or is one of the whole-word names. The header, the parameter, the flag and
+the native-key checks share it, and so does the redactor. -/
+def credentialName (s : String) : Bool :=
   authHeaderName s ||
-    (nameWords s.toList).any fun w => credentialWordEnd w || names.any fun n => w.map Char.toLower == lower n
-
-/-- The name test that the header, the parameter, the flag and the native-key checks share. -/
-def credentialName (s : String) : Bool := credentialNameWith credentialNameWords s
+    (nameWords s.toList).any fun w =>
+      credentialWordEnd w || credentialNameWords.any fun n => w.map Char.toLower == lower n
 
 /-- `headerCredential` of `src/policy/parse.ts:109-112`. -/
 def headerCredential (value : String) : Bool :=
@@ -410,15 +388,19 @@ def urlCredentialStr (s : String) : Bool :=
 
 /-! ## Tokens as the classifier sees them -/
 
+/-- One argument: a flag with the separate value it peeks at, a flag with an attached `=value`, or a
+positional. -/
 inductive Tok where
   | flag (name : String) (value : Option String)
+  | attached (name value : String)
   | pos (text : String)
 deriving Repr, DecidableEq
 
-/-- `/^--?([\w.-]+)(?:=(.*))?$/` of `argsCredential` (`src/policy/parse.ts:138`). -/
+/-- `/^--?([\w.-]+)(?:=(.*))?$/` of `argsCredential` (`src/policy/parse.ts:133`). Where the text
+after `--` does not match, the regex backtracks and reads the second dash as part of the name. -/
 def flagSplit (s : String) : Option (String × Option String) :=
   match s.toList with
-  | '-' :: '-' :: rest => flagSplitBody rest
+  | '-' :: '-' :: rest => (flagSplitBody rest).or (flagSplitBody ('-' :: rest))
   | '-' :: rest => flagSplitBody rest
   | _ => none
 where
@@ -431,68 +413,29 @@ where
       | '=' :: value => some (String.ofList name, some (String.ofList value))
       | _ => none
 
-/-- The argument walk of `argsCredential` (`src/policy/parse.ts:135-150`). Every argument is scanned on its
-own; a flag's value is only *peeked* at, matching the `continue` in the source loop. -/
+/-- The argument walk of `argsCredential` (`src/policy/parse.ts:130-146`). Every argument is scanned on its
+own; a flag's separate value is only *peeked* at, matching the `continue` in the source loop. -/
 def parseArgs : List String → List Tok
   | [] => []
   | [a] =>
     match flagSplit a with
-    | some (name, some v) => [.flag name (some v)]
+    | some (name, some v) => [.attached name v]
     | some (name, none) => [.flag name none]
     | none => [.pos a]
   | a :: v :: rest =>
     match flagSplit a with
-    | some (name, some val) => .flag name (some val) :: parseArgs (v :: rest)
+    | some (name, some val) => .attached name val :: parseArgs (v :: rest)
     | some (name, none) =>
       if v.startsWith "-" then .flag name none :: parseArgs (v :: rest)
       else .flag name (some v) :: parseArgs (v :: rest)
     | none => .pos a :: parseArgs (v :: rest)
 
-/-- `/^headers?$/i`, the flags whose value is a header line. -/
-def headerFlagNames : List String := ["header", "headers"]
+/-! ## Shell strings -/
 
-def headerFlagName (name : String) : Bool := headerFlagNames.contains name.toLower
-
-def flagNameCredential (name : String) (value : Option String) : Bool :=
-  match value with
-  | none => false
-  | some v => credentialName name && !v.isEmpty
-
-/-- The classifier's marks for one argument token: the credential-named flag, the header line, the URL,
-the `KEY=VALUE` token, the token value and, for a positional, the shell string, each with the value it
-exposes. `nested` is the check a shell string's own words go through. A `header` or `headers` flag's
-value is not tested as a token value (`src/policy/parse.ts:117-118`), which is product bug C2. -/
-def Tok.marks (nested : String → Bool) : Tok → List (Bool × List String)
-  | .flag _ none => []
-  | .flag name (some v) =>
-    [ (flagNameCredential name (some v), [v]),
-      (headerFlagName name && headerCredential v, [v]),
-      (urlCredentialStr v, urlCredsOf (some v)),
-      (assignmentCredential v, [v]),
-      (!headerFlagName name && tokenValue v, [v]) ]
-  | .pos t =>
-    [ (headerCredential t, [t]),
-      (urlCredentialStr t, urlCredsOf (some t)),
-      (assignmentCredential t, [t]),
-      (tokenValue t, [t]),
-      (nested t, [t]) ]
-
-/-- `flagCredential` of `src/policy/parse.ts:114-119` and the positional tests of `argsCredential`
-(`:145-148`): one disjunct per class. -/
-def tokenCredential (nested : String → Bool) (t : Tok) : Bool := ((t.marks nested).map fun m => m.1).any id
-
-def tokenCreds (nested : String → Bool) (t : Tok) : List String := gather (t.marks nested)
-
-theorem tokenCreds_nil (nested : String → Bool) (t : Tok) (h : tokenCredential nested t = false) :
-    tokenCreds nested t = [] :=
-  gather_nil_of_clean (t.marks nested) h
-
-/-! ## Shell strings and the command line -/
-
-/-- `words` of `src/policy/parse.ts:133`: the matches of `/"[^"]*"|'[^']*'|\S+/g`, outer quotes removed.
+/-- `wordsSplitAtQuotes` of `src/policy/parse.ts:127`: the matches of `/"[^"]*"|'[^']*'|\S+/g`, outer quotes removed.
 At a quote with a later matching quote the word is the text between them; otherwise it is the run of
 non-whitespace characters. The first argument bounds the number of words by the string's length. -/
-def shellWordsAux : Nat → List Char → List String
+def wordsSplitAtQuotesAux : Nat → List Char → List String
   | 0, _ => []
   | n + 1, cs =>
     match cs.dropWhile Char.isWhitespace with
@@ -502,33 +445,110 @@ def shellWordsAux : Nat → List Char → List String
       let afterRun := (c :: rest).dropWhile fun x => !x.isWhitespace
       if c = '"' ∨ c = '\'' then
         match breakChar c rest with
-        | some (inner, after) => String.ofList inner :: shellWordsAux n after
-        | none => run :: shellWordsAux n afterRun
-      else run :: shellWordsAux n afterRun
+        | some (inner, after) => String.ofList inner :: wordsSplitAtQuotesAux n after
+        | none => run :: wordsSplitAtQuotesAux n afterRun
+      else run :: wordsSplitAtQuotesAux n afterRun
 
-def shellWords (s : String) : List String := shellWordsAux s.length s.toList
+def wordsSplitAtQuotes (s : String) : List String := wordsSplitAtQuotesAux s.length s.toList
 
-/-- The shell-string test of `argsCredential` (`src/policy/parse.ts:146-147`): an argument that holds
-whitespace and splits into more than one word is classified as an argument list of its own. The first
-argument bounds the nesting; see `nestingBound`. -/
-def shellCredential : Nat → String → Bool
+/-- One match of `/(?:"[^"]*"|'[^']*'|\S)+/` and the text after it: a quote with a later matching quote
+takes the section between them whole, whitespace included, and any other character is taken alone up to
+the next whitespace. The first argument bounds the number of steps by the text's length. -/
+def takeWord : Nat → List Char → List Char × List Char
+  | 0, cs => ([], cs)
+  | _, [] => ([], [])
+  | n + 1, c :: rest =>
+    if c.isWhitespace then ([], c :: rest)
+    else
+      let section? := if c = '"' ∨ c = '\'' then breakChar c rest else none
+      match section? with
+      | some (inner, after) =>
+        let next := takeWord n after
+        (c :: inner ++ c :: next.1, next.2)
+      | none =>
+        let next := takeWord n rest
+        (c :: next.1, next.2)
+
+/-- The replace in `words`, `/^([^\s"'=]+=)?(["'])(.*)\2$/` to `$1$3`: a word that is one quoted text, or a
+`name=` followed by one, loses the outer quotes. -/
+def unquoteWord (w : List Char) : List Char :=
+  let name := w.takeWhile fun c => !(c.isWhitespace || c = '"' || c = '\'' || c = '=')
+  let start := if !name.isEmpty && (w.drop name.length).head? = some '=' then name.length + 1 else 0
+  match w.drop start with
+  | q :: rest =>
+    if (q = '"' ∨ q = '\'') ∧ rest.getLast? = some q then w.take start ++ rest.dropLast else w
+  | [] => w
+
+def wordsAux : Nat → List Char → List String
+  | 0, _ => []
+  | n + 1, cs =>
+    match cs.dropWhile Char.isWhitespace with
+    | [] => []
+    | c :: rest =>
+      let word := takeWord (rest.length + 1) (c :: rest)
+      String.ofList (unquoteWord word.1) :: wordsAux n word.2
+
+/-- `words` of `src/policy/parse.ts:126`: a quoted section stays with the text it is attached to, so
+`--header="Bearer x"` is one word. -/
+def words (s : String) : List String := wordsAux s.length s.toList
+
+/-- `wordSplits` (`src/policy/parse.ts:128`). -/
+def wordSplits (s : String) : List (List String) := [words s, wordsSplitAtQuotes s]
+
+/-- The argument lists a shell string holds (`src/policy/parse.ts:143`): each split of an argument with
+whitespace that has more than one word. -/
+def shellStrings (a : String) : List (List String) :=
+  if a.toList.any Char.isWhitespace then (wordSplits a).filter fun inner => inner.length > 1 else []
+
+/-! ## The argument classifier -/
+
+/-- `value && credentialName(m[1])` (`src/policy/parse.ts:136`). -/
+def flagNameCredential (name value : String) : Bool := credentialName name && !value.isEmpty
+
+/-- The classifier's marks for one argument, each with the value it exposes: for a flag, its
+credential-named name; for an attached value, also the value read as an argument of its own; for a
+positional, the header line, the URL, the `KEY=VALUE` token, the token value and the shell string.
+`nested` is `argsCredential` one level down. -/
+def Tok.marks (nested : List String → Bool) : Tok → List (Bool × List String)
+  | .flag _ none => []
+  | .flag name (some v) => [ (flagNameCredential name v, [v]) ]
+  | .attached name v =>
+    [ (flagNameCredential name v, [v]),
+      (!v.isEmpty && nested [v], [v]) ]
+  | .pos t =>
+    [ (headerCredential t, [t]),
+      (urlCredentialStr t, urlCredsOf (some t)),
+      (assignmentCredential t, [t]),
+      (tokenValue t, [t]),
+      ((shellStrings t).any nested, [t]) ]
+
+/-- One turn of the loop in `argsCredential` (`src/policy/parse.ts:132-144`): one disjunct per class. -/
+def tokenCredential (nested : List String → Bool) (t : Tok) : Bool := ((t.marks nested).map fun m => m.1).any id
+
+def tokenCreds (nested : List String → Bool) (t : Tok) : List String := gather (t.marks nested)
+
+theorem tokenCreds_nil (nested : List String → Bool) (t : Tok) (h : tokenCredential nested t = false) :
+    tokenCreds nested t = [] :=
+  gather_nil_of_clean (t.marks nested) h
+
+/-- `argsCredential` of `src/policy/parse.ts:130-146`, cut off after the given number of nested calls;
+see `nestingBound`. -/
+def argsCredentialN : Nat → List String → Bool
   | 0, _ => false
-  | n + 1, a =>
-    let inner := if a.toList.any Char.isWhitespace then shellWords a else []
-    inner.length > 1 && (parseArgs inner).any (tokenCredential (shellCredential n))
+  | n + 1, args => (parseArgs args).any (tokenCredential (argsCredentialN n))
 
-/-- The longest argument's length. Each level of the recursion in `argsCredential` reads the words of
-one argument that holds whitespace, and every such word is shorter than the argument, so the nesting
+/-- The longest argument's length. Each nested call of `argsCredential` reads an attached value or the
+words of a shell string, and each of those is shorter than the argument it came from, so the nesting
 never reaches this bound. That is argued here and not proved. -/
 def nestingBound (args : List String) : Nat := (args.map String.length).foldl max 0
 
-/-- `argsCredential` of `src/policy/parse.ts:135-150`. -/
+/-- `argsCredential` of `src/policy/parse.ts:130-146`. -/
 def argsCredential (args : List String) : Bool :=
-  (parseArgs args).any (tokenCredential (shellCredential (nestingBound args)))
+  (parseArgs args).any (tokenCredential (argsCredentialN (nestingBound args)))
 
 /-- Every value the argument list exposes through a fired mark. -/
 def argCreds (args : List String) : List String :=
-  (parseArgs args).flatMap (tokenCreds (shellCredential (nestingBound args)))
+  (parseArgs args).flatMap (tokenCreds (argsCredentialN (nestingBound args)))
 
 /-! ## The definition and its classification -/
 
@@ -551,18 +571,18 @@ def urlCredentialOf : Option String → Bool
 
 /-! ## The credential values a definition carries -/
 
-/-- `nativeCredential` (`src/policy/parse.ts:126-130`) for one flattened native key: a credential-named
+/-- `nativeCredential` (`src/policy/parse.ts:119-123`) for one flattened native key: a credential-named
 key with text under it, or a value the url, header, assignment or token checks mark. -/
 def extraCredential (p : String × String) : Bool :=
   (credentialName p.1 && !p.2.isEmpty) || urlCredentialStr p.2 || headerCredential p.2 || assignmentCredential p.2 || tokenValue p.2
 
 def extraCreds (p : String × String) : List String := marked (extraCredential p) [p.2]
 
-/-- `argsCredential(words(def.command))` of `inlineCredential` (`src/policy/parse.ts:156`): the command
-line is read like the args. -/
-def commandCredential (command : String) : Bool := argsCredential (shellWords command)
+/-- `wordSplits(def.command).some(argsCredential)` of `inlineCredential` (`src/policy/parse.ts:152`): each
+split of the command line is read like the args. -/
+def commandCredential (command : String) : Bool := (wordSplits command).any argsCredential
 
-/-- `inlineCredential ({ url, args, command })` (`src/policy/parse.ts:154-158`), the first refusal check
+/-- `inlineCredential ({ url, args, command })` (`src/policy/parse.ts:150-154`), the first refusal check
 of `toDef` (`src/capture.ts:121`). -/
 def inlineCred (d : Def) : Bool :=
   urlCredentialOf d.url || commandCredential d.command || argsCredential d.args
@@ -574,7 +594,7 @@ def nativeCred (d : Def) : Bool := d.extras.any extraCredential
 def requiresRefusal (d : Def) : Bool := inlineCred d || nativeCred d
 
 def credentialValues (d : Def) : List String :=
-  marked (urlCredentialOf d.url) (urlCredsOf d.url) ++ argCreds (shellWords d.command) ++ argCreds d.args
+  marked (urlCredentialOf d.url) (urlCredsOf d.url) ++ (wordSplits d.command).flatMap argCreds ++ argCreds d.args
     ++ d.extras.flatMap extraCreds
 
 /-- Every sensitive value `d` carries: its credentials, its environment values and its
@@ -582,7 +602,7 @@ client secret. -/
 def sensitiveValues (d : Def) : List String :=
   credentialValues d ++ d.env.map (fun p => p.2) ++ d.clientSecret.toList.map fun p => p.2
 
-private theorem flatMap_creds_nil (nested : String → Bool) : ∀ (ts : List Tok),
+private theorem flatMap_creds_nil (nested : List String → Bool) : ∀ (ts : List Tok),
     ts.any (tokenCredential nested) = false → ts.flatMap (tokenCreds nested) = []
   | [], _ => by simp
   | t :: ts, h => by
@@ -694,29 +714,39 @@ def safeUrl (u : String) : String :=
   | none => "[redacted]"
   | some p => if p.cred then "[redacted]" else u
 
-/-! ## Redaction names (`src/redact.ts:7-9`) -/
+/-! ## Redaction names (`src/redact.ts:7-8`) -/
 
-/-- The redactor's name list (`src/redact.ts:7`): `CREDENTIAL_WORDS` plus the
-password synonym `passwd` and the `sig` of a presigned URL. -/
+/-- The words of `REDACTED_WORD` (`src/redact.ts:7`): `CREDENTIAL_WORDS` plus the password synonym
+`passwd` and the `sig` of a presigned URL. -/
 def redactWords : List String := secretWords ++ ["passwd", "sig"]
 
-/-- `CREDENTIAL_NAME` (`src/redact.ts:9`) on a parameter name, and the name part of `NAME_PARAM` (`:8`):
-the name holds one of the redactor's words, in any case. -/
-def redactName (s : String) : Bool := redactWords.any fun w => mentions w s
+/-- `REDACTED_WORD.test`: the name holds one of the words anywhere, in any case. -/
+def redactedWord (s : String) : Bool := redactWords.any fun w => mentions w s
 
-/- C1, checked: each blocked name is one the code's classifier marks and the redactor does not mask,
-and the blocked names are exactly the classifier's whole-word names that the model leaves out. -/
-#guard blockedNameWords.all fun w => credentialNameWith parseNameWords w && !redactName w
-#guard blockedNameWords.all fun w => !credentialName w
-#guard parseNameWords.all fun w => credentialNameWords.contains w != blockedNameWords.contains w
-#guard (credentialNameWords ++ blockedNameWords).all parseNameWords.contains
+/-- `name.split("?")`. -/
+def questionParts : List Char → List (List Char)
+  | [] => [[]]
+  | c :: cs =>
+    match questionParts cs with
+    | [] => [[c]]
+    | p :: ps => if c = '?' then [] :: p :: ps else (c :: p) :: ps
+
+/-- `redactedName` (`src/redact.ts:8`): the name holds one of the redactor's words, or the classifier
+marks one of its `?`-separated parts. -/
+def redactName (s : String) : Bool :=
+  redactedWord s || (questionParts s.toList).any fun p => credentialName (String.ofList p)
+
+/- The short names match as whole words only, so an ordinary name that holds one stays readable. -/
+#guard ["pat", "PAT", "pwd", "passwd", "bearer", "my_pat", "userPat", "dbpasswd", "X-Amz-Signature",
+  "/callback?pat", "1?pat"].all redactName
+#guard ["path", "pattern", "dispatch", "bearers", "a?path"].all fun k => !redactName k
 
 /-- A parameter name as the second pass reads it: `[^=&;#\s]*`, so no `=`, `&`,
 `;`, `#` or whitespace. -/
 def isParamName (k : String) : Bool :=
   k.toList.all fun c => !c.isWhitespace && c ≠ '&' && c ≠ ';' && c ≠ '#'
 
-/-- The second pass (`NAME_PARAM`, `src/redact.ts:8`) masks a parameter when its name is a well-formed
+/-- The second pass (`PARAM`, `src/redact.ts:9`, `:37`) masks a parameter when its name is a well-formed
 redaction name. -/
 def maskableName (k : String) : Bool := redactName k && isParamName k
 
@@ -750,10 +780,10 @@ private theorem infix_trans' {a b c : List Char} (h1 : a <:+: b) (h2 : b <:+: c)
   obtain ⟨s', t', rfl⟩ := h2
   exact ⟨s' ++ s, t ++ t', by simp [List.append_assoc]⟩
 
-/-- A name that holds, in any case, a word the redactor masks is itself a name the redactor masks. -/
-private theorem redactName_of_infix (c k : String) (hc : redactName c = true)
-    (hi : lower c <:+: lower k) : redactName k = true := by
-  simp only [redactName, mentions, List.any_eq_true] at hc ⊢
+/-- A name that holds, in any case, a word with a `REDACTED_WORD` in it holds that `REDACTED_WORD` too. -/
+private theorem redactedWord_of_infix (c k : String) (hc : redactedWord c = true)
+    (hi : lower c <:+: lower k) : redactedWord k = true := by
+  simp only [redactedWord, mentions, List.any_eq_true] at hc ⊢
   obtain ⟨r, hr, hrc⟩ := hc
   exact ⟨r, hr, (containsL_iff _ _).mpr (infix_trans' ((containsL_iff _ _).mp hrc) hi)⟩
 
@@ -780,17 +810,63 @@ private theorem nameWords_shape : ∀ (cs : List Char),
       · exact ⟨[c], w :: ws, by simp [hsep, hcamel], ⟨cs, rfl⟩, hall⟩
       · exact ⟨c :: w, ws, by simp [hsep, hcamel], ⟨t, by simp [← ht]⟩, hrest⟩
 
-/-- Every name the classifier treats as a credential is a name the redactor masks (`src/redact.ts:5-6`:
-"a name the classifier knows is always masked"). The hypothesis is the model's `credentialName`, which
-leaves out `blockedNameWords`; for the code's full list the statement is false (product bug C1). -/
+/-- A word of the name that holds no `?` is a word of one of the name's `?`-separated parts. The first
+word comes from the first part; the other words come from the rest of the first part or a later part. -/
+private theorem questionParts_words : ∀ (cs : List Char),
+    ∃ w ws p ps v vs, nameWords cs = w :: ws ∧ questionParts cs = p :: ps ∧ nameWords p = v :: vs ∧
+      (p.head? = cs.head? ∨ (p = [] ∧ cs.head? = some '?')) ∧
+      ('?' ∉ w → v = w) ∧ ∀ x ∈ ws, '?' ∉ x → x ∈ vs ∨ ∃ q ∈ ps, x ∈ nameWords q
+  | [] => ⟨[], [], [], [], [], [], rfl, rfl, rfl, Or.inl rfl, fun _ => rfl, by simp⟩
+  | c :: cs => by
+    obtain ⟨w, ws, p, ps, v, vs, hw, hp, hv, hhead, hfirst, hrest⟩ := questionParts_words cs
+    by_cases hq : c = '?'
+    · subst hq
+      refine ⟨'?' :: w, ws, [], p :: ps, [], [], ?_, by simp [questionParts, hp], rfl,
+        Or.inr ⟨rfl, rfl⟩, by simp, ?_⟩
+      · have h1 : isNameSep '?' = false := by decide
+        have h2 : isLowerOrDigit '?' = false := by decide
+        simp [nameWords, hw, h1, h2]
+      · intro x hx hxq
+        rcases hrest x hx hxq with h | ⟨q, hq, h⟩
+        · exact Or.inr ⟨p, by simp, by simp [hv, h]⟩
+        · exact Or.inr ⟨q, by simp [hq], h⟩
+    · have hparts : questionParts (c :: cs) = (c :: p) :: ps := by simp [questionParts, hp, hq]
+      have hwhole : ∀ x ∈ w :: ws, '?' ∉ x → x ∈ v :: vs ∨ ∃ q ∈ ps, x ∈ nameWords q := by
+        intro x hx hxq
+        rcases List.mem_cons.mp hx with rfl | hx
+        · exact Or.inl (by simp [hfirst hxq])
+        · rcases hrest x hx hxq with h | h
+          · exact Or.inl (by simp [h])
+          · exact Or.inr h
+      have hup : (p.head?.map isUpper).getD false = (cs.head?.map isUpper).getD false := by
+        rcases hhead with h | ⟨h, h'⟩
+        · rw [h]
+        · rw [h, h']
+          decide
+      by_cases hsep : isNameSep c = true
+      · exact ⟨[], w :: ws, c :: p, ps, [], v :: vs, by simp [nameWords, hw, hsep], hparts,
+          by simp [nameWords, hv, hsep], Or.inl rfl, fun _ => rfl, hwhole⟩
+      · by_cases hcamel : (isLowerOrDigit c && (cs.head?.map isUpper).getD false) = true
+        · refine ⟨[c], w :: ws, c :: p, ps, [c], v :: vs, ?_, hparts, ?_, Or.inl rfl, fun _ => rfl, hwhole⟩
+          · simp only [nameWords, hw, hsep, hcamel, ite_true, ite_false, Bool.false_eq_true]
+          · simp only [nameWords, hv, hsep, hup, hcamel, ite_true, ite_false, Bool.false_eq_true]
+        · refine ⟨c :: w, ws, c :: p, ps, c :: v, vs, ?_, hparts, ?_, Or.inl rfl, ?_, hrest⟩
+          · simp only [nameWords, hw, hsep, hcamel, ite_false, Bool.false_eq_true]
+          · simp only [nameWords, hv, hsep, hup, hcamel, ite_false, Bool.false_eq_true]
+          · intro h
+            rw [hfirst fun h' => h (List.mem_cons_of_mem _ h')]
+
+/-- Every name the classifier treats as a credential is a name the redactor masks (`src/redact.ts:5`:
+"a name is masked when the classifier marks it"). -/
 theorem redact_covers_classifier (k : String) (h : credentialName k = true) : redactName k = true := by
-  have hwords : (wordEndWords ++ credentialNameWords ++ authHeaderNames).all redactName = true := by decide
-  have hcov : ∀ c ∈ wordEndWords ++ credentialNameWords ++ authHeaderNames, redactName c = true :=
+  have hwords : (wordEndWords ++ authHeaderNames).all redactedWord = true := by decide
+  have hcov : ∀ c ∈ wordEndWords ++ authHeaderNames, redactedWord c = true :=
     List.all_eq_true.mp hwords
-  simp only [credentialName, credentialNameWith, authHeaderName, Bool.or_eq_true, List.any_eq_true,
-    beq_iff_eq] at h
+  have hplain : credentialNameWords.all (fun n => !(lower n).contains '?') = true := by decide
+  simp only [credentialName, authHeaderName, Bool.or_eq_true, List.any_eq_true, beq_iff_eq] at h
+  simp only [redactName, Bool.or_eq_true]
   rcases h with ⟨a, ha, hka⟩ | ⟨w, hw, hend | ⟨n, hn, hwn⟩⟩
-  · exact redactName_of_infix a k (hcov a (by simp [ha])) ⟨[], [], by simp [hka]⟩
+  · exact Or.inl (redactedWord_of_infix a k (hcov a (by simp [ha])) ⟨[], [], by simp [hka]⟩)
   · have hwk : w.map Char.toLower <:+: lower k := by
       obtain ⟨w0, ws, hshape, ⟨t, ht⟩, hi⟩ := nameWords_shape k.toList
       rw [hshape] at hw
@@ -806,17 +882,25 @@ theorem redact_covers_classifier (k : String) (h : credentialName k = true) : re
       rcases hsuf with ⟨t, ht⟩ | ⟨t, ht⟩
       · exact ⟨t, [], by simpa using ht⟩
       · exact ⟨t, ['s'], by simpa [List.append_assoc] using ht⟩
-    exact redactName_of_infix c k (hcov c (by simp [hc])) (infix_trans' hcw hwk)
-  · have hwk : w.map Char.toLower <:+: lower k := by
-      obtain ⟨w0, ws, hshape, ⟨t, ht⟩, hi⟩ := nameWords_shape k.toList
-      rw [hshape] at hw
-      have hin : w <:+: k.toList := by
-        rcases List.mem_cons.mp hw with rfl | hw'
-        · exact ⟨[], t, by simpa using ht⟩
-        · exact hi w hw'
-      obtain ⟨s, t', hst⟩ := hin
-      exact ⟨s.map Char.toLower, t'.map Char.toLower, by simp [lower, ← hst]⟩
-    exact redactName_of_infix n k (hcov n (by simp [hn])) (hwn ▸ hwk)
+    exact Or.inl (redactedWord_of_infix c k (hcov c (by simp [hc])) (infix_trans' hcw hwk))
+  · have hnq : '?' ∉ w := by
+      intro hmem
+      have h1 : '?' ∈ lower n := hwn ▸ List.mem_map.mpr ⟨'?', hmem, by decide⟩
+      have h2 := List.all_eq_true.mp hplain n hn
+      simp [h1] at h2
+    have hpart : ∃ q ∈ questionParts k.toList, w ∈ nameWords q := by
+      obtain ⟨w0, ws, p, ps, v, vs, hws, hps, hvs, -, hfirst, hrest⟩ := questionParts_words k.toList
+      rw [hws] at hw
+      rw [hps]
+      rcases List.mem_cons.mp hw with rfl | hw'
+      · exact ⟨p, by simp, by simp [hvs, hfirst hnq]⟩
+      · rcases hrest w hw' hnq with h | ⟨q, hq, h⟩
+        · exact ⟨p, by simp, by simp [hvs, h]⟩
+        · exact ⟨q, by simp [hq], h⟩
+    obtain ⟨q, hq, hwq⟩ := hpart
+    refine Or.inr (List.any_eq_true.mpr ⟨q, hq, ?_⟩)
+    simp only [credentialName, Bool.or_eq_true, List.any_eq_true, beq_iff_eq, String.toList_ofList]
+    exact Or.inr ⟨w, hwq, Or.inr ⟨n, hn, hwn⟩⟩
 
 /-- The form the second pass uses: a well-formed parameter name the classifier marks
 is masked. -/
@@ -826,7 +910,7 @@ theorem maskable_covers_classifier (k : String) (h : credentialName k = true)
   rw [redact_covers_classifier k h, hp]
   rfl
 
-/-! ## Redaction of one URL (`src/redact.ts:27-69`) -/
+/-! ## Redaction of one URL (`src/redact.ts:27-73`) -/
 
 /-- One `&` or `;` part of a query or fragment after `maskParams` (`src/redact.ts:29-31`): a part with a
 non-empty redaction name keeps the name and loses the value; any other part is masked whole. -/
@@ -843,7 +927,7 @@ def maskSemi (seg : String) : String :=
 def maskParams (s : String) : String :=
   String.intercalate "&" ((s.splitOn "&").map maskSemi)
 
-/-- A query or a fragment after the first pass (`src/redact.ts:66-67`): an empty one stays empty. -/
+/-- A query or a fragment after the first pass (`src/redact.ts:69-70`): an empty one stays empty. -/
 def maskComponent (t : String) : String := if t.isEmpty then t else maskParams t
 
 /-- The character class of the opaque-fragment pass: `[A-Za-z0-9._~-]`. -/
@@ -864,7 +948,7 @@ def maskOpaquePrefix (f : String) : String :=
     "[redacted]" ++ String.ofList (f.toList.dropWhile isFragmentChar)
   else f
 
-/-- The pieces `redactUrl` cuts one `scheme://token` into (`src/redact.ts:43-63`). -/
+/-- The pieces `redactUrl` cuts one `scheme://token` into (`src/redact.ts:48-67`). -/
 structure Cut where
   /-- The scheme with its `://`. -/
   scheme : String
@@ -892,14 +976,14 @@ def sshScheme (scheme : String) : Bool := lower scheme == "ssh://".toList || low
 /-- `BARE_LOGIN` (`src/redact.ts:20`). -/
 def bareLogin (l : String) : Bool := l.toList.all fun c => c ≠ ':' && c ≠ '/' && c ≠ '?' && c ≠ '#'
 
-/-- A login the redactor keeps: a bare one on an ssh URL (`src/redact.ts:50`). -/
+/-- A login the redactor keeps: a bare one on an ssh URL (`src/redact.ts:55`). -/
 def keptLogin (scheme l : String) : Bool := sshScheme scheme && bareLogin l
 
 /-- `TRAILING_PUNCT` (`src/redact.ts:23`). -/
 def isTrailPunct (c : Char) : Bool :=
   c = ',' || c = '.' || c = ';' || c = ':' || c = ')' || c = '!' || c = '?'
 
-/-- The cuts of `src/redact.ts:43-63` on the token after `scheme://`. -/
+/-- The cuts of `src/redact.ts:48-67` on the token after `scheme://`. -/
 def cutToken (scheme : String) (token : List Char) : Cut :=
   let authority := token.takeWhile fun c => c ≠ '/' && c ≠ '?' && c ≠ '#'
   let split := if suspectAuthority authority then breakCharLast '@' token else none
@@ -950,7 +1034,7 @@ def Cut.modelled (c : Cut) : Bool :=
 /-- Text none of the three passes can change: no `?`, `&`, `;` or `#`. -/
 def plainText (s : String) : Bool := s.toList.all fun c => c ≠ '?' && c ≠ '&' && c ≠ ';' && c ≠ '#'
 
-/-- `redactUrl` (`src/redact.ts:40-69`) on one string: a single URL in the modelled form, or text with no
+/-- `redactUrl` (`src/redact.ts:45-73`) on one string: a single URL in the modelled form, or text with no
 `://` that no pass can change. `none` is a string outside the model: free text around a URL, or a URL
 `Cut.modelled` leaves out. -/
 def redactUrl (s : String) : Option String :=
@@ -1005,7 +1089,9 @@ theorem accepted_has_no_credential_values (d : Def) (h : requiresRefusal d = fal
   simp only [requiresRefusal, inlineCred, nativeCred, commandCredential, Bool.or_eq_false_iff] at h
   obtain ⟨⟨⟨hurl, hcmd⟩, hargs⟩, hext⟩ := h
   have hc : urlCredsOf d.url = [] := urlCredsOf_nil d.url hurl
-  have h1 : argCreds (shellWords d.command) = [] := argCreds_nil _ hcmd
+  simp only [wordSplits, List.any_cons, List.any_nil, Bool.or_false, Bool.or_eq_false_iff] at hcmd
+  have h1 : (wordSplits d.command).flatMap argCreds = [] := by
+    simp [wordSplits, argCreds_nil _ hcmd.1, argCreds_nil _ hcmd.2]
   have h2 : argCreds d.args = [] := argCreds_nil _ hargs
   have he : d.extras.flatMap extraCreds = [] := flatMap_extraCreds_nil d.extras hext
   simp [credentialValues, hc, h1, h2, he, marked]
@@ -1351,12 +1437,50 @@ def vectors : List Vector :=
       defn := mk "srv --port 8080" [] },
     { label := "quoted windows command path with spaces", refused := false, secrets := [],
       defn := mk "\"C:\\Program Files\\Example Tools\\srv.exe\" --port 8080" [] },
-    -- Product bug C2: a token attached to a header flag is accepted; the same token as the flag's next
-    -- argument is refused, because the next argument is also read as a positional.
-    { label := "C2 token attached to --header", refused := false, secrets := [],
+    -- An attached value goes through the same checks as a separate one.
+    { label := "token attached to --header", refused := true, secrets := [fakeToken],
       defn := mk "npx" ["srv", "--header=" ++ fakeToken] },
-    { label := "C2 bearer token attached to --header", refused := false, secrets := [],
+    { label := "token attached to --headers", refused := true, secrets := [fakeToken],
+      defn := mk "npx" ["srv", "--headers=" ++ fakeToken] },
+    { label := "bearer token attached to --header", refused := true, secrets := [fakeToken],
       defn := mk "npx" ["srv", "--header=Bearer " ++ fakeToken] },
+    { label := "token attached to a flag with no name", refused := true, secrets := [fakeToken],
+      defn := mk "npx" ["srv", "--=" ++ fakeToken] },
+    { label := "url attached to a flag", refused := true, secrets := ["TOKEN123"],
+      defn := mk "npx" ["srv", "--url=https://mcp.example.com/mcp?api_key=TOKEN123"] },
+    { label := "env assignment attached to a flag", refused := true, secrets := ["abc123"],
+      defn := mk "npx" ["srv", "--env=API_KEY=abc123"] },
+    { label := "shell string attached to a flag", refused := true, secrets := ["abc123"],
+      defn := mk "npx" ["srv", "--exec=server --token abc123"] },
+    -- A quoted section attached to other text, which the two word splits read differently.
+    { label := "double-quoted token attached to --header in a shell string", refused := true, secrets := [fakeToken],
+      defn := mk "sh" ["-c", "server --header=\"Bearer " ++ fakeToken ++ "\""] },
+    { label := "double-quoted token attached to --header in the command", refused := true, secrets := [fakeToken],
+      defn := mk ("srv --header=\"Bearer " ++ fakeToken ++ "\"") [] },
+    { label := "single-quoted header attached to --header in a shell string", refused := true, secrets := ["abc123"],
+      defn := mk "sh" ["-c", "server --header='Authorization: Bearer abc123'"] },
+    { label := "single-quoted header attached to --header in the command", refused := true, secrets := ["abc123"],
+      defn := mk "srv --header='Authorization: Bearer abc123'" [] },
+    { label := "flag inside a JSON config arg", refused := true, secrets := ["abc123"],
+      defn := mk "npx" ["srv", "--config", "{\"command\":\"server --token abc123\"}"] },
+    { label := "flag in a quoted string attached to sh -c", refused := true, secrets := ["abc123"],
+      defn := mk "sh" ["-c", "sh -c\"server --token abc123\""] },
+    { label := "ordinary quoted header attached to --header in a shell string", refused := false, secrets := [],
+      defn := mk "sh" ["-c", "server --header=\"X-Trace: on\""] },
+    { label := "ordinary quoted header attached to --header in the command", refused := false, secrets := [],
+      defn := mk "srv --header=\"X-Trace: on\"" [] },
+    { label := "ordinary header attached to --header", refused := false, secrets := [],
+      defn := mk "npx" ["srv", "--header=X-Trace: on"] },
+    { label := "--bearer flag", refused := true, secrets := ["abc123"],
+      defn := mk "npx" ["srv", "--bearer", "abc123"] },
+    { label := "--pat flag", refused := true, secrets := ["abc123"],
+      defn := mk "npx" ["srv", "--pat", "abc123"] },
+    { label := "--pwd flag", refused := true, secrets := ["abc123"],
+      defn := mk "npx" ["srv", "--pwd=abc123"] },
+    { label := "native bearer field", refused := true, secrets := ["abc123"],
+      defn := mkNative [("bearer", "abc123")] },
+    { label := "flag name that starts with pat", refused := false, secrets := [],
+      defn := mk "npx" ["srv", "--path", "/tmp"] },
     { label := "token after --header", refused := true, secrets := [fakeToken],
       defn := mk "npx" ["srv", "--header", fakeToken] },
     { label := "bearer token after --header", refused := true, secrets := [fakeToken],
@@ -1383,26 +1507,22 @@ def verdicts : List (String × Bool) :=
 refusal theorems are not about empty value lists. -/
 #guard vectors.all fun v => !v.refused || !(credentialValues v.defn).isEmpty
 
-/- C2, checked: the accepted definition's policy block holds the token. -/
-#guard (vectors.filter fun v => v.label.startsWith "C2").length == 2
-#guard (vectors.filter fun v => v.label.startsWith "C2").all fun v =>
-  (vectorSinks v).any fun sink => sink.contains fakeToken
-
-/- The names C1 blocks are not classified by the model, where the code refuses them
-(`tests/c1-credentials.test.ts` "a --bearer flag", "a native bearer field"). These two are not vectors. -/
-#guard !requiresRefusal (mk "npx" ["srv", "--bearer", "abc123"])
-#guard !requiresRefusal (mkNative [("bearer", "abc123")])
-
 /- Both refusal checks are reached, and the `why` tells them apart. -/
 #guard refusalWhy (mk "npx" ["-y", "srv", "API_KEY=X"]) == some whyInline
 #guard refusalWhy (mkNative [("bearerToken", "abc123")]) == some whyNative
 #guard capture "" "x" (mk "npx" ["-y", "srv", "API_KEY=X"]) != capture "" "x" (mkNative [("bearerToken", "abc123")])
 
-/- The words of a shell string, quotes removed. -/
-#guard shellWords "env 'GITHUB_TOKEN=abc123' srv" == ["env", "GITHUB_TOKEN=abc123", "srv"]
-#guard shellWords "\"C:\\Program Files\\Example Tools\\srv.exe\" --port 8080"
-  == ["C:\\Program Files\\Example Tools\\srv.exe", "--port", "8080"]
-#guard shellWords "a\"b c\" d" == ["a\"b", "c\"", "d"]
+/- The two splits of a shell string, quotes removed. They agree where every quoted section is a word. -/
+#guard wordSplits "env 'GITHUB_TOKEN=abc123' srv"
+  == [["env", "GITHUB_TOKEN=abc123", "srv"], ["env", "GITHUB_TOKEN=abc123", "srv"]]
+#guard wordSplits "\"C:\\Program Files\\Example Tools\\srv.exe\" --port 8080"
+  == [["C:\\Program Files\\Example Tools\\srv.exe", "--port", "8080"],
+      ["C:\\Program Files\\Example Tools\\srv.exe", "--port", "8080"]]
+#guard wordSplits "a\"b c\" d" == [["a\"b c\"", "d"], ["a\"b", "c\"", "d"]]
+#guard wordSplits "--h=\"b c\" d" == [["--h=b c", "d"], ["--h=\"b", "c\"", "d"]]
+#guard wordSplits "\"a\"'b c'" == [["\"a\"'b c'"], ["a", "b c"]]
+#guard wordSplits "=\"a b\" it's" == [["=\"a b\"", "it's"], ["=\"a", "b\"", "it's"]]
+#guard wordSplits "" == [[], []]
 
 /- The words of a name. -/
 #guard (nameWords "x-api-key".toList).map String.ofList == ["x", "api", "key"]
@@ -1429,7 +1549,10 @@ exercised by a refused vector. -/
         "--headers=Authorization", "20-char opaque path segment", "native Authorization header",
         "native token key", "env assignment in the command", "flag in the command",
         "flag in a shell string arg", "positional github token", "url path of 32 hex characters",
-        "url path that starts with a token prefix", "whole-word passwd", "plural credential name"].all fun want =>
+        "url path that starts with a token prefix", "whole-word passwd", "plural credential name",
+        "token attached to --header", "shell string attached to a flag", "--bearer flag",
+        "double-quoted token attached to --header in the command", "flag inside a JSON config arg",
+        "--pat flag", "--pwd flag", "native bearer field"].all fun want =>
   vectors.any fun v => v.label == want && v.refused
 
 /- Redaction corpus: repo URLs and the credential substrings each carries. -/
@@ -1454,7 +1577,10 @@ def redactCorpus : List (String × List String) :=
     ("https://h/x.git#cookie=abc", ["abc"]),
     ("https://h/x.git#x=1;access_token=T", ["T"]),
     ("https://h/x.git?x=1;access_token=T", ["T"]),
-    ("https://h/x.git?a;access_token=T", ["T"]) ]
+    ("https://h/x.git?a;access_token=T", ["T"]),
+    ("https://h/x.git?pat=abc", ["abc"]),
+    ("https://h/x.git#x=1&pwd=abc", ["abc"]),
+    ("https://h/x.git#bearer=abc", ["abc"]) ]
 
 /-- A string inside the model, redacted; a string outside it comes back as it is, marked. -/
 def redacted (s : String) : String := (redactUrl s).getD ("OUTSIDE THE MODEL: " ++ s)
@@ -1513,6 +1639,12 @@ or fragment is masked whole, an ordinary `name=value` and a bare word included (
   = some "https://h.example/x.git?[redacted]#[redacted]"
 #guard redactUrl "https://h.example/x.git?glpat-abcdefghij1234567890"
   = some "https://h.example/x.git?[redacted]"
+
+/- A short credential name is kept as a whole word, after a `?` inside the part too. -/
+#guard redactUrl "https://h.example/x?pat=SECRET123"
+  = some "https://h.example/x?pat=[redacted]"
+#guard redactUrl "https://h/x.git#/callback?pat=abc&path=/tmp"
+  = some "https://h/x.git#/callback?pat=[redacted]&[redacted]"
 
 /- The opaque-run pass finds nothing in a masked fragment, except a kept name that is itself an opaque run. -/
 #guard redactUrl "https://h.example.com/acme/skills.git#9f3a2b1c4d5e6f7a8b9c0d1e2f3a4b"
@@ -1613,6 +1745,8 @@ def redactStrings : List String :=
       "https://h/x.git?=v",
       "https://h.example/x.git?code=abc123#frag456",
       "https://h.example/x.git?glpat-abcdefghij1234567890",
+      "https://h.example/x?pat=SECRET123",
+      "https://h/x.git#/callback?pat=abc&path=/tmp",
       "https://h.example.com/acme/skills.git#9f3a2b1c4d5e6f7a8b9c0d1e2f3a4b",
       "https://h.example.com/acme/skills.git#access_token=9f3a2b1c4d5e6f7a8b9c0d1e2f3a4b",
       "https://h.example.com/acme/skills.git#9f3a2b1c4d5e6f7a8b9c0d1e2f3a4b&x=1",

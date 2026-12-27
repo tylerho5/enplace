@@ -13,15 +13,6 @@
 #                      (the scan drops the folder) or "failed" (it reports and drops it)
 #   TwoSkills          a second adoption of a different skill shares the store
 #   WantsLink          the caller wants the source path linked back to the library
-#
-# BLOCKED ON PRODUCT BUG B3: no run injects rollbackRemove. Across filesystems the
-# rollback's move back is a copy and a removal, adopt discards moveDir's
-# "source_left" result (src/intake.ts:366), and the run reports the skill "was left
-# where it is" with part of it still in the library. The run below fails
-# RollbackRestores. The rollbackRemove branch of the model's Rollback action has
-# that outcome written in, so once adopt checks that result, update Rollback to
-# the fixed code first, then restore the run in this block:
-#   run exdev-rollback-source-left | CrossDevice=TRUE Fail={"policyWrite","rollbackRemove"} CrashAt={} Races={} TrackedSource="untracked" TwoSkills=FALSE WantsLink=TRUE
 
 spec SkillAdoption.tla
 check INVARIANTS TypeOK NoBothCopiesLost CopyVerifiedBeforeSourceRemoval
@@ -59,6 +50,8 @@ reach BothCopiesComplete | exdev-plain
 reach PolicyChangeBackedOut | policy-edited
 # ... and when the rollback failed too, the row names the destination
 reach PolicyChangeStuck | policy-edited-rollback-fails
+# the rollback put the skill back but left part of the library folder
+reach RollbackLeftover | exdev-rollback-source-left
 # the ownership state could not be read, so nothing moved
 reach StateUnreadableRefused | state-unreadable
 # an adoption with no link back finished with the skill only in the library
@@ -84,11 +77,14 @@ run state-unreadable | CrossDevice=FALSE Fail={"stateRead"} CrashAt={} Races={"p
 run rollback-fails | CrossDevice=FALSE Fail={"policyWrite","rollback"} CrashAt={} Races={} TrackedSource="untracked" TwoSkills=FALSE WantsLink=TRUE
 run source-left-write-fails | CrossDevice=TRUE Fail={"sourceRemove","policyWrite"} CrashAt={} Races={} TrackedSource="untracked" TwoSkills=FALSE WantsLink=TRUE
 run exdev-rollback | CrossDevice=TRUE Fail={"policyWrite"} CrashAt={} Races={} TrackedSource="untracked" TwoSkills=FALSE WantsLink=TRUE
+# ... whose removal of the library folder stops part-way: the row names that folder
+run exdev-rollback-source-left | CrossDevice=TRUE Fail={"policyWrite","rollbackRemove"} CrashAt={} Races={} TrackedSource="untracked" TwoSkills=FALSE WantsLink=TRUE
 # the policy file is edited during the run: nothing is written over it and the move is rolled back
 run policy-edited | CrossDevice=FALSE Fail={} CrashAt={} Races={"policyEdit"} TrackedSource="untracked" TwoSkills=FALSE WantsLink=TRUE
 # ... and the rollback fails too, or the source was only partly removed
 run policy-edited-rollback-fails | CrossDevice=FALSE Fail={"rollback"} CrashAt={} Races={"policyEdit"} TrackedSource="untracked" TwoSkills=FALSE WantsLink=TRUE
 run policy-edited-source-left | CrossDevice=TRUE Fail={"sourceRemove"} CrashAt={} Races={"policyEdit"} TrackedSource="untracked" TwoSkills=FALSE WantsLink=TRUE
+run policy-edited-rollback-left | CrossDevice=TRUE Fail={"rollbackRemove"} CrashAt={} Races={"policyEdit"} TrackedSource="untracked" TwoSkills=FALSE WantsLink=TRUE
 # the crash after the move and before the policy write
 run crash-before-policy | CrossDevice=FALSE Fail={} CrashAt={"policy"} Races={"policyEdit"} TrackedSource="untracked" TwoSkills=FALSE WantsLink=TRUE
 # the crash after the link and before the ownership write

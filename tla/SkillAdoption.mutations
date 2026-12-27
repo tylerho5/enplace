@@ -62,7 +62,7 @@ only tracked-source
 +   /\ pc' = "guard"
 
 mutation a failed link back still records ownership
-# intake.ts:389 sits inside the else of the link-failure test; hoisted above it,
+# intake.ts:394 sits inside the else of the link-failure test; hoisted above it,
 # a path with no link is claimed and later render treats it as ours.
 detects OwnershipMatchesNative
 only link-fails
@@ -85,7 +85,7 @@ only link-fails
 +      \/ /\ "link" \notin Fail
 
 mutation a failed policy write leaves the skill in the library
-# The rollback call at 366 is deleted: the run refuses without moving the folder
+# The rollback call at 368 is deleted: the run refuses without moving the folder
 # back, so the source path stays empty and nothing says where the skill went.
 detects RollbackRestores
 only rollback-ok
@@ -101,8 +101,21 @@ only rollback-ok
 +         /\ UNCHANGED <<src, dest, moveOut, probe, foreign, policy, linkAt,
 +                        changed, owner, cause>>
 
+mutation the rollback ignores a leftover library folder
+# adopt discards moveDir's "source_left" result (intake.ts:368, 372-374), so the
+# row says the skill was left where it is while part of it is still in the
+# library.
+detects RollbackRestores
+only exdev-rollback-source-left
+-         /\ dest' = "partial"
+-         /\ pc' = "refused"
+-         /\ needs' = needs \cup {"adopt_failed_at_dest"}
++         /\ dest' = "partial"
++         /\ pc' = "refused"
++         /\ needs' = needs \cup {BackRow}
+
 mutation a rollback for a changed policy reports a failed write
-# intake.ts:370 says the policy changed while the skill was being adopted, which
+# intake.ts:375 says the policy changed while the skill was being adopted, which
 # tells the user to sync again. Reporting adopt_failed there sends them looking
 # for a write error that never happened.
 detects RollbackRestores
