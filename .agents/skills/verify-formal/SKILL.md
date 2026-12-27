@@ -128,9 +128,9 @@ npm run verify:formal -- --all --full --mutations  # everything
 |---|---|---|
 | `ConnectorConvergence`, `FileReplace`, `ResultAggregation` | `12174cf` | |
 | `OutcomeAlgebra`, `PolicyResolution` | `12174cf` | |
-| `ReplayTransaction`, `SkillAdoption`, `CredentialFlow` | `fe87421` | |
-| `SyncLock` | `fe87421` | Omits a done marker that cannot be written: a lock written back after its owner finished then reads busy until that process exits or the one-hour cap passes. |
-| `PolicyReplay` | `fe87421` | One gap in the code, outside the model (`lean/README.md`): the replay skips a commit whose parent policy does not parse. When both devices repair such a policy and the local repair also edits an entry, that edit is lost and nothing reports it. |
-| `ClaudeRetry` | `fe87421` | Two gaps in the code, outside the model (`tla/README.md`): the read after a failed `claude mcp remove` can itself fail, and a failed remove of a server the policy dropped is never read again. |
+| `ReplayTransaction`, `SkillAdoption`, `CredentialFlow` | `cd8f39d` | |
+| `SyncLock` | `cd8f39d` | Omits a done marker that cannot be written: a lock written back after its owner finished then reads busy until that process exits or the one-hour cap passes. |
+| `PolicyReplay` | `cd8f39d` | One gap in the code, outside the model (`lean/README.md`): the replay skips a commit whose parent policy does not parse. When both devices repair such a policy and the local repair also edits an entry, that edit is lost and nothing reports it. |
+| `ClaudeRetry` | `cd8f39d` | Two gaps in the code, outside the model (`tla/README.md`): the read after a failed `claude mcp remove` can itself fail, and a failed remove of a server the policy dropped is never read again. |
 
 When one of these is rebuilt from the code, delete the old model in the same change and move it into its own section above.
