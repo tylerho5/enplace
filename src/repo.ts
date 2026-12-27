@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { configDir } from "./device.js";
 import { failure, gitObjects, GitError, memoGitState, runGit, type GitObjects, type GitOptions, type GitResult } from "./git.js";
 import { mergeExclude } from "./gitexclude.js";
@@ -787,23 +787,46 @@ const heldByLiveProcess = (state: LockState): boolean => {
 const deadOnThisMachine = ({ body }: LockState): boolean =>
   body !== null && body.machine === machineId() && typeof body.pid === "number" && body.pid > 0 && body.pid !== process.pid && !pidRunning(body.pid);
 
-const lockIsStale = (state: LockState, staleMs: number): boolean =>
-  (state.ageMs >= staleMs || deadOnThisMachine(state)) && !heldByLiveProcess(state);
+const doneMarker = (file: string, owner: string): string => `${file}.${owner}.done`;
+
+const lockIsStale = (file: string, state: LockState, staleMs: number): boolean =>
+  ((state.ageMs >= staleMs || deadOnThisMachine(state)) && !heldByLiveProcess(state)) ||
+  (typeof state.body?.owner === "string" && existsSync(doneMarker(file, state.body.owner)));
+
+// Records that an owner left the section without deleting its own body. Another process may have carried
+// that body aside and may still write it back, and the marker makes it stale whenever that happens.
+function markDone(file: string, owner: string): void {
+  try {
+    writeFileSync(doneMarker(file, owner), "");
+    // a marker is younger than its body, so past the live cap that body is stale by age alone
+    const dir = dirname(file);
+    for (const name of readdirSync(dir)) {
+      if (!name.startsWith(`${basename(file)}.`) || !name.endsWith(".done")) continue;
+      const marker = join(dir, name);
+      if (Date.now() - statSync(marker).mtimeMs >= LIVE_LOCK_MAX_MS) unlinkSync(marker);
+    }
+  } catch {
+    // without a marker, a body written back is judged by its pid and age
+  }
+}
 
 // Takes the lock file out of the way with one rename, then deletes only a body this call wrote. A
 // newer owner's lock is put back, so an old owner can never delete it.
 function releaseLock(file: string, owner: string): void {
-  if (readOwner(file) !== owner) return;
+  if (readOwner(file) !== owner) return markDone(file, owner);
   const moved = `${file}.${owner}.released`;
   try {
     renameSync(file, moved);
   } catch {
-    return; // already released or taken over
+    return markDone(file, owner); // carried aside or taken over
   }
   let restored = true;
   try {
     // another owner's lock replaced ours between the read and the rename: restore it, never clobbering
-    if (readOwner(moved) !== owner) writeFileSync(file, readFileSync(moved, "utf8"), { flag: "wx" });
+    if (readOwner(moved) !== owner) {
+      markDone(file, owner);
+      writeFileSync(file, readFileSync(moved, "utf8"), { flag: "wx" });
+    }
   } catch {
     // a third process re-created the lock first: its file stays, and the newer body keeps its own name
     restored = false;
@@ -881,7 +904,7 @@ function acquireLock(file: string, owner: string, body: string, staleMs: number)
       throw err;
     }
   }
-  if (!lockIsStale(held, staleMs)) return false;
+  if (!lockIsStale(file, held, staleMs)) return false;
 
   const claimed = `${file}.${owner}.stale`;
   try {
@@ -892,7 +915,7 @@ function acquireLock(file: string, owner: string, body: string, staleMs: number)
   }
   try {
     const taken = lockState(claimed);
-    if (taken === null || !lockIsStale(taken, staleMs)) {
+    if (taken === null || !lockIsStale(file, taken, staleMs)) {
       // claimed a lock another process had just taken over: put it back without displacing a newer one
       try {
         writeFileSync(file, readFileSync(claimed, "utf8"), { flag: "wx" });
@@ -900,6 +923,12 @@ function acquireLock(file: string, owner: string, body: string, staleMs: number)
         // a third process re-created the lock first; it keeps the section
       }
       return false;
+    }
+    try {
+      // no other process can write this body back, so its marker has done its work
+      unlinkSync(doneMarker(file, String(taken.body?.owner)));
+    } catch {
+      // its owner left none
     }
     writeFileSync(file, body, { flag: "wx" });
     return true;

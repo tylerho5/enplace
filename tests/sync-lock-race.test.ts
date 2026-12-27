@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -171,5 +171,56 @@ describe("sync lock lease", () => {
     }
     expect(existsSync(file)).toBe(true);
     expect(JSON.parse(readFileSync(file, "utf8")).owner).toBe("newer");
+  });
+
+  // Another process carries a live owner's lock aside, and the owner finishes before it is written back.
+  it.each([
+    ["a claimer that has yet to re-read it", "claim", "moved", "entered"],
+    ["a claimer that has already judged it live", "claim", "write", "busy"],
+    ["an older owner's release", "barrier", "moved", "released"],
+  ])("frees the lock of an owner that finished while it was carried aside by %s", async (_label, mode, pauseAt, expected) => {
+    const dir = join(tempDir(), "cfg");
+    const at = (name: string) => join(dir, "..", name);
+    const file = join(dir, "sync.lock");
+    mkdirSync(dir, { recursive: true });
+    if (mode === "claim") writeFileSync(file, lockBody("crashed", { ageMs: 0, pid: deadPid() }));
+    let owner = "";
+    const { child, done } = runHolder([dir, mode, at("ready"), at("go"), pauseAt, at("carried"), at("finished")]);
+    try {
+      waitFor(at("ready"));
+      if (mode === "barrier") unlinkSync(file);
+      owner = await withLock(() => {
+        const token = JSON.parse(readFileSync(file, "utf8")).owner as string;
+        writeFileSync(at("go"), "go");
+        waitFor(at("carried"));
+        return token;
+      }, { dir });
+      expect(owner).not.toBe("busy");
+      writeFileSync(at("finished"), "finished");
+      expect(await done).toMatchObject({ code: 0, out: expected });
+    } finally {
+      stop(child);
+    }
+    expect(await withLock(() => "ran", { dir })).toBe("ran");
+    expect(readdirSync(dir).filter((name) => name === "sync.lock" || name.includes(owner))).toEqual([]);
+  });
+
+  it("removes release markers too old to matter when it writes one", async () => {
+    const dir = join(tempDir(), "cfg");
+    mkdirSync(dir, { recursive: true });
+    const marker = (owner: string, ageMs: number) => {
+      const file = join(dir, `sync.lock.${owner}.done`);
+      writeFileSync(file, "");
+      const at = new Date(Date.now() - ageMs);
+      utimesSync(file, at, at);
+    };
+    marker("old", LIVE_LOCK_MAX_MS + 60_000);
+    marker("recent", LIVE_LOCK_MAX_MS - 60_000);
+    let own = "";
+    await withLock(() => {
+      own = JSON.parse(readFileSync(join(dir, "sync.lock"), "utf8")).owner;
+      unlinkSync(join(dir, "sync.lock"));
+    }, { dir });
+    expect(readdirSync(dir).sort()).toEqual(["sync.lock.recent.done", `sync.lock.${own}.done`].sort());
   });
 });
