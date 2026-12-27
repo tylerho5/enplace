@@ -153,7 +153,7 @@
                only)
 
    Assumptions:
-   - One runner. withLock (src/repo.ts:887) is held across every stage, and a
+   - One runner. withLock (src/repo.ts:892) is held across every stage, and a
      racing sync takes the busy path without reading or writing state
      (src/sync.ts:311-312), so no step of one run interleaves with another.
      Each stage is one atomic step; each claude CLI call is one step, and the

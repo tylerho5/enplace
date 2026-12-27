@@ -10,7 +10,7 @@
 # read-then-unlink release are the shapes the file had before that commit.
 
 mutation staleness ignores whether the owner's pid still answers
-# lockIsStale drops heldByLiveProcess (repo.ts:818-839): a lock past the lease is
+# lockIsStale drops heldByLiveProcess (repo.ts:823-844): a lock past the lease is
 # taken over even while the process that wrote it runs, so a second contender
 # enters the section under a live holder.
 detects Exclusive
@@ -19,7 +19,7 @@ only three-contenders
 + Expired(b, q) == Age(b) >= StaleMs \/ Dead(b, q)
 
 mutation the claim is reached for a lock that read as absent
-# lockState returned null (repo.ts:941-951) and the old path still claimed a
+# lockState returned null (repo.ts:946-956) and the old path still claimed a
 # replacement: the contender renames whatever body appeared in the gap, then
 # enters, so a third process that created in that gap is inside too.
 detects Exclusive
@@ -30,7 +30,7 @@ only three-contenders
 +         /\ pc' = [pc EXCEPT ![p] = "claim"]
 
 mutation the put-back renames over the path instead of creating
-# repo.ts:965-969 writes with flag "wx", so a lock a third process created in the
+# repo.ts:970-974 writes with flag "wx", so a lock a third process created in the
 # gap keeps its place. Renaming the claimed copy over the path discards that
 # lock: a restore writes into a path that already held a body.
 detects RestoreNeverClobbers
@@ -56,7 +56,7 @@ only three-contenders
 +              faults' = faults \cup RestoreFaults(b, main, c)
 
 mutation the release deletes the file by path after reading its owner
-# The pre-fix release (repo.ts:860-885): read the owner, then unlink sync.lock.
+# The pre-fix release (repo.ts:865-890): read the owner, then unlink sync.lock.
 # A lock another owner wrote between the read and the delete is destroyed.
 detects ReleaseKeepsNewer
 only live-crossed
@@ -84,7 +84,7 @@ only live-crossed
 +   /\ UNCHANGED <<now, up, claimed, marks>>
 
 mutation the release restores its own body instead of the moved one
-# repo.ts:873 writes the text it moved. Writing the caller's own body instead
+# repo.ts:878 writes the text it moved. Writing the caller's own body instead
 # loses the newer owner's lock that the rename had carried aside.
 detects RestoresFaithful
 only live-crossed
@@ -94,7 +94,7 @@ only live-crossed
 +         /\ main' = {Body(p, now)}
 
 mutation the release restore clobbers a third process's lock
-# repo.ts:873 writes with flag "wx", so a lock a third process created first
+# repo.ts:878 writes with flag "wx", so a lock a third process created first
 # keeps its place and the moved copy keeps its own name. Writing the moved text
 # over that lock replaces a body the releaser did not write.
 detects RestoreNeverClobbers
@@ -145,7 +145,7 @@ only two-contenders
 + Expired(b, q) == FALSE
 
 mutation a dead owner's lock waits for the lease
-# lockIsStale without deadOnThisMachine (repo.ts:832-838), the rule before
+# lockIsStale without deadOnThisMachine (repo.ts:837-843), the rule before
 # 8999b71: a lock whose owner crashed is busy until it is ten minutes old, so
 # every sync on the device reports busy for that long.
 detects DeadRecovered
@@ -154,7 +154,7 @@ only dead-at-once
 + Expired(b, q) == Age(b) >= StaleMs /\ ~Live(b, q)
 
 mutation the live-owner test skips the pid
-# heldByLiveProcess without pidRunning (repo.ts:827): any lock below the one-hour
+# heldByLiveProcess without pidRunning (repo.ts:832): any lock below the one-hour
 # cap counts as held, so a crashed owner parks the device until the cap passes.
 detects LeftoverRecovered
 only live-crossed-two
@@ -162,7 +162,7 @@ only live-crossed-two
 + Live(b, q) == b.pid # q /\ Age(b) < LiveMax
 
 mutation a finished owner leaves no marker
-# markDone (repo.ts:843-856) does nothing, the release before it existed: a body
+# markDone (repo.ts:848-861) does nothing, the release before it existed: a body
 # written back after its owner finished holds the lock until that process exits
 # or the one-hour cap passes.
 detects NoBlockingOrphan
@@ -173,7 +173,7 @@ only three-contenders
 +   /\ done' = done
 
 mutation the release leaves no marker when it reads another owner or no lock
-# repo.ts:861 returns without markDone, so only a release that loses the rename
+# repo.ts:866 returns without markDone, so only a release that loses the rename
 # race leaves a marker.
 detects NoBlockingOrphan
 only three-contenders
@@ -181,7 +181,7 @@ only three-contenders
 +        IF \E b \in main : b.owner = Token(p) THEN "relMove" ELSE "idle"]
 
 mutation the release leaves no marker when its rename finds no lock
-# repo.ts:866 returns without markDone: a claimer carried the body aside between
+# repo.ts:871 returns without markDone: a claimer carried the body aside between
 # the release's read and its rename, and writes it back afterwards.
 detects NoBlockingOrphan
 only three-contenders
@@ -191,7 +191,7 @@ only three-contenders
 +         /\ pc' = [pc EXCEPT ![p] = "idle"]
 
 mutation the release leaves no marker when it moved another owner's lock
-# repo.ts:872 is dropped: the release restores the newer lock and forgets that
+# repo.ts:877 is dropped: the release restores the newer lock and forgets that
 # its own body is still in a claimer's hands.
 detects NoBlockingOrphan
 only live-crossed
@@ -201,7 +201,7 @@ only live-crossed
 +         /\ pc' = [pc EXCEPT ![p] = "relRestore"]
 
 mutation staleness ignores the done marker
-# lockIsStale without its existsSync clause (repo.ts:839): the marker is written
+# lockIsStale without its existsSync clause (repo.ts:844): the marker is written
 # and nothing reads it, so the body still blocks every other process.
 detects NoBlockingOrphan
 only three-contenders
@@ -209,7 +209,7 @@ only three-contenders
 + Marked(t) == FALSE
 
 mutation the claimer's re-read ignores the done marker
-# The second lockIsStale (repo.ts:963) judges by age and pid alone, so each
+# The second lockIsStale (repo.ts:968) judges by age and pid alone, so each
 # claimer takes a finished owner's lock and writes it straight back.
 detects OrphanRecovered
 only three-contenders
@@ -225,7 +225,7 @@ only three-contenders
 +         /\ ~ExpiredSlot(claimed[p], p)
 
 mutation the claimer deletes the marker of a lock it puts back
-# The unlink at repo.ts:974 runs whatever the verdict was, so an owner that
+# The unlink at repo.ts:979 runs whatever the verdict was, so an owner that
 # finished between the re-read and the put-back loses the marker it just left.
 detects NoBlockingOrphan
 only three-contenders
@@ -238,7 +238,7 @@ only three-contenders
 +   /\ UNCHANGED <<now, up, moved, seen, call>>
 
 mutation the release moves the lock in the same step as it reads the owner
-# repo.ts:861 and 862-867 run as one step, so the release never carries aside a
+# repo.ts:866 and 867-872 run as one step, so the release never carries aside a
 # body another owner wrote: the newer-owner race the reach witness needs is gone.
 detects reach:ReleaseMeetsNewer
 only live-crossed

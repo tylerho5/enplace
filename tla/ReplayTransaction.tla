@@ -29,7 +29,7 @@
                           finally (245-249), all before it returns
      src/repo.ts:253-271  sweepScratch: removes a scratch worktree a killed
                           sync left behind once it is ten minutes old (266,
-                          STALE_LOCK_MS at 735), and leaves a younger one
+                          STALE_LOCK_MS at 740), and leaves a younger one
      planReplay           read-only: merge base, the both-sides agreement
                           check, op replay over git objects, all served by one
                           cat-file process; null refuses, and a policy it
