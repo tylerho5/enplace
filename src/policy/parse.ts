@@ -57,7 +57,7 @@ const CREDENTIAL_NAME_WORDS = ["pat", "pwd", "passwd", "bearer"];
 // A name is credential-marked when one of its words ends in a credential word, so `apiKey`, `x-api-key` and
 // `client_secret` count and `searchKeywords`, `keystore` and `author` do not.
 const CREDENTIAL_WORD_END = new RegExp(`(?:${CREDENTIAL_WORDS.join("|")}|authorization)s?$`, "i");
-const credentialName = (name: string) =>
+export const credentialName = (name: string) =>
   AUTH_HEADER.test(name) ||
   name.split(/[_.\-\s]+|(?<=[a-z0-9])(?=[A-Z])/).some((w) => CREDENTIAL_WORD_END.test(w) || CREDENTIAL_NAME_WORDS.includes(w.toLowerCase()));
 
@@ -111,13 +111,6 @@ const headerCredential = (value: string): boolean => {
   return m !== null && credentialName(m[1]!);
 };
 
-const flagCredential = (name: string, value: string | undefined): boolean => {
-  if (credentialName(name) && value !== undefined && value !== "") return true;
-  if (value === undefined) return false;
-  if (/^headers?$/i.test(name)) return headerCredential(value) || urlCredential(value) || assignmentCredential(value);
-  return urlCredential(value) || assignmentCredential(value) || tokenValue(value);
-};
-
 const hasText = (v: unknown): boolean =>
   typeof v === "string" ? v !== "" : Array.isArray(v) ? v.some(hasText) : isTable(v) ? Object.values(v).some(hasText) : false;
 
@@ -130,7 +123,9 @@ export function nativeCredential(v: unknown): boolean {
 }
 
 // Words of a shell string or command line, quotes removed.
-const words = (text: string): string[] => (text.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map((w) => w.replace(/^(["'])(.*)\1$/, "$2"));
+const words = (text: string): string[] => (text.match(/(?:"[^"]*"|'[^']*'|\S)+/g) ?? []).map((w) => w.replace(/^([^\s"'=]+=)?(["'])(.*)\2$/, "$1$3"));
+const wordsSplitAtQuotes = (text: string): string[] => (text.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map((w) => w.replace(/^(["'])(.*)\1$/, "$2"));
+const wordSplits = (text: string): string[][] => [words(text), wordsSplitAtQuotes(text)];
 
 function argsCredential(args: string[]): boolean {
   for (let i = 0; i < args.length; i++) {
@@ -138,13 +133,14 @@ function argsCredential(args: string[]): boolean {
     const m = /^--?([\w.-]+)(?:=(.*))?$/.exec(a);
     if (m) {
       const value = m[2] !== undefined ? m[2] : i + 1 < args.length && !args[i + 1]!.startsWith("-") ? args[i + 1] : undefined;
-      if (flagCredential(m[1]!, value)) return true;
+      if (value && credentialName(m[1]!)) return true;
+      // the loop reads a separate value as the next argument, so an attached one gets the same checks here
+      if (m[2] && argsCredential([m[2]])) return true;
       continue;
     }
     if (headerCredential(a) || urlCredential(a) || assignmentCredential(a) || tokenValue(a)) return true;
     // a shell string such as `-c "server --token ..."` carries its own flags and assignments
-    const inner = /\s/.test(a) ? words(a) : [];
-    if (inner.length > 1 && argsCredential(inner)) return true;
+    if (/\s/.test(a) && wordSplits(a).some((inner) => inner.length > 1 && argsCredential(inner))) return true;
   }
   return false;
 }
@@ -153,7 +149,7 @@ function argsCredential(args: string[]): boolean {
 // the args: a leading `NAME=value` is an env assignment and a flag after the program is a flag.
 export function inlineCredential(def: { url?: string; args?: string[]; command?: string }): boolean {
   if (def.url && urlCredential(def.url)) return true;
-  if (def.command && argsCredential(words(def.command))) return true;
+  if (def.command && wordSplits(def.command).some(argsCredential)) return true;
   return argsCredential(def.args ?? []);
 }
 const ABSOLUTE = /^(\/[^/\s]+\/|[A-Za-z]:[\\/]|~([\\/]|$)|\\\\[^\\]+\\)/;
