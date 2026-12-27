@@ -361,14 +361,19 @@ export async function adopt(
     if (!policyUnchanged() || !(await writeAtomic(policyFile, text, policyUnchanged))) throw new PolicyChanged();
   } catch (e) {
     const changedMidWay = e instanceof PolicyChanged;
+    const why = changedMidWay ? `${policyFile} changed` : `Could not write ${policyFile} (${errText(e)})`;
+    let back: "moved" | "source_left";
     try {
       if (moved === "source_left") throw new Error("source still present");
-      await moveDir(dest, path, mv);
+      back = await moveDir(dest, path, mv, opts.remove);
     } catch {
-      return refuse({ reason_code: "adopt_failed", action: `${changedMidWay ? `${policyFile} changed` : `Could not write ${policyFile} (${errText(e)})`} and could not move ${name} back; it is now at ${dest} (original location ${path}).` });
+      return refuse({ reason_code: "adopt_failed", action: `${why} and could not move ${name} back; it is now at ${dest} (original location ${path}).` });
+    }
+    if (back === "source_left") {
+      return refuse({ reason_code: "adopt_failed", action: `${why}; ${name} was copied back to ${path}, but ${dest} could not be fully removed; remove it, then sync again.` });
     }
     if (changedMidWay) return refuse({ reason_code: "policy_changed_during_sync", action: `${policyFile} changed while ${name} was being adopted; ${path} was left where it is. Sync again.` });
-    return refuse({ reason_code: "adopt_failed", action: `Could not write ${policyFile} (${errText(e)}); ${path} was left where it is.` });
+    return refuse({ reason_code: "adopt_failed", action: `${why}; ${path} was left where it is.` });
   }
 
   const changed: Change[] = [

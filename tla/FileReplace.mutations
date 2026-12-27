@@ -7,7 +7,7 @@
 # fail-closed refusal to find.
 
 mutation the publish overwrites the destination in place instead of renaming
-# fsedit.ts:185-196 writes the replacement into <path>.enplace-<pid> and
+# fsedit.ts:283-296 writes the replacement into <path>.enplace-<pid> and
 # renames it over the destination. Writing the destination directly exposes it
 # to a reader while it is only partly written, which is what the sentinel Torn
 # stands for.
@@ -17,8 +17,8 @@ only no-adversary
 +         /\ dest' = Torn
 
 mutation the publish skips the re-read comparison
-# fsedit.ts:192-195 compares a fresh read with the content this attempt read
-# and abandons the attempt on a mismatch (192-195). Publishing anyway lands
+# fsedit.ts:291-294 compares a fresh read with the content this attempt read
+# and abandons the attempt on a mismatch. Publishing anyway lands
 # content derived from a read a concurrent write had superseded.
 detects NoLostUpdate
 only adv-one
@@ -26,8 +26,8 @@ only adv-one
 +         /\ pc' = "rename"
 
 mutation a tracked verdict no longer refuses the replace
-# fsedit.ts:172 throws TrackedPathError, assertWritableStore (137-138)
-# throws for a credential store and storeBlock (130-131) blocks saveState.
+# fsedit.ts:268 throws TrackedPathError, assertWritableStore (166) throws
+# for a credential store and storeBlock (159) blocks saveState.
 # Keeping only the unknown check leaves a tracked file to be read and written.
 detects TrackedNeverWritten
 only tracked
@@ -35,7 +35,7 @@ only tracked
 +   /\ pc' = IF GuardVerdict = "unknown" THEN "refused" ELSE AfterGuard
 
 mutation an unknown verdict no longer refuses the replace
-# fsedit.ts:173 and 138 refuse when the guard could not run at all (no git,
+# fsedit.ts:269 and 167 refuse when the guard could not run at all (no git,
 # a timeout, a failed command). Keeping only the tracked check writes blind,
 # which is what failing open looks like.
 detects UnknownNeverWritten
@@ -44,7 +44,7 @@ only unknown
 +   /\ pc' = IF GuardVerdict = "tracked" THEN "refused" ELSE AfterGuard
 
 mutation a failed temp write leaves the temp file behind
-# The catch at fsedit.ts:197-200 removes the temp after a writeFile that
+# The catch at fsedit.ts:300-304 removes the temp after a writeFile that
 # throws. Dropping the cleanup leaves <path>.enplace-<pid> on disk with the
 # new content in it, which is the leak NoStrayTempOnFinish rules out.
 detects NoStrayTempOnFinish
@@ -59,39 +59,33 @@ only tempwrite-fails
 +         /\ failedAt' = "tmpwrite"
 
 mutation a failed rename leaves the temp file behind
-# The same catch covers the rename (fsedit.ts:196-200): a rename that throws
-# leaves the complete replacement in the temp file, and the cleanup is what
-# keeps it from becoming a second copy of the file.
+# The same catch covers the replace (fsedit.ts:296, 300-304): a rename that
+# throws leaves the complete replacement in the temp file, and the cleanup is
+# what keeps it from becoming a second copy of the file.
 detects NoStrayTempOnFinish
 only rename-fails
--      \/ /\ "rename" \in Fails
 -         /\ pc' = "failed"
 -         /\ dest' = dest
 -         /\ dMode' = dMode
 -         /\ tmp' = Absent
-+      \/ /\ "rename" \in Fails
 +         /\ pc' = "failed"
 +         /\ dest' = dest
 +         /\ dMode' = dMode
 +         /\ tmp' = tmp
 
 mutation a device-store failure leaves its temp file behind
-# state.ts:36-43 removes <file>.<pid>.tmp in the catch, and writeAtomic
-# (intake.ts:270-272) does the same. Dropping the store's cleanup leaves a
+# state.ts:68-76 removes <file>.<pid>.tmp in the catch, and writeAtomic
+# (intake.ts:294-297) does the same. Dropping the store's cleanup leaves a
 # second copy of the ownership state behind.
 detects NoStrayTempOnFinish
 only store-fails
--      \/ /\ "tmpwrite" \in Fails
--         /\ pc' = "failed"
--         /\ confirmed' = TRUE
+-         /\ failedAt' = "tmpwrite"
 -         /\ tmp' = Absent
-+      \/ /\ "tmpwrite" \in Fails
-+         /\ pc' = "failed"
-+         /\ confirmed' = TRUE
-+         /\ tmp' \in Versions
++         /\ failedAt' = "tmpwrite"
++         /\ tmp' = wanted
 
 mutation the identical-content transform still writes the file
-# fsedit.ts:178 returns false when the transform yields undefined or the content
+# fsedit.ts:275 returns false when the transform yields undefined or the content
 # the file already holds. Dropping that exit makes the no-change case rewrite
 # the destination, which is the case NoWriteWithoutChange rules out.
 detects NoWriteWithoutChange
@@ -102,8 +96,8 @@ only no-adversary
 +        /\ pc' = IF w = Absent THEN "delete-hook" ELSE "tmpwrite"
 
 mutation the write loop re-enters the transform
-# The loop is bounded by attempt < 2 (fsedit.ts:175) and the last mismatch is
-# EditConflictError (204). Re-entering the transform without consuming an
+# The loop is bounded by attempt < 2 (fsedit.ts:271) and the last mismatch is
+# EditConflictError (307). Re-entering the transform without consuming an
 # attempt spins the run forever instead.
 detects BoundedRetry
 only live-no-failure
@@ -113,7 +107,7 @@ only live-no-failure
 +        /\ pc' = "transform"
 
 mutation the chmod runs with a mode stat never returned
-# fsedit.ts:190 guards the chmod with `if (mode !== undefined)`, so an
+# fsedit.ts:289 guards the chmod with `if (mode !== undefined)`, so an
 # absent destination keeps the temp file's own mode. Dropping the guard applies
 # a mode that does not exist, which is what NoMode stands for.
 detects TypeOK
@@ -131,7 +125,7 @@ only unknown
 +   /\ verdict' = "untracked"
 
 mutation an overlay renames before it sets the skip-worktree flag
-# overlayWriter (src/overlay.ts) records the bytes and runs
+# overlayWriter (src/overlay.ts:283-285) records the bytes and runs
 # git update-index --skip-worktree before editFile renames. Renaming first
 # leaves a tracked file changed while git still shows it, and a failed flag
 # then has nothing to roll back.
@@ -141,9 +135,68 @@ only overlay
 +   /\ TRUE
 
 mutation an overlay deletes a tracked file
-# editFile throws when a transform returns null on a tracked path; only settle
+# editFile throws when a transform returns null on a tracked path (fsedit.ts:277); only settle
 # takes an overlay's edits out, through checkout-index.
 detects OverlayOnlyFlagged
 only overlay
 -   /\ \/ /\ pc' = IF verdict = "tracked" THEN "failed" ELSE "delete-reread"
 +   /\ \/ /\ pc' = "delete-reread"
+
+mutation a retried replace skips the stillCurrent check
+# replaceFile asks stillCurrent after each pause (fsedit.ts:240) and editFile
+# drops the attempt when it says no (296-299). Before that check a rename
+# retried on Windows landed over whatever had been written during the pause.
+detects NoLostUpdate
+only win-adv
+-   /\ pc' = IF Blind \/ StillCurrent THEN "rename" ELSE "cleanup"
++   /\ pc' = "rename"
+
+mutation adopt's policy write skips the caller's changed check
+# intake.ts:361 asks policyUnchanged before writeAtomic. Writing regardless
+# lands the adoption's text over a policy edit made since the sync read it.
+detects NoLostUpdate
+only policy-abandon
+-   /\ pc' = IF Confirmed THEN "tmpwrite" ELSE "conflict"
++   /\ pc' = "tmpwrite"
+
+mutation an abandoned retry leaves its temp file behind
+# The abandon exits remove the temp (fsedit.ts:297, intake.ts:292) before the
+# caller goes on. Without that rm a replace that gave up during a pause leaves
+# the new content beside the destination.
+detects NoStrayTempOnFinish
+only policy-abandon
+-   /\ tmp' = Absent
+-   /\ retries' = 0
++   /\ tmp' = IF retries > 0 THEN tmp ELSE Absent
++   /\ retries' = 0
+
+mutation a retried replace never gives up
+# replaceFile throws once the delays run out (fsedit.ts:238, i >= delays.length).
+# A loop that retries every transient error spins while another process keeps
+# the destination open.
+detects BoundedRetry
+only live-win-retry
+-      \/ /\ retries < RenameRetries
+-         /\ pc' = "replace-wait"
+-         /\ retries' = retries + 1
++      \/ /\ RenameRetries > 0
++         /\ pc' = "replace-wait"
++         /\ retries' = retries
+
+mutation an overlay writes over a hand edit the gate never saw
+# overlayWriter throws OverlayHandEditedError unless the bytes editFile is about
+# to replace are what the gate saw (overlay.ts:275-280). Without the refusal
+# the user's edit is replaced and hidden behind the skip-worktree flag.
+detects HandEditKept
+only overlay-hand-edit
+- Mine == read = gateSaw
++ Mine == TRUE
+
+mutation saveState skips on matching text alone
+# state.ts:62 also compares the file's stamp with the remembered one. Comparing
+# only the text skips the write after another process rewrote the store, and
+# leaves that process's content in place of this run's state.
+detects SkipOnlyWhenCurrent
+only store-skip
+- Unchanged(w) == saved = w /\ stampOk
++ Unchanged(w) == saved = w

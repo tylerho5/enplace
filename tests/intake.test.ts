@@ -331,6 +331,35 @@ describe("adopt", () => {
     expect(existsSync(join(lib, "xdev"))).toBe(false);
   });
 
+  it.each([
+    ["cannot be written", false],
+    ["changed mid-way", true],
+  ])("names the leftover library folder when the policy %s and the rollback cannot remove it", async (_l, changedMidWay) => {
+    const dir = skill(userRoot(), "partial");
+    write(join(dir, "sub/a.txt"), "hello");
+    for (const d of [join(dir, "sub"), dir]) utimesSync(d, ago(60), ago(60));
+    const dest = join(lib, "partial");
+    if (!changedMidWay) mkdirSync(join(lib, "enplace.toml"));
+    const exdev = async () => {
+      throw Object.assign(new Error("x"), { code: "EXDEV" });
+    };
+    const remove = async (p: string) => {
+      if (p !== dest) return rmSync(p, { recursive: true });
+      rmSync(join(p, "SKILL.md"));
+      throw new Error("EBUSY");
+    };
+    const out = await run(candidateOf(await scan(), "partial"), POLICY, { rename: exdev, remove, beforeWrite: () => changedMidWay });
+    expect(readFileSync(join(dir, "SKILL.md"), "utf8")).toContain("name: partial");
+    expect(readFileSync(join(dir, "sub/a.txt"), "utf8")).toBe("hello");
+    expect(out.changed).toEqual([]);
+    expect(out.text).toBe(POLICY);
+    expect(out.needsYou).toHaveLength(1);
+    expect(out.needsYou[0]).toMatchObject({ reason_code: "adopt_failed" });
+    expect(out.needsYou[0]!.action).toContain(`${dest} could not be fully removed`);
+    expect(out.needsYou[0]!.action).not.toContain("left where it is");
+    expect(existsSync(join(dest, "sub/a.txt"))).toBe(true);
+  });
+
   it("refuses non-adopt candidates", async () => {
     skill(lib, "pr");
     skill(userRoot(), "pr");

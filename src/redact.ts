@@ -1,12 +1,12 @@
-import { CREDENTIAL_WORDS } from "./policy/parse.js";
+import { CREDENTIAL_WORDS, credentialName } from "./policy/parse.js";
 
 // Never echo a credential: a URL's userinfo carries a token as often as its password, a query or fragment
 // parameter can carry one, and external tools such as git quote the whole URL back in their diagnostics.
-// The names are the classifier's, plus the password synonym `passwd` and the `sig` of a presigned URL, so a
-// name the classifier knows is always masked.
-const REDACTED_NAME = `(?:${[...CREDENTIAL_WORDS, "passwd", "sig"].join("|")})`;
-const NAME_PARAM = new RegExp(`([?&;#][^=&;#\\s]*${REDACTED_NAME}[^=&;#\\s]*=)[^&;#\\s]*`, "gi");
-const CREDENTIAL_NAME = new RegExp(`^[^=]*${REDACTED_NAME}[^=]*$`, "i");
+// A name is masked when the classifier marks it, or when it holds a credential word, `passwd` or the `sig` of a
+// presigned URL anywhere. Short names such as `pat` match as whole words only, so `path` stays readable.
+const REDACTED_WORD = new RegExp([...CREDENTIAL_WORDS, "passwd", "sig"].join("|"), "i");
+const redactedName = (name: string): boolean => REDACTED_WORD.test(name) || name.split("?").some(credentialName);
+const PARAM = /([?&;#]([^=&;#\s]*)=)([^&;#\s]*)/g;
 const OPAQUE_FRAGMENT = /#(?=[A-Za-z0-9._~-]*[A-Za-z])(?=[A-Za-z0-9._~-]*[0-9])[A-Za-z0-9._~-]{20,}/g;
 
 // scheme://rest inside free text, taken to the next whitespace. The classifier flags any userinfo, query or
@@ -28,8 +28,13 @@ const maskParams = (text: string): string =>
   text.split(/([&;])/).map((p) => {
     if (p === "&" || p === ";") return p;
     const eq = p.indexOf("=");
-    return eq > 0 && CREDENTIAL_NAME.test(p.slice(0, eq)) ? `${p.slice(0, eq + 1)}[redacted]` : "[redacted]";
+    return eq > 0 && redactedName(p.slice(0, eq)) ? `${p.slice(0, eq + 1)}[redacted]` : "[redacted]";
   }).join("");
+
+// The value of an ordinary parameter may hold a further `?name=value`, so it is searched too.
+const maskNamedParams = (text: string): string =>
+  text.replace(PARAM, (_m, head: string, name: string, value: string) =>
+    head + (redactedName(name) ? "[redacted]" : maskNamedParams(value)));
 
 // A repo given as one command-line argument may hold a literal space, which ends a URL in free text but not
 // in the argument; the classifier reads the space as part of the path, so mask it as the same URL.
@@ -38,7 +43,7 @@ export const redactRepoArg = (repo: string): string => redactUrl(repo.replace(/\
 // Diagnostics receive free text, not a parsed URL, so this is textual: mask each URL's userinfo, query and
 // fragment, then the name-based and opaque-fragment patterns for the same parts outside a URL.
 export function redactUrl(url: string): string {
-  return url
+  const masked = url
     .replace(URL_IN_TEXT, (_m, scheme: string, token: string) => {
       const end = token.search(/[/?#]/);
       const authority = end < 0 ? token : token.slice(0, end);
@@ -63,7 +68,6 @@ export function redactUrl(url: string): string {
       return head +
         (query === undefined ? "" : query ? `?${maskParams(query)}` : "?") +
         (fragment === undefined ? "" : fragment ? `#${maskParams(fragment)}` : "#") + trail;
-    })
-    .replace(NAME_PARAM, "$1[redacted]")
-    .replace(OPAQUE_FRAGMENT, "#[redacted]");
+    });
+  return maskNamedParams(masked).replace(OPAQUE_FRAGMENT, "#[redacted]");
 }

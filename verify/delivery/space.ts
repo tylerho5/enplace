@@ -5,7 +5,7 @@ import { AGENTS } from "./agents.js";
 // Each reach form is its own item in one policy: one skill and one server per form. effective() reads only the
 // item's own entry, and planLinks, planOverrides and planMcp plan per name, so one policy holding every form covers
 // each form in every environment while the items still share every file they land in. The product of skill form by
-// server form (18 x 17 policies) would add pairs that share no decision, at about 7 seconds of git per sync.
+// server form (20 x 19 policies) would add pairs that share no decision, at about two seconds per sync.
 
 export const REPO_A = "github.com/o/a";
 export const REPO_B = "github.com/o/b";

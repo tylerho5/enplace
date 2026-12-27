@@ -1,10 +1,10 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { DEFAULT_ACTIVE } from "./agents/registry.js";
 import { configDir } from "./device.js";
-import { failure, GitError, runGit, type GitOptions, type GitResult } from "./git.js";
+import { failure, gitObjects, GitError, memoGitState, runGit, type GitObjects, type GitOptions, type GitResult } from "./git.js";
 import { mergeExclude } from "./gitexclude.js";
 import { NAME, POLICY_FILE } from "./name.js";
 import { defineItem, setExport, setGroup, setMcpIgnore, setReach, setRepoCopy, writeSource } from "./policy/edit.js";
@@ -40,16 +40,18 @@ async function must(repo: string, args: string[], opts?: GitOptions): Promise<Gi
   return r;
 }
 
-async function tracking(repo: string) {
-  const up = await runGit(repo, ["rev-parse", "HEAD", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
-  if (up.status === 0) {
-    const [commit, ref] = up.stdout.split(/\r?\n/);
-    return { commit, ref, configured: true };
-  }
-  const branch = (await must(repo, ["rev-parse", "--abbrev-ref", "HEAD"])).stdout;
-  const guess = `origin/${branch}`;
-  const ref = (await runGit(repo, ["rev-parse", "--verify", "-q", guess])).status === 0 ? guess : null;
-  return { commit: undefined, ref, configured: false };
+function tracking(repo: string) {
+  return memoGitState(repo, "tracking", async () => {
+    const up = await runGit(repo, ["rev-parse", "HEAD", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
+    if (up.status === 0) {
+      const [commit, ref] = up.stdout.split(/\r?\n/);
+      return { commit, ref, configured: true };
+    }
+    const branch = (await must(repo, ["rev-parse", "--abbrev-ref", "HEAD"])).stdout;
+    const guess = `origin/${branch}`;
+    const ref = (await runGit(repo, ["rev-parse", "--verify", "-q", guess])).status === 0 ? guess : null;
+    return { commit: undefined, ref, configured: false };
+  });
 }
 
 export async function upstreamRef(repo: string): Promise<string | null> {
@@ -480,11 +482,6 @@ function applyOp(text: string, op: ReplayOp, start: Policy, library: string[], s
   }
 }
 
-const show = async (repo: string, spec: string): Promise<string | null> => {
-  const r = await runGit(repo, ["show", spec]).catch(() => null);
-  return r?.status === 0 ? r.stdout : null;
-};
-
 const changedIn = async (repo: string, range: string): Promise<string[]> =>
   (await must(repo, ["diff", "--name-only", "-z", "--no-renames", range])).stdout.split("\0").filter(Boolean);
 
@@ -499,12 +496,12 @@ async function libraryAt(repo: string, ref: string): Promise<string[]> {
 }
 
 // Skills some device records as committed to a repo at ref, so an entry for one still parses.
-async function repoSkillsAt(repo: string, ref: string): Promise<string[]> {
+async function repoSkillsAt(repo: string, ref: string, objects: GitObjects): Promise<string[]> {
   const files = (await must(repo, ["ls-tree", "--name-only", ref, `${DEVICES_DIR}/`])).stdout.split("\n").filter((p) => p.endsWith(".toml"));
   const invs: Record<string, ReturnType<typeof parseInventory>> = {};
   for (const p of files) {
     const device = p.slice(DEVICES_DIR.length + 1, -".toml".length);
-    const text = await show(repo, `${ref}:${p}`);
+    const text = await objects.read(`${ref}:${p}`);
     try {
       if (text !== null) invs[device] = parseInventory(device, text);
     } catch {
@@ -524,28 +521,38 @@ interface Replay {
 
 // Reads only git objects, so nothing here races an edit in the working tree. null refuses the replay.
 async function planReplay(repo: string, ref: string, original: string): Promise<Replay | null> {
+  // One process serves every file this replay reads, and closes even where the replay is refused.
+  const objects = gitObjects(repo);
+  try {
+    return await replayPlan(repo, ref, original, objects);
+  } finally {
+    objects.close();
+  }
+}
+
+async function replayPlan(repo: string, ref: string, original: string, objects: GitObjects): Promise<Replay | null> {
   const mb = (await runGit(repo, ["merge-base", original, ref])).stdout.trim();
   if (!mb) return null;
   const [local, remote] = await Promise.all([changedIn(repo, `${mb}..${original}`), changedIn(repo, `${mb}..${ref}`)]);
   for (const p of local) {
     if (p === POLICY_FILE || !remote.includes(p)) continue;
-    const [mine, theirs] = await Promise.all([show(repo, `${original}:${p}`), show(repo, `${ref}:${p}`)]);
+    const [mine, theirs] = await Promise.all([objects.read(`${original}:${p}`), objects.read(`${ref}:${p}`)]);
     if (mine !== theirs) return null;
   }
   const commits = await localCommits(repo, ref);
   if (!commits.length) return null;
   const remoteMoves = (await localCommits(repo, mb, ref)).reduce<FollowMove[]>((moves, c) => mergeMoves(moves, c.moves), []);
-  const remoteText = await show(repo, `${ref}:${POLICY_FILE}`);
+  const remoteText = await objects.read(`${ref}:${POLICY_FILE}`);
   if (remoteText === null) return null;
 
   const library = [...new Set([...(await libraryAt(repo, original)), ...(await libraryAt(repo, ref))])];
-  const shipped = [...new Set([...(await repoSkillsAt(repo, original)), ...(await repoSkillsAt(repo, ref))])];
+  const shipped = [...new Set([...(await repoSkillsAt(repo, original, objects)), ...(await repoSkillsAt(repo, ref, objects))])];
   const parse = (t: string) => parsePolicy(t, library, sourceSkillNames(t), undefined, shipped);
   let text = remoteText;
   const kept: FollowMove[] = [];
   for (const { sha: c, moves } of commits) {
-    const before = (await show(repo, `${c}^:${POLICY_FILE}`)) ?? "# policy\n";
-    const after = await show(repo, `${c}:${POLICY_FILE}`);
+    const before = (await objects.read(`${c}^:${POLICY_FILE}`)) ?? "# policy\n";
+    const after = await objects.read(`${c}:${POLICY_FILE}`);
     if (after === null) return null;
     const pa = parse(after);
     if (pa.errors.length) return null;
@@ -634,8 +641,8 @@ export function fetchFailureAction(reason: string | undefined, repo: string, ret
   return { reason_code: "fetch_failed", action: `Could not fetch origin for ${repo} (${why}); check the origin URL and access, then ${retry}.` };
 }
 
-async function head(repo: string): Promise<string> {
-  return (await must(repo, ["rev-parse", "HEAD"])).stdout;
+function head(repo: string): Promise<string> {
+  return memoGitState(repo, "head", async () => (await must(repo, ["rev-parse", "HEAD"])).stdout);
 }
 
 async function push(repo: string, hasUpstream: boolean): Promise<GitResult> {
@@ -827,23 +834,46 @@ const heldByLiveProcess = (state: LockState): boolean => {
 const deadOnThisMachine = ({ body }: LockState): boolean =>
   body !== null && body.machine === machineId() && typeof body.pid === "number" && body.pid > 0 && body.pid !== process.pid && !pidRunning(body.pid);
 
-const lockIsStale = (state: LockState, staleMs: number): boolean =>
-  (state.ageMs >= staleMs || deadOnThisMachine(state)) && !heldByLiveProcess(state);
+const doneMarker = (file: string, owner: string): string => `${file}.${owner}.done`;
+
+const lockIsStale = (file: string, state: LockState, staleMs: number): boolean =>
+  ((state.ageMs >= staleMs || deadOnThisMachine(state)) && !heldByLiveProcess(state)) ||
+  (typeof state.body?.owner === "string" && existsSync(doneMarker(file, state.body.owner)));
+
+// Records that an owner left the section without deleting its own body. Another process may have carried
+// that body aside and may still write it back, and the marker makes it stale whenever that happens.
+function markDone(file: string, owner: string): void {
+  try {
+    writeFileSync(doneMarker(file, owner), "");
+    // a marker is younger than its body, so past the live cap that body is stale by age alone
+    const dir = dirname(file);
+    for (const name of readdirSync(dir)) {
+      if (!name.startsWith(`${basename(file)}.`) || !name.endsWith(".done")) continue;
+      const marker = join(dir, name);
+      if (Date.now() - statSync(marker).mtimeMs >= LIVE_LOCK_MAX_MS) unlinkSync(marker);
+    }
+  } catch {
+    // without a marker, a body written back is judged by its pid and age
+  }
+}
 
 // Takes the lock file out of the way with one rename, then deletes only a body this call wrote. A
 // newer owner's lock is put back, so an old owner can never delete it.
 function releaseLock(file: string, owner: string): void {
-  if (readOwner(file) !== owner) return;
+  if (readOwner(file) !== owner) return markDone(file, owner);
   const moved = `${file}.${owner}.released`;
   try {
     renameSync(file, moved);
   } catch {
-    return; // already released or taken over
+    return markDone(file, owner); // carried aside or taken over
   }
   let restored = true;
   try {
     // another owner's lock replaced ours between the read and the rename: restore it, never clobbering
-    if (readOwner(moved) !== owner) writeFileSync(file, readFileSync(moved, "utf8"), { flag: "wx" });
+    if (readOwner(moved) !== owner) {
+      markDone(file, owner);
+      writeFileSync(file, readFileSync(moved, "utf8"), { flag: "wx" });
+    }
   } catch {
     // a third process re-created the lock first: its file stays, and the newer body keeps its own name
     restored = false;
@@ -921,7 +951,7 @@ function acquireLock(file: string, owner: string, body: string, staleMs: number)
       throw err;
     }
   }
-  if (!lockIsStale(held, staleMs)) return false;
+  if (!lockIsStale(file, held, staleMs)) return false;
 
   const claimed = `${file}.${owner}.stale`;
   try {
@@ -932,7 +962,7 @@ function acquireLock(file: string, owner: string, body: string, staleMs: number)
   }
   try {
     const taken = lockState(claimed);
-    if (taken === null || !lockIsStale(taken, staleMs)) {
+    if (taken === null || !lockIsStale(file, taken, staleMs)) {
       // claimed a lock another process had just taken over: put it back without displacing a newer one
       try {
         writeFileSync(file, readFileSync(claimed, "utf8"), { flag: "wx" });
@@ -940,6 +970,12 @@ function acquireLock(file: string, owner: string, body: string, staleMs: number)
         // a third process re-created the lock first; it keeps the section
       }
       return false;
+    }
+    try {
+      // no other process can write this body back, so its marker has done its work
+      unlinkSync(doneMarker(file, String(taken.body?.owner)));
+    } catch {
+      // its owner left none
     }
     writeFileSync(file, body, { flag: "wx" });
     return true;

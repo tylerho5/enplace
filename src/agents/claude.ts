@@ -93,13 +93,17 @@ export async function runClaudeMcp(run: Runner, ops: ClaudeOps): Promise<ClaudeO
   const claude = (args: string[], env?: NodeJS.ProcessEnv) =>
     run("claude", ["mcp", ...args], { ...(ops.cwd ? { cwd: ops.cwd } : {}), ...(env ? { env: { ...process.env, ...env } } : {}) });
   const sc = ["-s", ops.scope];
+  // Rethrowing would drop the outcome of the calls already made, including which removed entries still need their add.
+  const threw = (n: string, e: unknown) => {
+    if (commandMissing(e)) out.missing = true;
+    else out.failed.push(n);
+  };
   for (const n of ops.remove) {
     try {
       if ((await claude(["remove", ...sc, n])).status === 0) out.remove.push(n);
       else out.failed.push(n);
     } catch (e) {
-      if (!commandMissing(e)) throw e;
-      out.missing = true;
+      threw(n, e);
     }
   }
   for (const n of ops.set) {
@@ -112,8 +116,7 @@ export async function runClaudeMcp(run: Runner, ops: ClaudeOps): Promise<ClaudeO
         }
         removed = true;
       } catch (e) {
-        if (!commandMissing(e)) throw e;
-        out.missing = true;
+        threw(n, e);
         continue;
       }
     }
@@ -130,10 +133,7 @@ export async function runClaudeMcp(run: Runner, ops: ClaudeOps): Promise<ClaudeO
         if (removed) out.pendingAdd.push(n);
       }
     } catch (e) {
-      // A timeout or spawn error after the remove must still leave the entry pending, not read as a removal.
-      if (!removed && !commandMissing(e)) throw e;
-      if (commandMissing(e)) out.missing = true;
-      else out.failed.push(n);
+      threw(n, e);
       if (removed) out.pendingAdd.push(n);
     }
   }

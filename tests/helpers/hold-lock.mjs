@@ -1,5 +1,5 @@
 // A separate process that takes the sync lock, so a test can interleave with a real owner. It imports
-// the built CLI code (test globalSetup builds dist/) and patches only reads of sync.lock: the patches
+// the built CLI code (test globalSetup builds dist/) and patches only calls on sync.lock: the patches
 // widen a window the algorithm already has instead of changing what it does.
 //
 //   node hold-lock.mjs <dir> hold <holdingFile> <goFile>
@@ -7,6 +7,11 @@
 //   node hold-lock.mjs <dir> barrier <readyFile> <goFile>
 //     returns at once; its release reports just after reading the lock it owns, waits for go,
 //     then deletes (or releases) with the body that read returned
+//   node hold-lock.mjs <dir> claim <readyFile> <goFile>
+//     tries to take the lock that is there; reports just after reading it, then waits for go
+//   barrier and claim also take <pauseAt> <carriedFile> <finishedFile>: once the process has renamed
+//     sync.lock aside it reports carried and waits for finished, either right after that rename
+//     (pauseAt "moved") or just before its next write of sync.lock (pauseAt "write")
 //   node hold-lock.mjs <dir> vanish
 //     tries to take a lock whose first read reports ENOENT, the way a contender sees it just after
 //     the file was released and re-created; prints {result, renamed} on stdout, where renamed says
@@ -16,7 +21,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const [dir, mode, signal, go] = process.argv.slice(2);
+const [dir, mode, signal, go, pauseAt, carried, finished] = process.argv.slice(2);
 const TIMEOUT_MS = 10_000;
 
 const waitFor = (file) => {
@@ -28,12 +33,28 @@ const waitFor = (file) => {
 
 const realReadFile = fs.readFileSync;
 const realRename = fs.renameSync;
-let armed = mode === "barrier";
+const realWriteFile = fs.writeFileSync;
+let armed = mode === "barrier" || mode === "claim";
 let vanish = mode === "vanish";
 let renamed = false;
+let paused = false;
+const pause = (at) => {
+  if (!renamed || paused || at !== pauseAt) return;
+  paused = true;
+  realWriteFile(carried, "carried");
+  waitFor(finished);
+};
 fs.renameSync = (from, to) => {
-  if (String(from).endsWith("sync.lock")) renamed = true;
-  return realRename(from, to);
+  const out = realRename(from, to);
+  if (String(from).endsWith("sync.lock")) {
+    renamed = true;
+    pause("moved");
+  }
+  return out;
+};
+fs.writeFileSync = (path, ...rest) => {
+  if (String(path).endsWith("sync.lock")) pause("write");
+  return realWriteFile(path, ...rest);
 };
 fs.readFileSync = (path, ...rest) => {
   if (vanish && typeof path === "string" && path.endsWith("sync.lock")) {
@@ -61,7 +82,7 @@ const section =
         waitFor(go);
         return "held";
       }
-    : () => "released";
+    : () => (mode === "claim" ? "entered" : "released");
 
 if (mode === "vanish") {
   const result = await withLock(() => "took it", { dir, staleMs: 0 });

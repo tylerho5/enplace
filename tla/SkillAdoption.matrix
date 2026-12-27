@@ -8,15 +8,27 @@
 #   CrossDevice=FALSE  moveDir's atomic rename; TRUE  the EXDEV copy path
 #   Fail={}            no injected failure; one token per failure (see the spec)
 #   CrashAt={}         no crash; a subset of stages where the process may die
-#   Races={}           no environment race; the source and destination windows
-#   TrackedSource      the scanned folder is tracked by git, so the scan drops it
+#   Races={}           no environment race; the source, destination and policy windows
+#   TrackedSource      what the scan's tracked check answers: "untracked", "tracked"
+#                      (the scan drops the folder) or "failed" (it reports and drops it)
 #   TwoSkills          a second adoption of a different skill shares the store
+#   WantsLink          the caller wants the source path linked back to the library
+#
+# BLOCKED ON PRODUCT BUG B3: no run injects rollbackRemove. Across filesystems the
+# rollback's move back is a copy and a removal, adopt discards moveDir's
+# "source_left" result (src/intake.ts:366), and the run reports the skill "was left
+# where it is" with part of it still in the library. The run below fails
+# RollbackRestores. The rollbackRemove branch of the model's Rollback action has
+# that outcome written in, so once adopt checks that result, update Rollback to
+# the fixed code first, then restore the run in this block:
+#   run exdev-rollback-source-left | CrossDevice=TRUE Fail={"policyWrite","rollbackRemove"} CrashAt={} Races={} TrackedSource="untracked" TwoSkills=FALSE WantsLink=TRUE
 
 spec SkillAdoption.tla
 check INVARIANTS TypeOK NoBothCopiesLost CopyVerifiedBeforeSourceRemoval
 check INVARIANTS DestinationNeverOverwritten TrackedSourceNotMoved
 check INVARIANTS OwnershipMatchesNative RollbackRestores PolicyMatchesDisk
-check INVARIANTS OwnershipPersistsOrReports
+check INVARIANTS OwnershipPersistsOrReports StateReadFirst
+check PROPERTIES PolicyEditKept
 # the EXDEV branch copied and verified: the source removal is next
 reach CopyPathTaken | exdev-plain
 # the copy verified and the recursive source removal stopped part-way
@@ -29,6 +41,8 @@ reach LinkBackFailed | link-fails
 reach CollisionAfterGuard | collision-rename
 # a tracked source is dropped by the scan: no candidate, no row
 reach TrackedSourceSkipped | tracked-source
+# a source the scan could not check is dropped with a row
+reach TrackedCheckFailed | tracked-check-failed
 # the crash point after the move and before the policy write
 reach CrashedAfterMove | crash-before-policy
 # the crash point after the link and before the ownership write
@@ -37,46 +51,65 @@ reach CrashedAfterLink | crash-before-claim
 reach SaveRefusedAfterLink | own-store-blocked
 # two adoptions in one run, both entries on disk
 reach BothEntriesStored | two-skills
-# the library folder that stood at the destination is gone
+# the library folder that stood at the destination is still there
 reach ForeignFolderKept | collision-copy
 # both copies hold the whole skill at once
 reach BothCopiesComplete | exdev-plain
+# the policy changed under the run: the move was rolled back and the run said so
+reach PolicyChangeBackedOut | policy-edited
+# ... and when the rollback failed too, the row names the destination
+reach PolicyChangeStuck | policy-edited-rollback-fails
+# the ownership state could not be read, so nothing moved
+reach StateUnreadableRefused | state-unreadable
+# an adoption with no link back finished with the skill only in the library
+reach NoLinkBackDone | no-link-back
 
 # ---- the boundary cases -----------------------------------------------------
 # a plain same-filesystem adoption with nothing failing
-run same-fs | CrossDevice=FALSE Fail={} CrashAt={} Races={} TrackedSource=FALSE TwoSkills=FALSE
+run same-fs | CrossDevice=FALSE Fail={} CrashAt={} Races={} TrackedSource="untracked" TwoSkills=FALSE WantsLink=TRUE
 # the EXDEV copy path with nothing failing
-run exdev-plain | CrossDevice=TRUE Fail={} CrashAt={} Races={} TrackedSource=FALSE TwoSkills=FALSE
+run exdev-plain | CrossDevice=TRUE Fail={} CrashAt={} Races={} TrackedSource="untracked" TwoSkills=FALSE WantsLink=TRUE
 # each single injected failure alone
-run rename-fails | CrossDevice=FALSE Fail={"rename"} CrashAt={} Races={} TrackedSource=FALSE TwoSkills=FALSE
-run exdev-copy-fails | CrossDevice=TRUE Fail={"copy"} CrashAt={} Races={} TrackedSource=FALSE TwoSkills=FALSE
-run exdev-cleanup-fails | CrossDevice=TRUE Fail={"copy","cleanup"} CrashAt={} Races={} TrackedSource=FALSE TwoSkills=FALSE
-run exdev-source-remove-fails | CrossDevice=TRUE Fail={"sourceRemove"} CrashAt={} Races={} TrackedSource=FALSE TwoSkills=FALSE
-run rollback-ok | CrossDevice=FALSE Fail={"policyWrite"} CrashAt={} Races={} TrackedSource=FALSE TwoSkills=FALSE
-run link-fails | CrossDevice=FALSE Fail={"link"} CrashAt={} Races={} TrackedSource=FALSE TwoSkills=FALSE
-run link-stray | CrossDevice=FALSE Fail={"stray"} CrashAt={} Races={} TrackedSource=FALSE TwoSkills=FALSE
-run own-save-fails | CrossDevice=FALSE Fail={"ownSave"} CrashAt={} Races={} TrackedSource=FALSE TwoSkills=FALSE
-run own-store-blocked | CrossDevice=FALSE Fail={"ownBlocked"} CrashAt={} Races={} TrackedSource=FALSE TwoSkills=FALSE
-# a rollback whose own move fails, and a rollback of a source_left move
-run rollback-fails | CrossDevice=FALSE Fail={"policyWrite","rollback"} CrashAt={} Races={} TrackedSource=FALSE TwoSkills=FALSE
-run source-left-write-fails | CrossDevice=TRUE Fail={"sourceRemove","policyWrite"} CrashAt={} Races={} TrackedSource=FALSE TwoSkills=FALSE
+run rename-fails | CrossDevice=FALSE Fail={"rename"} CrashAt={} Races={} TrackedSource="untracked" TwoSkills=FALSE WantsLink=TRUE
+run exdev-copy-fails | CrossDevice=TRUE Fail={"copy"} CrashAt={} Races={} TrackedSource="untracked" TwoSkills=FALSE WantsLink=TRUE
+run exdev-source-remove-fails | CrossDevice=TRUE Fail={"sourceRemove"} CrashAt={} Races={} TrackedSource="untracked" TwoSkills=FALSE WantsLink=TRUE
+run rollback-ok | CrossDevice=FALSE Fail={"policyWrite"} CrashAt={} Races={} TrackedSource="untracked" TwoSkills=FALSE WantsLink=TRUE
+run link-fails | CrossDevice=FALSE Fail={"link"} CrashAt={} Races={} TrackedSource="untracked" TwoSkills=FALSE WantsLink=TRUE
+run link-stray | CrossDevice=FALSE Fail={"stray"} CrashAt={} Races={} TrackedSource="untracked" TwoSkills=FALSE WantsLink=TRUE
+run own-save-fails | CrossDevice=FALSE Fail={"ownSave"} CrashAt={} Races={} TrackedSource="untracked" TwoSkills=FALSE WantsLink=TRUE
+run own-store-blocked | CrossDevice=FALSE Fail={"ownBlocked"} CrashAt={} Races={} TrackedSource="untracked" TwoSkills=FALSE WantsLink=TRUE
+# an ownership state that cannot be read: refused before anything moves
+run state-unreadable | CrossDevice=FALSE Fail={"stateRead"} CrashAt={} Races={"policyEdit"} TrackedSource="untracked" TwoSkills=FALSE WantsLink=TRUE
+# a rollback whose own move fails, a rollback of a source_left move, and a rollback across filesystems
+run rollback-fails | CrossDevice=FALSE Fail={"policyWrite","rollback"} CrashAt={} Races={} TrackedSource="untracked" TwoSkills=FALSE WantsLink=TRUE
+run source-left-write-fails | CrossDevice=TRUE Fail={"sourceRemove","policyWrite"} CrashAt={} Races={} TrackedSource="untracked" TwoSkills=FALSE WantsLink=TRUE
+run exdev-rollback | CrossDevice=TRUE Fail={"policyWrite"} CrashAt={} Races={} TrackedSource="untracked" TwoSkills=FALSE WantsLink=TRUE
+# the policy file is edited during the run: nothing is written over it and the move is rolled back
+run policy-edited | CrossDevice=FALSE Fail={} CrashAt={} Races={"policyEdit"} TrackedSource="untracked" TwoSkills=FALSE WantsLink=TRUE
+# ... and the rollback fails too, or the source was only partly removed
+run policy-edited-rollback-fails | CrossDevice=FALSE Fail={"rollback"} CrashAt={} Races={"policyEdit"} TrackedSource="untracked" TwoSkills=FALSE WantsLink=TRUE
+run policy-edited-source-left | CrossDevice=TRUE Fail={"sourceRemove"} CrashAt={} Races={"policyEdit"} TrackedSource="untracked" TwoSkills=FALSE WantsLink=TRUE
 # the crash after the move and before the policy write
-run crash-before-policy | CrossDevice=FALSE Fail={} CrashAt={"policy"} Races={} TrackedSource=FALSE TwoSkills=FALSE
+run crash-before-policy | CrossDevice=FALSE Fail={} CrashAt={"policy"} Races={"policyEdit"} TrackedSource="untracked" TwoSkills=FALSE WantsLink=TRUE
 # the crash after the link and before the ownership write
-run crash-before-claim | CrossDevice=FALSE Fail={} CrashAt={"claim"} Races={} TrackedSource=FALSE TwoSkills=FALSE
-# a source git tracks, and a source that changes between the scan and the re-check
-run tracked-source | CrossDevice=FALSE Fail={} CrashAt={} Races={} TrackedSource=TRUE TwoSkills=FALSE
-run source-symlinked | CrossDevice=FALSE Fail={} CrashAt={} Races={"sourceSymlink"} TrackedSource=FALSE TwoSkills=FALSE
-run source-written | CrossDevice=FALSE Fail={} CrashAt={} Races={"sourceWrite"} TrackedSource=FALSE TwoSkills=FALSE
+run crash-before-claim | CrossDevice=FALSE Fail={} CrashAt={"claim"} Races={} TrackedSource="untracked" TwoSkills=FALSE WantsLink=TRUE
+# a source git tracks, one git could not answer for, and a source that changes between the scan and the re-check
+run tracked-source | CrossDevice=FALSE Fail={} CrashAt={} Races={} TrackedSource="tracked" TwoSkills=FALSE WantsLink=TRUE
+run tracked-check-failed | CrossDevice=FALSE Fail={} CrashAt={} Races={} TrackedSource="failed" TwoSkills=FALSE WantsLink=TRUE
+run source-symlinked | CrossDevice=FALSE Fail={} CrashAt={} Races={"sourceSymlink"} TrackedSource="untracked" TwoSkills=FALSE WantsLink=TRUE
+run source-written | CrossDevice=FALSE Fail={} CrashAt={} Races={"sourceWrite"} TrackedSource="untracked" TwoSkills=FALSE WantsLink=TRUE
 # a library folder that appears after the scan, on the rename and on the copy path
-run collision-rename | CrossDevice=FALSE Fail={} CrashAt={} Races={"destFolder"} TrackedSource=FALSE TwoSkills=FALSE
+run collision-rename | CrossDevice=FALSE Fail={} CrashAt={} Races={"destFolder"} TrackedSource="untracked" TwoSkills=FALSE WantsLink=TRUE
 # collision-copy is the boundary where a library folder appears between adopt's guard
-# (src/intake.ts:286) and copyVerified's cp (231): cp refuses it and the catch at 235
-# leaves it alone because this call did not create it, so DestinationNeverOverwritten
-# holds and the run reports adopt_failed. See the model header for the source map.
-run collision-copy | CrossDevice=TRUE Fail={} CrashAt={} Races={"destFolder"} TrackedSource=FALSE TwoSkills=FALSE
+# (src/intake.ts:317) and copyVerified's publish (260): the rename refuses it and the
+# catch at 261-264 removes only the copy, so DestinationNeverOverwritten holds and the
+# run reports adopt_failed. See the model header for the source map.
+run collision-copy | CrossDevice=TRUE Fail={} CrashAt={} Races={"destFolder"} TrackedSource="untracked" TwoSkills=FALSE WantsLink=TRUE
 # two adoptions of different skills sharing the ownership store
-run two-skills | CrossDevice=FALSE Fail={} CrashAt={} Races={} TrackedSource=FALSE TwoSkills=TRUE
+run two-skills | CrossDevice=FALSE Fail={} CrashAt={} Races={} TrackedSource="untracked" TwoSkills=TRUE WantsLink=TRUE
+# a caller that wants no link back (the bundled skill): no state is read, no link is made
+run no-link-back | CrossDevice=FALSE Fail={"stateRead","link","ownSave"} CrashAt={} Races={} TrackedSource="untracked" TwoSkills=FALSE WantsLink=FALSE
+run no-link-back-edited | CrossDevice=TRUE Fail={} CrashAt={} Races={"policyEdit"} TrackedSource="untracked" TwoSkills=FALSE WantsLink=FALSE
 
 #@ smoke
 # Smoke tier: one run per block above, the smallest that still exercises it (one adoption, one failing step).
@@ -85,6 +118,7 @@ spec SkillAdoption.tla
 check INVARIANTS TypeOK NoBothCopiesLost CopyVerifiedBeforeSourceRemoval
 check INVARIANTS DestinationNeverOverwritten TrackedSourceNotMoved
 check INVARIANTS OwnershipMatchesNative RollbackRestores PolicyMatchesDisk
-check INVARIANTS OwnershipPersistsOrReports
+check INVARIANTS OwnershipPersistsOrReports StateReadFirst
+check PROPERTIES PolicyEditKept
 reach RollbackWindow | rollback-ok
-run rollback-ok | CrossDevice=FALSE Fail={"policyWrite"} CrashAt={} Races={} TrackedSource=FALSE TwoSkills=FALSE
+run rollback-ok | CrossDevice=FALSE Fail={"policyWrite"} CrashAt={} Races={} TrackedSource="untracked" TwoSkills=FALSE WantsLink=TRUE

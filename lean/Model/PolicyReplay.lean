@@ -1,349 +1,548 @@
 /-
-Sequential delta algebra of enplace's semantic commit replay.
+Sequential algebra of enplace's semantic commit replay.
 
-A rule is `{ verb, items, to }` with an optional explicit `id`. A rule with no explicit `id` is
-addressed by `ruleId` = "r-" plus 8 hex digits of sha1 over (verb, sorted items, canonical target),
-so editing its items changes its id. `pull` → `rebaseOwnCommits` → `replayOwnCommits` decomposes
-each local commit's policy file into `ReplayOp`s and applies them to the remote file, so a local
-revocation or addition composes with what the remote already has instead of overwriting it.
+When a device's own commits cannot be rebased onto the remote, `pull` decomposes each local
+commit's policy file into `ReplayOp`s, one per entry the commit changed, and applies them to the
+remote file. Every op carries the entry's value before the commit (`was`) and after it. An entry
+only the local commit changed takes the local value. An entry both sides changed the same way is
+left alone. An entry both sides changed differently refuses the whole replay, so the device stays
+parked and neither file is overwritten.
 
 Sources this model follows:
 - src/repo.ts
-  - 119-127 `type ReplayOp`. Of the eight variants the model takes `rule_items` (and the
-    `rule`/`unrule` pair the pre-fix decomposition produced).
-  - 131-134 `canon`, `ruleKey`, `ruleGroup`: a group is (verb, canonical target).
-  - 136-189 `opsBetween`. 141-142 (`itemOps`) is `deltaOf`: an id that is new in `after` is
-    added, one that is gone is removed. 143-170 decides between one `rule_items` op (the pairing
-    rule, 157-168) and the unpaired `unrule`/`rule` pair (169-170); that decision is `decompose`.
-  - 191-214 `applyOp`. 195-207 (`rule_items`, the item set at 204) is `merge`; 193 (`rule`) and
-    194 (`unrule`) make the pre-fix fallback `fallbackMerge`. 198-202 locates the op's rule, and
-    refuses when several rules share its verb and target.
-  - 257-329 `replayOwnCommits`; its per-commit loop (273-295) folds `applyOp` over one commit's
-    ops (287-294).
+  - 277-286 `type ReplayOp`: `reach`, `repo_copy`, `group`, `mcp`, `skill`, `export`, `source`,
+    `source_fields`, `follow`.
+  - 288-290 `canon`: the equality every guard uses. The model writes it as `=`.
+  - 292-351 `opsBetween`: one op per entry whose value differs between the commit's parent and the
+    commit (`opOf`). 311-326 a source both sides of the commit hold replays per field, and a pin
+    change replays either as a recorded follow move or as a deliberate `pin` and `follow` pair
+    (`deliberate`, `emitsFollow`). 342-349 an export replays per key, a removed key as null
+    (`exportOps`).
+  - 353-435 `applyOp`. 364-381 `reach`, `repo_copy` and `group` (`applyKeyed`). 382-393 `mcp` and
+    `skill`, where a removed definition only checks and the reach op that follows deletes the
+    entry (`applyDef`). 394-404 `export` (`applyExport`). 405-413 `source`, which leaves the pin
+    out of the comparison when the remote follows (`applySource`). 414-425 `source_fields`, which
+    guards every field but `pin` and `follow` (`applyFields`). 428-433 `follow` (`applyFollow`).
+  - 480-524 `planReplay`: each commit's ops read the remote policy as it stood before that commit
+    (`start`, line 513) and write into the running text (`applyOps`, `replay`); any refusal returns
+    null, and line 215 then builds nothing, so the branch stays where it was (`landed`).
 - src/policy/edit.ts
-  - 124-135 `canonicalTarget`, `canonical`, `ruleId`: the content-derived id.
-  - 239-262 `addRule`, `removeRule`: a rewrite is a removal of the current rule followed by an
-    addition of the rewritten one, and `removeRule` throws on an id that is absent.
+  - 242 `setReach`, 282 `setRepoCopy`, 307 `setGroup`, 319 `defineItem`, 441 `writeSource`,
+    468 `setExport`: each writes one entry and leaves every other entry's value as it was. The
+    model takes that as given (`setKey`).
 
 Assumptions:
-- One rule group, that is one verb and one canonical target, holding one item set. `merge` is the
-  group's item set after replay; `remote` is the remote file's item set for that group.
-- The modelled rule carries no explicit `id`. Its id is content-derived, so the pairing rule
-  (src/repo.ts:157-168) is what decides whether an edit replays as `rule_items` or as the lossy
-  `unrule`/`rule` pair. A rule with an explicit id is matched by that id and never paired; the
-  model does not distinguish the two, because both end in the same item algebra.
-- `applyOp` locates the current rule by id first, then by the pre-edit id the op carries (`oldId`,
-  the id the remote still holds for an id-less rule), and otherwise by the unique rule with the same
-  verb and canonical target (`same.length === 1`, src/repo.ts:199). The model assumes the group
-  holds one rule on the remote side, so that lookup succeeds and `merge` applies to the group's
-  current items whether the id matched or the fallback found them. When the id does not match and
-  more than one rule shares the op's verb and canonical target, production throws
-  (src/repo.ts:200-202) and `replayOwnCommits` turns that into a refused replay
-  (src/repo.ts:288-292): the device stays parked with a reported conflict and nothing is dropped.
-  That branch is outside the model, which covers only the located-rule case.
-- Items are unordered and duplicate-free: `applyOp` builds them with `new Set([...])`
-  (src/repo.ts:204). Lean core has no `Finset` and this Lake project has no Mathlib, so `ItemSet`
-  is a decidable predicate (`Item → Bool`) with union and difference defined in this file.
-  `ItemSet.toList` is the item list form, and `no_duplicates` proves that form lists each item
-  once.
-- Item identity is string equality. Production's `ruleId` hash is not modelled: the model never
-  computes an id, it only records that a content-derived id changes when the items change.
+- A policy table is a map from a key to an optional value (`Store`); `none` is an absent entry, and
+  for an export key it is the `null` of lines 344-348. Values are compared with `=`, standing for
+  `canon` and `sameReach`. `sameReach` compares the written form (`src/policy/reach.ts:315`), so two
+  reaches that mean the same and are written differently are different values here, as in the code.
+- One commit holds at most one op per key of one table, which is what `opsBetween` emits.
+- The tables are independent. The two places the code couples them are outside the model: a
+  removed source drops its own reach op (`wholeSource`, lines 310-317 and 336), and a removed
+  definition relies on the reach op that follows it (lines 293-294).
+- A source is its `pin`, its `follow` flag and the rest of its fields taken as one value (`Src`).
 
-Outside the model: explicit-id rules, several rules of one verb and target in one policy (replay
-refuses that case, src/repo.ts:200-202 and 288-292, rather than dropping the revocation), a
-changed verb or target (`opsBetween` throws, src/repo.ts:149, and replay refuses, 282-286),
-`target`/`mcp`/`skill`/`bundle`/`export` ops, the skill library (`libraryAt`) and item-name
-validation, parse errors, non-policy files, the order of ops inside a commit, and git mechanics
-(merge-base, changed-file preconditions, snapshot, tag backup, reset, commit). TOML formatting and
-`Doc`/`readRules` line splicing are out of scope: the model tracks item sets, not file text.
+Known gaps in the code, recorded and not proved away. Both were reproduced against `12174cf`
+through `pull` with two clones:
+- R1. `opsBetween` compares `mcp`, `skills`, `sources`, `groups`, `reach`, `repoCopy` and `exports`.
+  It never compares `policy.agents`, `policy.hook`, `dashboard` or `min_version`, so a commit that
+  edits only those yields no op. `enplace ignore mcp:x --agent a` writes `[agents.a.mcp] ignore`
+  (`src/commands/ignore.ts:31-32`). When that commit is replayed, the result is the remote text and
+  the ignore line is gone, with nothing reported. In the model this is
+  `remote_untouched_key_survives` read the other way: a key with no op keeps the remote's value.
+- R2. Lines 420-421 exempt `pin` and `follow` from the `was` guard, so a pin the local commit set on
+  purpose replaces a different pin the remote set on purpose, and nothing is reported. Every other
+  field refuses. `exempt_field_overwrites_remote_change` states what the code does; it is not a
+  claim that this is wanted.
+
+Outside the model: TOML text and comments, parse errors (`planReplay` refuses on them, lines
+505-519), `libraryAt` and `repoSkillsAt`, the non-policy files a commit carries, the rebase that
+runs first, and git mechanics, which `tla/ReplayTransaction.tla` covers.
 -/
 
 namespace PolicyReplay
 
-/-- A policy item id such as `mcp:one`. Only equality matters. -/
-abbrev Item := String
+variable {K V P R : Type} [DecidableEq K] [DecidableEq V] [DecidableEq P] [DecidableEq R]
 
-/-- One rule group's items. Production keeps an array and dedups it with `new Set([...])`
-(`src/repo.ts:204`), so the model uses a decidable predicate: no order, no duplicates. Lean core
-has no `Finset` and this Lake project has no Mathlib, so the two set operations the code uses are
-defined here. -/
-structure ItemSet where
-  mem : Item → Bool
+/-! ## One entry -/
 
-namespace ItemSet
+/-- A `ReplayOp` for one entry: its value before the local commit and after it; `none` is an
+absent entry (`src/repo.ts:277-286`). -/
+structure Op (V : Type) where
+  was : Option V
+  now : Option V
+deriving DecidableEq, Repr
 
-instance : Membership Item ItemSet := ⟨fun s i => s.mem i = true⟩
+/-- `opsBetween` for one key (`src/repo.ts:295-341`): an op only where the commit changed the entry. -/
+def opOf (before after : Option V) : Option (Op V) :=
+  if before = after then none else some ⟨before, after⟩
 
-/-- Set union, the `∪` of `[...new Set([...kept, ...added])]` (`src/repo.ts:204`). -/
-def union (s t : ItemSet) : ItemSet := ⟨fun i => s.mem i || t.mem i⟩
+/-- What `applyOp` does with one entry: return the text as it is, write a value, or throw. -/
+inductive Step (V : Type) where
+  | keep
+  | write (v : Option V)
+  | refuse
+deriving DecidableEq, Repr
 
-/-- Set difference, the `filter (i => !removed.includes i)` of `src/repo.ts:204`. -/
-def diff (s t : ItemSet) : ItemSet := ⟨fun i => s.mem i && !t.mem i⟩
+/-- The guard every case of `applyOp` shares (`src/repo.ts:364-381`): the remote already holds the
+local value, the remote changed the entry too, or the local value lands. `exempt` is the
+`key !== "pin" && key !== "follow"` test of line 421, which skips the second check. -/
+def applyField (exempt : Bool) (start : Option V) (op : Op V) : Step V :=
+  if start = op.now then .keep
+  else if !exempt && decide (start ≠ op.was) then .refuse
+  else .write op.now
 
-/-- Set intersection, used only to decide whether two deltas touch a common item. -/
-def inter (s t : ItemSet) : ItemSet := ⟨fun i => s.mem i && t.mem i⟩
+/-- The `reach`, `repo_copy` and `group` cases (`src/repo.ts:364-381`). -/
+def applyKeyed (start : Option V) (op : Op V) : Step V := applyField false start op
 
-/-- An item set from a list of items, used for the concrete vectors. -/
-def ofList (l : List Item) : ItemSet := ⟨fun i => l.elem i⟩
+/-- The entry's value after a step that did not refuse. -/
+def Step.after (start : Option V) : Step V → Option V
+  | .keep => start
+  | .write v => v
+  | .refuse => start
 
-/-- The item list form over `all`: production's `items` array (`src/repo.ts:204-206`). -/
-def toList (all : List Item) (s : ItemSet) : List Item := all.filter s.mem
+/-- An entry only the local commit changed takes the local value. -/
+theorem local_change_lands (start : Option V) (op : Op V)
+    (h : start = op.was) (hne : op.was ≠ op.now) :
+    applyKeyed start op = .write op.now := by
+  subst h
+  simp [applyKeyed, applyField, hne]
 
-instance : Union ItemSet := ⟨union⟩
+/-- An entry both sides changed the same way is left alone. -/
+theorem same_change_is_noop (start : Option V) (op : Op V) (h : start = op.now) :
+    applyKeyed start op = .keep := by
+  simp [applyKeyed, applyField, h]
 
-instance : SDiff ItemSet := ⟨diff⟩
+/-- An entry both sides changed differently refuses. -/
+theorem both_changed_refuses (start : Option V) (op : Op V)
+    (h1 : start ≠ op.was) (h2 : start ≠ op.now) :
+    applyKeyed start op = .refuse := by
+  simp [applyKeyed, applyField, h1, h2]
 
-instance : Inter ItemSet := ⟨inter⟩
+/-- Replaying an op on its own result changes nothing. -/
+theorem replay_idempotent (start : Option V) (op : Op V) (h : applyKeyed start op ≠ .refuse) :
+    applyKeyed ((applyKeyed start op).after start) op = .keep := by
+  unfold applyKeyed applyField at *
+  by_cases h1 : start = op.now
+  · simp [h1, Step.after]
+  · by_cases h2 : start = op.was
+    · subst h2
+      simp [h1, Step.after]
+    · simp [h1, h2] at h
 
-instance : EmptyCollection ItemSet := ⟨⟨fun _ => false⟩⟩
+/-! ## One table -/
 
-theorem mem_union {s t : ItemSet} {i : Item} : i ∈ (s ∪ t) ↔ i ∈ s ∨ i ∈ t := by
-  show (s ∪ t).mem i = true ↔ s.mem i = true ∨ t.mem i = true
-  rw [show (s ∪ t).mem i = (s.mem i || t.mem i) from rfl, Bool.or_eq_true]
+/-- One policy table: a key's value, `none` where the table has no such entry. -/
+abbrev Store (K V : Type) := K → Option V
 
-theorem mem_diff {s t : ItemSet} {i : Item} : i ∈ (s \ t) ↔ i ∈ s ∧ i ∉ t := by
-  show (s \ t).mem i = true ↔ s.mem i = true ∧ ¬(t.mem i = true)
-  rw [show (s \ t).mem i = (s.mem i && !t.mem i) from rfl, Bool.and_eq_true]
-  simp
+/-- The single-entry writers of `src/policy/edit.ts`: one key changes, every other key stays. -/
+def setKey (s : Store K V) (k : K) (v : Option V) : Store K V :=
+  fun j => if j = k then v else s j
 
-@[simp] theorem not_mem_empty (i : Item) : i ∉ (∅ : ItemSet) := by
-  show ¬((∅ : ItemSet).mem i = true)
-  rw [show (∅ : ItemSet).mem i = false from rfl]
-  simp
+/-- A replay result: the new table, or the `throw` that `planReplay` turns into null. -/
+inductive Res (α : Type) where
+  | ok (v : α)
+  | refused
 
-theorem ext {s t : ItemSet} (h : ∀ i, i ∈ s ↔ i ∈ t) : s = t := by
-  obtain ⟨m⟩ := s
-  obtain ⟨t⟩ := t
-  have hm : m = t := by
-    funext i
-    have hi := h i
-    simp only [Membership.mem] at hi
-    cases hm : m i <;> cases ht : t i <;> simp_all
-  rw [hm]
+/-- One commit's ops on one table (`src/repo.ts:513-520`): every op reads `start`, the remote policy
+before this commit's ops, and writes into the running text. -/
+def applyOps (exempt : K → Bool) (start : Store K V) : List (K × Op V) → Store K V → Res (Store K V)
+  | [], text => .ok text
+  | (k, op) :: rest, text =>
+    match applyField (exempt k) (start k) op with
+    | .refuse => .refused
+    | .keep => applyOps exempt start rest text
+    | .write v => applyOps exempt start rest (setKey text k v)
 
-end ItemSet
+/-- The commits in order (`src/repo.ts:499-521`): each starts from the text the previous one left. -/
+def replay (exempt : K → Bool) : List (List (K × Op V)) → Store K V → Res (Store K V)
+  | [], text => .ok text
+  | c :: cs, text =>
+    match applyOps exempt text c text with
+    | .refused => .refused
+    | .ok t => replay exempt cs t
 
-/-- `ReplayOp`'s `rule_items` payload (`src/repo.ts:122`, built at `src/repo.ts:141-142`). -/
-structure Delta where
-  removed : ItemSet
-  added : ItemSet
+/-- What the branch holds afterwards (`src/repo.ts:215-217`): the replayed text, or the remote's own
+text when the replay refused and nothing was built. -/
+def landed (exempt : K → Bool) (remote : Store K V) (commits : List (List (K × Op V))) : Store K V :=
+  match replay exempt commits remote with
+  | .ok t => t
+  | .refused => remote
 
-/-- The items a delta touches; an item outside it is unaffected by the delta. -/
-def Delta.touch (d : Delta) : ItemSet := d.removed ∪ d.added
+/-- A key no op names keeps the value it had: the remote's other entries survive a replay. -/
+theorem remote_untouched_key_survives (exempt : K → Bool) (start : Store K V)
+    (ops : List (K × Op V)) (text t : Store K V) (k : K)
+    (h : applyOps exempt start ops text = .ok t) (hk : ∀ kop ∈ ops, kop.1 ≠ k) :
+    t k = text k := by
+  induction ops generalizing text with
+  | nil =>
+    simp only [applyOps, Res.ok.injEq] at h
+    rw [← h]
+  | cons kop rest ih =>
+    obtain ⟨j, op⟩ := kop
+    have hj : j ≠ k := hk (j, op) List.mem_cons_self
+    have hrest : ∀ kop ∈ rest, kop.1 ≠ k := fun kop hm => hk kop (List.mem_cons_of_mem _ hm)
+    simp only [applyOps] at h
+    split at h
+    · cases h
+    · exact ih text h hrest
+    · rw [ih _ h hrest]
+      simp [setKey, Ne.symm hj]
 
-/-- The `rule_items` case of `applyOp` (`src/repo.ts:195-207`):
-`items = [...new Set([...current.items.filter (i => !removed.includes i), ...added])]`
-(src/repo.ts:204). The case has already located the current rule, by id or as the only rule of
-its verb and target (src/repo.ts:199); an ambiguous group is refused before this point
-(src/repo.ts:200-202). -/
-def merge (remote : ItemSet) (d : Delta) : ItemSet := (remote \ d.removed) ∪ d.added
+/-- Ops on different keys land the same way in either order. -/
+theorem distinct_keys_commute (exempt : K → Bool) (start : Store K V) (a b : K × Op V)
+    (text : Store K V) (hk : a.1 ≠ b.1) :
+    applyOps exempt start [a, b] text = applyOps exempt start [b, a] text := by
+  obtain ⟨ka, oa⟩ := a
+  obtain ⟨kb, ob⟩ := b
+  have hk' : ka ≠ kb := hk
+  have hset : ∀ va vb : Option V,
+      setKey (setKey text ka va) kb vb = setKey (setKey text kb vb) ka va := by
+    intro va vb
+    funext j
+    simp only [setKey]
+    by_cases h1 : j = ka <;> by_cases h2 : j = kb <;> simp_all
+  simp only [applyOps]
+  cases applyField (exempt ka) (start ka) oa <;> cases applyField (exempt kb) (start kb) ob <;>
+    simp [hset]
 
-theorem revocation_is_kept (remote : ItemSet) (d : Delta) (i : Item)
-    (hremoved : i ∈ d.removed) (hadded : i ∉ d.added) : i ∉ merge remote d := by
-  simp only [merge, ItemSet.mem_union, ItemSet.mem_diff]
-  simp_all
+/-- One entry both sides changed differently refuses the whole replay, and the branch keeps the
+remote's text: no other op of that commit, and no later commit, lands. -/
+theorem refusal_changes_nothing (exempt : K → Bool) (remote : Store K V) (c : List (K × Op V))
+    (cs : List (List (K × Op V))) (k : K) (op : Op V)
+    (hmem : (k, op) ∈ c) (hex : exempt k = false)
+    (h1 : remote k ≠ op.was) (h2 : remote k ≠ op.now) :
+    landed exempt remote (c :: cs) = remote := by
+  have aux : ∀ text, applyOps exempt remote c text = .refused := by
+    induction c with
+    | nil => simp at hmem
+    | cons kop rest ih =>
+      intro text
+      obtain ⟨j, o⟩ := kop
+      simp only [applyOps]
+      rcases List.mem_cons.mp hmem with heq | hin
+      · cases heq
+        simp [applyField, hex, h1, h2]
+      · split <;> simp [ih hin]
+  simp [landed, replay, aux]
 
-theorem remote_survives (remote : ItemSet) (d : Delta) (i : Item)
-    (hremote : i ∈ remote) (hremoved : i ∉ d.removed) : i ∈ merge remote d := by
-  simp only [merge, ItemSet.mem_union, ItemSet.mem_diff]
-  simp_all
+/-! ## Definitions (`mcp`, `skill`) -/
 
-theorem local_additions_kept (remote : ItemSet) (d : Delta) (i : Item)
-    (hadded : i ∈ d.added) : i ∈ merge remote d := by
-  simp only [merge, ItemSet.mem_union]
-  simp_all
+/-- The `mcp` and `skill` cases (`src/repo.ts:382-393`): the guard of `applyKeyed`, and then
+`op.def ? defineItem(...) : text`, so a removed definition is checked and not written. -/
+def applyDef (start : Option V) (op : Op V) : Step V :=
+  match applyKeyed start op with
+  | .write none => .keep
+  | s => s
 
-theorem merge_idempotent (remote : ItemSet) (d : Delta) :
-    merge (merge remote d) d = merge remote d := by
-  apply ItemSet.ext
-  intro i
-  simp only [merge, ItemSet.mem_union, ItemSet.mem_diff]
-  by_cases hr : i ∈ remote <;> by_cases hd : i ∈ d.removed <;> by_cases ha : i ∈ d.added <;> simp [*]
+/-- A local definition edit lands on a definition the remote left alone. -/
+theorem definition_edit_lands (start : Option V) (op : Op V) (v : V)
+    (h : start = op.was) (hn : op.now = some v) (hne : op.was ≠ some v) :
+    applyDef start op = .write (some v) := by
+  subst h
+  simp [applyDef, applyKeyed, applyField, hn, hne]
 
-theorem disjoint_deltas_commute (remote : ItemSet) (d₁ d₂ : Delta)
-    (hdisjoint : ∀ i, i ∈ d₁.touch → i ∈ d₂.touch → False) :
-    merge (merge remote d₁) d₂ = merge (merge remote d₂) d₁ := by
-  apply ItemSet.ext
-  intro i
-  have h := hdisjoint i
-  simp only [Delta.touch, ItemSet.mem_union] at h
-  simp only [merge, ItemSet.mem_union, ItemSet.mem_diff]
-  by_cases h1r : i ∈ d₁.removed <;> by_cases h1a : i ∈ d₁.added <;>
-    by_cases h2r : i ∈ d₂.removed <;> by_cases h2a : i ∈ d₂.added <;> simp_all
+/-- A local definition removal writes nothing itself; the reach op that follows deletes the entry. -/
+theorem definition_removal_is_check_only (start : Option V) (op : Op V)
+    (h : start = op.was) (hn : op.now = none) :
+    applyDef start op = .keep := by
+  subst h
+  by_cases h0 : op.was = none <;> simp [applyDef, applyKeyed, applyField, hn, h0]
 
-/-- The item list form of a merged group, which `applyOp` writes back as the rule's items. -/
-def mergeList (all : List Item) (remote : ItemSet) (d : Delta) : List Item :=
-  (merge remote d).toList all
+/-- A definition both sides changed differently refuses, a local removal included. -/
+theorem definition_conflict_refuses (start : Option V) (op : Op V)
+    (h1 : start ≠ op.was) (h2 : start ≠ op.now) :
+    applyDef start op = .refuse := by
+  simp [applyDef, applyKeyed, applyField, h1, h2]
 
-theorem no_duplicates (all : List Item) (remote : ItemSet) (d : Delta)
-    (hall : all.Nodup) : (mergeList all remote d).Nodup := by
-  unfold mergeList ItemSet.toList
-  exact (List.filter_sublist (p := fun i => (merge remote d).mem i)).nodup hall
+/-! ## Exports -/
 
-/-- The decomposition `opsBetween` produced before the pairing rule: an id-less item edit reads as
-`unrule` of the old content-derived id (`src/repo.ts:170`) plus `rule` of the new content
-(`src/repo.ts:169`). `applyOp`'s `unrule` removes only a rule whose id is present
-(`src/repo.ts:194`), so against a remote whose id changed the removal is a no-op. -/
-def unpairedDelta (d : Delta) : Delta := ⟨∅, d.added⟩
+/-- An unchanged entry has no op. -/
+theorem unchanged_entry_has_no_op (v : Option V) : opOf v v = none := by
+  simp [opOf]
 
-/-- The pre-fix replay of one group: the remote keeps its items and the new rule's items are
-added (`applyOp`'s `rule` case, `src/repo.ts:193`). -/
-def fallbackMerge (remote : ItemSet) (d : Delta) : ItemSet := merge remote (unpairedDelta d)
+/-- A changed entry's op carries the value before the commit and the value after it. -/
+theorem changed_entry_op_records_both_sides (before after : Option V) (h : before ≠ after) :
+    opOf before after = some ⟨before, after⟩ := by
+  simp [opOf, h]
 
-theorem fallback_refuted (remote : ItemSet) (d : Delta) (i : Item)
-    (hremote : i ∈ remote) (hremoved : i ∈ d.removed) (hadded : i ∉ d.added) :
-    i ∈ fallbackMerge remote d ∧ i ∉ merge remote d := by
-  refine ⟨?_, revocation_is_kept remote d i hremoved hadded⟩
-  simp only [fallbackMerge, unpairedDelta, merge, ItemSet.mem_union, ItemSet.mem_diff,
-    ItemSet.not_mem_empty]
-  simp_all
+/-- The `export` op of one repo (`src/repo.ts:344-349`): the keys whose mode the commit changed, each
+with its previous value, a removed key as `none`. -/
+def exportOps (keys : List K) (before after : Store K V) : List (K × Op V) :=
+  keys.filterMap fun k => (opOf (before k) (after k)).map fun op => (k, op)
 
-/-- The pairing rule (`src/repo.ts:157-168`): `opsBetween` emits `rule_items` only when the group
-leaves exactly one id-less candidate on each side. Otherwise the edit degrades to the unpaired
-`rule`/`unrule` pair. -/
-def decompose (beforeCandidates afterCandidates : Nat) (d : Delta) : Delta :=
-  if beforeCandidates = 1 ∧ afterCandidates = 1 then d else unpairedDelta d
+/-- The `export` case (`src/repo.ts:394-404`): each key is guarded on its own, and the changed keys
+are merged over the remote's export table. -/
+def applyExport (current : Store K V) (ops : List (K × Op V)) : Res (Store K V) :=
+  applyOps (fun _ => false) current ops current
 
-/-- One commit's replay onto the remote group. -/
-def replayGroup (beforeCandidates afterCandidates : Nat) (remote : ItemSet) (d : Delta) : ItemSet :=
-  merge remote (decompose beforeCandidates afterCandidates d)
+omit [DecidableEq K] in
+/-- A key the local commit removed replays as a null guarded by its previous value. -/
+theorem export_removed_key_replays_as_null (keys : List K) (before after : Store K V) (k : K) (m : V)
+    (hk : k ∈ keys) (hb : before k = some m) (ha : after k = none) :
+    (k, (⟨some m, none⟩ : Op V)) ∈ exportOps keys before after := by
+  simp only [exportOps, List.mem_filterMap]
+  exact ⟨k, hk, by simp [opOf, hb, ha]⟩
 
-theorem pairing_preserves_revocation (remote : ItemSet) (d : Delta) (i : Item)
-    (hremoved : i ∈ d.removed) (hadded : i ∉ d.added) : i ∉ replayGroup 1 1 remote d := by
-  simpa [replayGroup, decompose] using revocation_is_kept remote d i hremoved hadded
+/-- A null lands as a removal where the remote still holds the previous value. -/
+theorem export_removal_lands (current : Store K V) (k : K) (m : V) (h : current k = some m) :
+    applyExport current [(k, ⟨some m, none⟩)] = .ok (setKey current k none) := by
+  simp [applyExport, applyOps, applyField, h]
 
-theorem pairing_required (remote : ItemSet) (d : Delta) (i : Item)
-    (beforeCandidates afterCandidates : Nat) (hremote : i ∈ remote) (hadded : i ∉ d.added)
-    (hunpaired : beforeCandidates ≠ 1 ∨ afterCandidates ≠ 1) :
-    i ∈ replayGroup beforeCandidates afterCandidates remote d := by
-  have hsingle : ¬(beforeCandidates = 1 ∧ afterCandidates = 1) := by omega
-  have hdecomp : decompose beforeCandidates afterCandidates d = unpairedDelta d := by
-    unfold decompose
-    rw [ite_eq_right hsingle]
-  rw [replayGroup, hdecomp]
-  show i ∈ merge remote ⟨∅, d.added⟩
-  simp only [merge, ItemSet.mem_union, ItemSet.mem_diff, ItemSet.not_mem_empty]
-  simp_all
+/-- A key the local commit did not change keeps the remote's value, whatever the remote did to it. -/
+theorem export_unchanged_key_survives (current : Store K V) (keys : List K) (before after : Store K V)
+    (t : Store K V) (k : K)
+    (h : applyExport current (exportOps keys before after) = .ok t) (hk : before k = after k) :
+    t k = current k := by
+  unfold applyExport at h
+  refine remote_untouched_key_survives _ current _ current t k h ?_
+  intro kop hm
+  simp only [exportOps, List.mem_filterMap] at hm
+  obtain ⟨j, -, hj⟩ := hm
+  unfold opOf at hj
+  by_cases hbj : before j = after j
+  · simp [hbj] at hj
+  · simp only [hbj, ite_false, Option.map_some, Option.some.injEq] at hj
+    subst hj
+    intro heq
+    have hjk : j = k := heq
+    subst hjk
+    exact hbj hk
+
+/-! ## Sources -/
+
+/-- A source's fields: the pin, the follow flag, and every other field as one value. -/
+structure Src (P R : Type) where
+  pin : P
+  follow : Bool
+  rest : R
+deriving DecidableEq, Repr
+
+/-- `current?.follow` (`src/repo.ts:409`). -/
+def remoteFollows (cur : Option (Src P R)) : Bool :=
+  match cur with
+  | some s => s.follow
+  | none => false
+
+/-- `cmp` (`src/repo.ts:409`): a followed source's pin moves on its own, so it stays out of the
+comparison; `none` in the first place is the `pin: null`. -/
+def cmpForm (follows : Bool) (d : Option (Src P R)) : Option (Option P × Bool × R) :=
+  d.map fun s => (if follows then none else some s.pin, s.follow, s.rest)
+
+/-- The `source` case (`src/repo.ts:405-413`), for a source the local commit added or removed. -/
+def applySource (cur : Option (Src P R)) (op : Op (Src P R)) : Step (Src P R) :=
+  if cmpForm (remoteFollows cur) cur = cmpForm (remoteFollows cur) op.now then .keep
+  else if cmpForm (remoteFollows cur) cur ≠ cmpForm (remoteFollows cur) op.was then .refuse
+  else .write op.now
+
+/-- Where the remote does not follow, a source replays as any other entry, pin included. -/
+theorem source_unfollowed_is_keyed (cur : Option (Src P R)) (op : Op (Src P R))
+    (h : remoteFollows cur = false) :
+    applySource cur op = applyKeyed cur op := by
+  have inj : ∀ a b : Option (Src P R), cmpForm false a = cmpForm false b ↔ a = b := by
+    intro a b
+    cases a with
+    | none => cases b <;> simp [cmpForm]
+    | some x =>
+      cases b with
+      | none => simp [cmpForm]
+      | some y =>
+        cases x
+        cases y
+        simp [cmpForm]
+  simp [applySource, applyKeyed, applyField, h, inj]
+
+/-- A local removal lands on a followed source whose pin the remote moved and nothing else. -/
+theorem source_removal_lands_over_moved_pin (s w : Src P R)
+    (hs : s.follow = true) (hw : w.follow = true) (hr : w.rest = s.rest) :
+    applySource (some s) ⟨some w, none⟩ = .write none := by
+  simp [applySource, remoteFollows, cmpForm, hs, hw, hr]
+
+/-- A local removal refuses where the remote changed another field of the followed source. -/
+theorem source_followed_refuses_other_change (s w : Src P R)
+    (hs : s.follow = true) (hr : s.rest ≠ w.rest) :
+    applySource (some s) ⟨some w, none⟩ = .refuse := by
+  simp [applySource, remoteFollows, cmpForm, hs, hr]
+
+/-- The `source_fields` case (`src/repo.ts:414-425`): a source the remote removed refuses; otherwise
+each changed field is guarded, except the ones `exempt` names. The fields are read from the running
+text and the changed ones are merged over them. -/
+def applyFields (exempt : K → Bool) (cur : Option (Store K V)) (ops : List (K × Op V)) :
+    Res (Store K V) :=
+  match cur with
+  | none => .refused
+  | some c => applyOps exempt c ops c
+
+/-- A field edit refuses where the remote removed the source. -/
+theorem fields_refuse_a_removed_source (exempt : K → Bool) (ops : List (K × Op V)) :
+    applyFields exempt (none : Option (Store K V)) ops = .refused := rfl
+
+/-- R2, as the code is: an exempt field (`pin`, `follow`) takes the local value over whatever the
+remote holds, with no refusal, where `both_changed_refuses` would refuse any other field. -/
+theorem exempt_field_overwrites_remote_change (start : Option V) (op : Op V) (h : start ≠ op.now) :
+    applyField true start op = .write op.now := by
+  simp [applyField, h]
+
+/-- `deliberate` (`src/repo.ts:323`): the commit changed `follow`, or changed `pin` with no recorded
+follow move from the old pin to the new one. -/
+def deliberate (pinChanged followChanged hasMove : Bool) : Bool :=
+  followChanged || (pinChanged && !hasMove)
+
+/-- Line 324: a recorded move replays as a `follow` op unless the change was deliberate. -/
+def emitsFollow (pinChanged followChanged hasMove : Bool) : Bool :=
+  hasMove && !deliberate pinChanged followChanged hasMove
+
+/-- A pin that moved by a recorded follow move, with `follow` untouched, replays as that move and
+puts neither `pin` nor `follow` among the field ops. -/
+theorem recorded_move_replays_as_follow :
+    emitsFollow true false true = true ∧ deliberate true false true = false := by
+  simp [emitsFollow, deliberate]
+
+/-- A commit that changed `follow` replays `pin` and `follow` as fields, and never as a move. -/
+theorem follow_change_is_deliberate (pinChanged hasMove : Bool) :
+    deliberate pinChanged true hasMove = true ∧ emitsFollow pinChanged true hasMove = false := by
+  simp [emitsFollow, deliberate]
+
+/-- The `follow` case (`src/repo.ts:428-433`): the move lands only where the remote still follows
+from the pin the move started at. The flag is `kept.push(op.move)`. -/
+def applyFollow (cur : Option (Src P R)) (from_ to : P) : Option (Src P R) × Bool :=
+  match cur with
+  | none => (none, false)
+  | some s =>
+    if s.follow && decide (s.pin = from_) then (some { s with pin := to }, true) else (some s, false)
+
+omit [DecidableEq R] in
+/-- A follow move lands where the remote still follows from the same pin. -/
+theorem follow_lands_from_same_pin (s : Src P R) (from_ to : P)
+    (hf : s.follow = true) (hp : s.pin = from_) :
+    applyFollow (some s) from_ to = (some { s with pin := to }, true) := by
+  simp [applyFollow, hf, hp]
+
+omit [DecidableEq R] in
+/-- Elsewhere the remote's source stands as it is and the move is not kept. -/
+theorem follow_stale_is_noop (s : Src P R) (from_ to : P)
+    (h : s.follow = false ∨ s.pin ≠ from_) :
+    applyFollow (some s) from_ to = (some s, false) := by
+  rcases h with h | h <;> simp [applyFollow, h]
 
 /-! ## Bounded exhaustive check
 
-Every merge law below holds per item, so the bound enumerates every subset of a three-item
-universe as remote, removed and added: 8 × 8 × 8 = 512 inputs. That includes the boundary cases
-the code meets in practice: empty remote, empty delta, a delta that touches every item, and a
-delta that touches none. `badMerges` and `badCommutes` print the offending inputs and their
-`#guard`s fail the build while any exist; `reachChecks` shows the bound reaches the shapes the
-laws depend on. -/
+`applyKeyed` against a second wording of the rule, over every start, `was` and `now` drawn from an
+absent entry and three values: 64 inputs. -/
 
-/-- The item ids the bounded check quantifies over. -/
-def boundItems : List Item := ["one", "two", "three"]
+def boundVals : List (Option Nat) := [none, some 0, some 1, some 2]
 
-/-- Every subset of `l` as an item set; `2 ^ l.length` entries. -/
-def subsets : List Item → List ItemSet
-  | [] => [∅]
-  | i :: rest =>
-    let prev := subsets rest
-    prev ++ prev.map fun s => ⟨fun x => (x == i) || s.mem x⟩
+/-- Inputs where `applyKeyed` is not: keep when the remote holds the local value, else write when
+the remote still holds the previous value, else refuse. -/
+def badSteps : List (Option Nat × Option Nat × Option Nat) :=
+  boundVals.flatMap fun s => boundVals.flatMap fun w => boundVals.filterMap fun n =>
+    let want : Step Nat := if s = n then .keep else if s = w then .write n else .refuse
+    if applyKeyed s ⟨w, n⟩ = want then none else some (s, w, n)
 
-def boundSets : List ItemSet := subsets boundItems
+#eval badSteps
+#guard badSteps.isEmpty
+#guard boundVals.length ^ 3 == 64
+-- The bound reaches all three outcomes.
+#guard applyKeyed (some 0) ⟨some 0, some 1⟩ = Step.write (some 1)
+#guard applyKeyed (some 1) ⟨some 0, some 1⟩ = Step.keep
+#guard applyKeyed (some 2) ⟨some 0, some 1⟩ = Step.refuse
 
-def boundDeltas : List Delta :=
-  boundSets.flatMap fun removed => boundSets.map fun added => ⟨removed, added⟩
+/-! ## Vectors
 
-def boundInputs : List (ItemSet × Delta) :=
-  boundSets.flatMap fun remote => boundDeltas.map fun d => (remote, d)
+The cases of `tests/replay-entries.test.ts`, `tests/c4-replay-ops.test.ts` and
+`tests/sources/follow-replay.test.ts`, with entry values as strings. -/
 
-/-- Bounded delta pairs that touch no common item. -/
-def boundDisjoint : List (Delta × Delta) :=
-  boundDeltas.flatMap fun d₁ =>
-    boundDeltas.filterMap fun d₂ =>
-      if ((d₁.touch ∩ d₂.touch).toList boundItems).isEmpty then some (d₁, d₂) else none
+def noExempt : String → Bool := fun _ => false
 
-def boundCommutes : List (ItemSet × Delta × Delta) :=
-  boundSets.flatMap fun remote => boundDisjoint.map fun (d₁, d₂) => (remote, d₁, d₂)
+/-- A table from its entries. -/
+def table (es : List (String × String)) : Store String String := fun k => es.lookup k
 
-/-- Inputs where one merge breaks a required law: a revoked item survives, a remote item or a
-local addition is lost, the item list form repeats an item, or a second merge changes the result. -/
-def badMerges : List (ItemSet × Delta) :=
-  boundInputs.filter fun (remote, d) =>
-    let m := merge remote d
-    let out := m.toList boundItems
-    ((d.removed \ d.added).toList boundItems).any m.mem
-      || ((remote \ d.removed).toList boundItems).any fun i => !m.mem i
-      || (d.added.toList boundItems).any fun i => !m.mem i
-      || out.eraseDups.length != out.length
-      || out != (merge m d).toList boundItems
+/-- The table after the commits, read back at the named keys. -/
+def readBack (remote : Store String String) (commits : List (List (String × Op String)))
+    (keys : List String) : List (Option String) :=
+  keys.map (landed noExempt remote commits)
 
-/-- Inputs where two deltas that touch no common item do not commute. -/
-def badCommutes : List (ItemSet × Delta × Delta) :=
-  boundCommutes.filter fun (remote, d₁, d₂) =>
-    (merge (merge remote d₁) d₂).toList boundItems != (merge (merge remote d₂) d₁).toList boundItems
+-- "replay composes edits to different entries": the remote revoked one, the local commit denied two.
+#guard readBack (table [("two", "all")]) [[("two", ⟨some "all", some "nowhere"⟩)]] ["one", "two"]
+  == [none, some "nowhere"]
+-- "replay adds a new entry beside the remote's".
+#guard readBack (table [("one", "nowhere")]) [[("two", ⟨none, some "claude"⟩)]] ["one", "two"]
+  == [some "nowhere", some "claude"]
+-- "an entry both sides changed parks the device and leaves both files as they are".
+#guard readBack (table [("one", "theirs"), ("two", "all")])
+    [[("two", ⟨some "all", some "nowhere"⟩), ("one", ⟨some "all", some "mine"⟩)]] ["one", "two"]
+  == [some "theirs", some "all"]
+-- A refusal in a later commit drops the earlier commit's change too.
+#guard readBack (table [("one", "theirs"), ("two", "all")])
+    [[("two", ⟨some "all", some "nowhere"⟩)], [("one", ⟨some "all", some "mine"⟩)]] ["one", "two"]
+  == [some "theirs", some "all"]
+-- Both sides made the same change: nothing to write, nothing refused.
+#guard readBack (table [("one", "nowhere")]) [[("one", ⟨some "all", some "nowhere"⟩)]] ["one"]
+  == [some "nowhere"]
+-- A second commit reads what the first one left.
+#guard readBack (table [("one", "all")])
+    [[("one", ⟨some "all", some "claude"⟩)], [("one", ⟨some "claude", some "nowhere"⟩)]] ["one"]
+  == [some "nowhere"]
 
-#eval badMerges.map fun (remote, d) =>
-  (remote.toList boundItems, d.removed.toList boundItems, d.added.toList boundItems)
-#guard badMerges.isEmpty
-#eval badCommutes.map fun (remote, d₁, d₂) =>
-  (remote.toList boundItems, d₁.removed.toList boundItems, d₁.added.toList boundItems,
-    d₂.removed.toList boundItems, d₂.added.toList boundItems)
-#guard badCommutes.isEmpty
+-- "keeps a local mcp removal": the definition op only checks.
+#guard applyDef (some "ctx") ⟨some "ctx", none⟩ = Step.keep
+-- "refuses instead of overwriting a remote change to the same definition".
+#guard applyDef (some "ctx --theirs") ⟨some "ctx", some "ctx --mine"⟩ = Step.refuse
+-- "refuses a local removal when the remote changed the definition".
+#guard applyDef (some "ctx --theirs") ⟨some "ctx", none⟩ = Step.refuse
 
-/-- The bound reaches the shapes the laws depend on: all 8 subsets, a revoked remote item, a
-remote item the delta leaves alone, an added item the remote lacks, and disjoint delta pairs. -/
-def reachChecks : List Bool :=
-  [ boundDeltas.length == 64,
-    boundInputs.length == 512,
-    boundInputs.any fun (remote, d) => ((d.removed \ d.added).toList boundItems).any remote.mem,
-    boundInputs.any fun (remote, d) => ((remote \ d.removed).toList boundItems).any remote.mem,
-    boundInputs.any fun (remote, d) => (d.added.toList boundItems).any fun i => !remote.mem i,
-    !boundDisjoint.isEmpty ]
+/-- An export table after one local commit, read back at the named keys; `none` for a refusal. -/
+def exportBack (current before after : List (String × String)) (keys : List String) :
+    Option (List (Option String)) :=
+  match applyExport (table current) (exportOps keys (table before) (table after)) with
+  | .ok t => some (keys.map t)
+  | .refused => none
 
-#guard reachChecks.all id
+-- The local commit removed `a`; the remote added `c`. Both land.
+#guard exportBack [("a", "link"), ("b", "copy"), ("c", "link")] [("a", "link"), ("b", "copy")]
+    [("b", "copy")] ["a", "b", "c"] == some [none, some "copy", some "link"]
+-- The local commit removed `a`; the remote changed its mode. The removal refuses.
+#guard exportBack [("a", "copy")] [("a", "link")] [] ["a"] == none
+-- Both sides removed `a`.
+#guard exportBack [] [("a", "link")] [] ["a"] == some [none]
 
-/-! ## Differential vectors
+def followed (pin : Nat) (rest : String := "lib") : Src Nat String := ⟨pin, true, rest⟩
+def unfollowed (pin : Nat) (rest : String := "lib") : Src Nat String := ⟨pin, false, rest⟩
 
-`deltaOf` is `opsBetween`'s `itemOps` delta (`src/repo.ts:141-142`) for one group: the local
-commit went from `before` to `after`, the remote holds `remote`. -/
+-- "keeps a local source removal when the remote only moved the pin of a followed source".
+#guard applySource (some (followed 2)) ⟨some (followed 1), none⟩ = Step.write none
+-- "refuses a local source removal when the remote only moved the pin of a source that is not followed".
+#guard applySource (some (unfollowed 2)) ⟨some (unfollowed 1), none⟩ = Step.refuse
+-- "refuses a local source removal when the remote changed the source".
+#guard applySource (some (unfollowed 1 "theirs")) ⟨some (unfollowed 1), none⟩ = Step.refuse
+-- "refuses a source both sides added with different definitions".
+#guard applySource (some (unfollowed 1 "theirs")) ⟨none, some (unfollowed 1 "mine")⟩ = Step.refuse
 
-/-- The items of one rule group, as production reports them (`Rule.items`). -/
-def group (l : List Item) : ItemSet := ItemSet.ofList l
+/-- A source's fields as a table, for the `source_fields` vectors. -/
+def pinOrFollow : String → Bool := fun k => k == "pin" || k == "follow"
 
-/-- `opsBetween`'s `itemOps` delta (`src/repo.ts:141-142`): added = after minus before,
-removed = before minus after. -/
-def deltaOf (before after : ItemSet) : Delta := ⟨before \ after, after \ before⟩
+def fieldsBack (cur : Option (List (String × String))) (ops : List (String × Op String))
+    (keys : List String) : Option (List (Option String)) :=
+  match applyFields pinOrFollow (cur.map table) ops with
+  | .ok t => some (keys.map t)
+  | .refused => none
 
-/-- One differential row: remote items, the local commit's before/after items, the delta
-`opsBetween` emits, and the merged items `applyOp` writes. -/
-def row (remote before after : List Item) : String :=
-  let r := group remote
-  let b := group before
-  let a := group after
-  let d := deltaOf b a
-  let fmt := fun (s : ItemSet) => (s.toList boundItems).toString
-  s!"remote={fmt r} before={fmt b} after={fmt a} removed={fmt d.removed} added={fmt d.added} merged={fmt (merge r d)}"
+-- "refuses a local source edit when the remote removed the source".
+#guard fieldsBack none [("repo", ⟨some "lib", some "lib-mine"⟩)] ["repo"] == none
+-- A field the remote changed too refuses.
+#guard fieldsBack (some [("ref", "theirs"), ("pin", "a")]) [("ref", ⟨some "main", some "mine"⟩)]
+    ["ref"] == none
+-- R2: a pin both sides set on purpose takes the local value.
+#guard fieldsBack (some [("ref", "main"), ("pin", "b")]) [("pin", ⟨some "a", some "c"⟩)]
+    ["ref", "pin"] == some [some "main", some "c"]
 
-/-- The merged item list form of one row. -/
-def mergedItems (remote before after : List Item) : List Item :=
-  (merge (group remote) (deltaOf (group before) (group after))).toList boundItems
-
-#eval do
-  IO.println (row ["one", "two", "three"] ["one", "two"] ["one"])
-  IO.println (row ["one"] ["one", "two"] ["two"])
-  IO.println (row ["one", "two"] ["one", "two"] ["one"])
-  IO.println (row [] ["one", "two"] ["one", "two", "three"])
-
-#guard mergedItems ["one", "two", "three"] ["one", "two"] ["one"] == ["one", "three"]
-#guard mergedItems ["one"] ["one", "two"] ["two"] == []
-#guard mergedItems ["one", "two"] ["one", "two"] ["one"] == ["one"]
-#guard mergedItems [] ["one", "two"] ["one", "two", "three"] == ["three"]
-
-/-- Row (a) under the pre-fix fallback: `two` is revoked by the fixed merge and kept by the
-`unrule`/`rule` pair, because the remote rule's content-derived id is the one the local commit
-rewrote (`src/repo.ts:169-170`, `src/repo.ts:194`). -/
-def fallbackWitness : Bool :=
-  (fallbackMerge (group ["one", "two", "three"])
-      (deltaOf (group ["one", "two"]) (group ["one"]))).mem "two"
-    && !(merge (group ["one", "two", "three"])
-      (deltaOf (group ["one", "two"]) (group ["one"]))).mem "two"
-
-#guard fallbackWitness
+-- "a rejected push replays a follow move": it lands from the pin it started at.
+#guard applyFollow (some (followed 1)) 1 2 == (some (followed 2), true)
+-- The remote moved the pin itself: its pin stands.
+#guard applyFollow (some (followed 3)) 1 2 == (some (followed 3), false)
+-- "... instead of rebasing it onto a source the remote stopped following".
+#guard applyFollow (some (unfollowed 1)) 1 2 == (some (unfollowed 1), false)
+-- The remote removed the source.
+#guard applyFollow (none : Option (Src Nat String)) 1 2 == (none, false)
 
 end PolicyReplay

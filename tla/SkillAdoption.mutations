@@ -1,7 +1,7 @@
 # Mutations for mutate.py. Each one plants a plausible bug in SkillAdoption.tla
 # and names the one property that must fail on it. The unmutated spec passes every
-# property in every matrix run except collision-copy, so each `only` label below
-# names a run where the property it breaks holds unmutated. Every one is a single
+# property in every matrix run, so each `only` label below names a run where the
+# property it breaks holds unmutated. Every one is a single
 # edit to one operator or action, and every checked property has one. The last one
 # targets a reach witness, to show the witnesses are not vacuous.
 
@@ -21,16 +21,14 @@ only rollback-ok
 -         /\ src' = "complete"
 -         /\ dest' = "absent"
 -         /\ pc' = "refused"
--         /\ needs' = needs \cup {"adopt_failed"}
--         /\ UNCHANGED <<moveOut, probe, foreign, policy, linkAt, changed, owner>>
+-         /\ needs' = needs \cup {BackRow}
 +         /\ src' = "absent"
 +         /\ dest' = "absent"
 +         /\ pc' = "refused"
-+         /\ needs' = needs \cup {"adopt_failed"}
-+         /\ UNCHANGED <<moveOut, probe, foreign, policy, linkAt, changed, owner>>
++         /\ needs' = needs \cup {BackRow}
 
 mutation the EXDEV copy is not verified before the source is removed
-# copyVerified's listing comparison (232-233) is dropped, so a copy that stopped
+# copyVerified's listing comparison (258-259) is dropped, so a copy that stopped
 # part-way reads as done and the source is deleted behind it.
 detects CopyVerifiedBeforeSourceRemoval
 only exdev-plain
@@ -40,7 +38,7 @@ only exdev-plain
 +         /\ pc' = "sourceRemove"
 
 mutation the rename replaces a destination folder that is already there
-# The collision guard is the only thing that reports a library folder (285-288);
+# The collision guard is the only thing that reports a library folder (316-319);
 # without the move's own refusal, rename replaces the folder that stands there.
 detects DestinationNeverOverwritten
 only collision-rename
@@ -48,7 +46,7 @@ only collision-rename
 -         /\ dest = "foreign"
 -         /\ pc' = "refused"
 -         /\ needs' = needs \cup {"adopt_failed"}
--         /\ UNCHANGED <<files, probe, foreign, moveOut, changed, owner>>
+-         /\ UNCHANGED <<files, probe, foreign, moveOut, changed, owner, cause>>
 -      \/ /\ "rename" \notin Fail
 -         /\ dest = "absent"
 -         /\ src' = "absent"
@@ -56,15 +54,15 @@ only collision-rename
 +         /\ src' = "absent"
 
 mutation the scan keeps a source folder that git tracks
-# scanIntake's tracked test (161-162) is dropped, so a team-committed folder is
+# scanIntake's tracked test (174-175) is dropped, so a team-committed folder is
 # adopted out of its checkout.
 detects TrackedSourceNotMoved
 only tracked-source
--   /\ pc' = IF TrackedSource THEN "skipped" ELSE "guard"
+-   /\ pc' = IF TrackedSource = "untracked" THEN "guard" ELSE "skipped"
 +   /\ pc' = "guard"
 
 mutation a failed link back still records ownership
-# intake.ts:353 sits inside the else of the link-failure test; hoisted above it,
+# intake.ts:389 sits inside the else of the link-failure test; hoisted above it,
 # a path with no link is claimed and later render treats it as ours.
 detects OwnershipMatchesNative
 only link-fails
@@ -74,7 +72,8 @@ only link-fails
 -         /\ needs' = needs \cup {"link_back_failed"} \cup
 -                     (IF "stray" \in Fail THEN {"stray_link"} ELSE {})
 -         /\ UNCHANGED <<src, dest, probe, foreign, policy, moveOut, changed, store,
--                        other>>
+-                        other, cause>>
+-      \/ /\ "link" \notin Fail
 +   /\ \/ /\ "link" \in Fail
 +         /\ linkAt' = "failed"
 +         /\ pc' = "done"
@@ -82,30 +81,55 @@ only link-fails
 +         /\ needs' = needs \cup {"link_back_failed"} \cup
 +                     (IF "stray" \in Fail THEN {"stray_link"} ELSE {})
 +         /\ UNCHANGED <<src, dest, probe, foreign, policy, moveOut, changed,
-+                        other>>
++                        other, cause>>
++      \/ /\ "link" \notin Fail
 
 mutation a failed policy write leaves the skill in the library
-# The rollback call at 332 is deleted: the run refuses without moving the folder
+# The rollback call at 366 is deleted: the run refuses without moving the folder
 # back, so the source path stays empty and nothing says where the skill went.
 detects RollbackRestores
 only rollback-ok
--      \/ /\ moveOut = "moved"
--         /\ "rollback" \notin Fail
+-         /\ ~(CrossDevice /\ "rollbackRemove" \in Fail)
 -         /\ src' = "complete"
 -         /\ dest' = "absent"
 -         /\ pc' = "refused"
--         /\ needs' = needs \cup {"adopt_failed"}
--         /\ UNCHANGED <<moveOut, probe, foreign, policy, linkAt, changed, owner>>
-+      \/ /\ moveOut = "moved"
-+         /\ "rollback" \notin Fail
+-         /\ needs' = needs \cup {BackRow}
+-         /\ UNCHANGED <<moveOut, probe, foreign, policy, linkAt, changed, owner, cause>>
++         /\ ~(CrossDevice /\ "rollbackRemove" \in Fail)
 +         /\ pc' = "refused"
-+         /\ needs' = needs \cup {"adopt_failed"}
++         /\ needs' = needs \cup {BackRow}
 +         /\ UNCHANGED <<src, dest, moveOut, probe, foreign, policy, linkAt,
-+                        changed, owner>>
++                        changed, owner, cause>>
+
+mutation a rollback for a changed policy reports a failed write
+# intake.ts:370 says the policy changed while the skill was being adopted, which
+# tells the user to sync again. Reporting adopt_failed there sends them looking
+# for a write error that never happened.
+detects RollbackRestores
+only policy-edited
+- BackRow == IF cause = "changed" THEN "policy_changed_during_sync" ELSE "adopt_failed"
++ BackRow == "adopt_failed"
+
+mutation the policy write skips the changed check
+# intake.ts:361 asks policyUnchanged before writeAtomic. Without it the adoption
+# writes the text it built from the old policy over an edit made since.
+detects PolicyEditKept
+only policy-edited
+- Unedited == policy = "old"
++ Unedited == TRUE
+
+mutation the ownership state is loaded after the move
+# adopt loads the state at 334-342, before the re-check and the move. Loaded
+# where it is first used, an unreadable state file stops the run with the skill
+# already in the library and no link back.
+detects StateReadFirst
+only state-unreadable
+- StateLoadedAt == "recheck"
++ StateLoadedAt == "policy"
 
 mutation the policy write returns without writing
-# writeAtomic short-circuits when the text looks unchanged, as writeExclude does
-# (src/render/links.ts:412-413): the run reports the adoption but the file that
+# writeAtomic short-circuits when the text looks unchanged, as other writers
+# do: the run reports the adoption but the file that
 # gives the skill still does not name it.
 detects PolicyMatchesDisk
 only same-fs
@@ -113,7 +137,7 @@ only same-fs
 +   /\ policy' = "old"
 
 mutation a refused ownership save is not reported
-# saveState returns the storeBlock row instead of writing (state.ts:31); ignoring
+# saveState returns the storeBlock row instead of writing (state.ts:58); ignoring
 # that return drops the entry with nothing in needsYou.
 detects OwnershipPersistsOrReports
 only own-store-blocked
@@ -121,7 +145,7 @@ only own-store-blocked
 +         /\ needs' = needs
 
 mutation the source removal always completes (reach witness)
-# The source_left result is removed (251-256), so no state holds a verified copy
+# The source_left result is removed (278-283), so no state holds a verified copy
 # with the source still standing part-way removed.
 detects reach:SourceLeftAfterVerifiedCopy
 only exdev-source-remove-fails
@@ -129,15 +153,11 @@ only exdev-source-remove-fails
 +   /\ \/ /\ "sourceRemove" \notin Fail
 
 mutation the publish clears the destination out of the way before it refuses
-# The copy's publish (src/intake.ts:230-242) deletes whatever holds the destination
+# The copy's publish (src/intake.ts:252-260) deletes whatever holds the destination
 # name instead of letting rename refuse it, so a library folder that appeared between
 # adopt's guard and the publish is removed by the run that reports adopt_failed.
 detects DestinationNeverOverwritten
 only collision-copy
--         /\ UNCHANGED <<src, dest, probe, foreign, policy, linkAt, moveOut, changed, owner>>
--      \/ /\ dest = "absent"
--         /\ "copy" \in Fail
+-         /\ UNCHANGED <<src, dest, probe, foreign, policy, linkAt, moveOut, changed, owner, cause>>
 +         /\ dest' = "absent"
-+         /\ UNCHANGED <<src, probe, foreign, policy, linkAt, moveOut, changed, owner>>
-+      \/ /\ dest = "absent"
-+         /\ "copy" \in Fail
++         /\ UNCHANGED <<src, probe, foreign, policy, linkAt, moveOut, changed, owner, cause>>

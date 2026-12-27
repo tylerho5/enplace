@@ -987,6 +987,16 @@ export async function applyMcp(actions: McpAction[], state: State, opts: McpAppl
         // An entry enplace removed and could not re-add stays owned, but its absence must not read as a
         // removal: remember it as pending, retry on the next render, and clear it once the entry is back.
         const pending = new Set([...pendingAddAt(state, loc).filter((n) => current[n] === undefined), ...res.pendingAdd]);
+        // A pre-add remove that failed or timed out may still have deleted the entry from ~/.claude.json.
+        const suspect = res.failed.filter((n) => r.set.includes(n) && current[n] !== undefined && !pending.has(n));
+        if (suspect.length) {
+          try {
+            const after = readClaudeMcp(await readFile(a.config, "utf8"), a.cwd);
+            for (const n of suspect) if (!after || !(n in after)) pending.add(n);
+          } catch {
+            // unreadable config: leave pending as runClaudeMcp reported it
+          }
+        }
         for (const n of [...pending]) if (res.set.includes(n) || res.collide.includes(n) || !(n in a.desired)) pending.delete(n);
         setPendingAdd(state, loc, [...pending]);
         setOwned(state, loc, own);

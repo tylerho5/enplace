@@ -16,6 +16,7 @@ import { sync, type SyncDeps } from "../src/sync.js";
 import { run } from "../src/cli.js";
 import { installFixture, restoreEnv, saveEnv } from "./helpers/install.js";
 import { git, tempDir } from "./helpers/git.js";
+import { remote as sharedRemote } from "./helpers/two-clone.js";
 
 // The classification this file pins: a credential is any value carried by a URL (userinfo, query, opaque
 // path segment or credential-named fragment) or by a credential-named field (a secret-word flag, an
@@ -62,27 +63,13 @@ const CLEAN_SERVERS = [
 
 // ---- a two-file fixture: a bare remote and one device HOME -------------------------------------------------
 
-function remote(policy = `${BASE}`): string {
-  const root = tempDir();
-  const bare = join(root, "remote.git");
-  git(root, "init", "-q", "--bare", "-b", "main", bare);
-  const seed = join(root, "seed");
-  git(root, "clone", "-q", bare, seed);
-  git(seed, "checkout", "-q", "-B", "main");
-  writeFileSync(join(seed, "enplace.toml"), policy);
-  git(seed, "add", "-A");
-  git(seed, "-c", "user.name=s", "-c", "user.email=s@example.com", "commit", "-q", "-m", "seed");
-  git(seed, "push", "-q", "-u", "origin", "main");
-  return bare;
-}
+const remote = (policy = `${BASE}`): string => sharedRemote(tempDir(), policy, {}, false);
 
 function device(bare: string) {
   const home = join(tempDir(), "home");
   const clone = join(home, "skills");
   mkdirSync(home, { recursive: true });
-  git(home, "clone", "-q", bare, clone);
-  git(clone, "config", "user.name", "t");
-  git(clone, "config", "user.email", "t@example.com");
+  git(home, "clone", "-q", "-c", "user.name=t", "-c", "user.email=t@example.com", bare, clone);
   write(join(home, ".config/enplace/device.toml"), `device = "probe"\nrepo = ${JSON.stringify(clone)}\nsearch_roots = []\n`);
   delete process.env.CLAUDE_CONFIG_DIR;
   Object.assign(process.env, {
@@ -291,6 +278,28 @@ describe("install never prints a repository credential from a url fragment", () 
       expect(redactUrl(url)).toContain(`${name}=[redacted]`);
     }
   });
+
+  it.each([
+    ["/local/x?pat=SECRET123", "/local/x?pat=[redacted]"],
+    ["/local/x?pwd=SECRET123", "/local/x?pwd=[redacted]"],
+    ["/local/x?passwd=SECRET123", "/local/x?passwd=[redacted]"],
+    ["/local/x?bearer=SECRET123", "/local/x?bearer=[redacted]"],
+    ["/local/x?my_pat=SECRET123", "/local/x?my_pat=[redacted]"],
+    ["/local/x?userPat=SECRET123", "/local/x?userPat=[redacted]"],
+    ["/local/x#pat=SECRET123", "/local/x#pat=[redacted]"],
+    ["/local/x#/callback?pat=SECRET123", "/local/x#/callback?pat=[redacted]"],
+    ["/local/x?a=1&PAT=SECRET123&b=2", "/local/x?a=1&PAT=[redacted]&b=2"],
+    ["/local/x?a=1?pat=SECRET123", "/local/x?a=1?pat=[redacted]"],
+    ["/local/x?token1234567890abcdefgh=SECRET123", "/local/x?token1234567890abcdefgh=[redacted]"],
+    ["https://h.example/x?pat=SECRET123", "https://h.example/x?pat=[redacted]"],
+  ])("masks the credential-named parameter in %s", (text, expected) => {
+    expect(redactUrl(text)).toBe(expected);
+  });
+
+  it.each(["/local/x?path=/tmp", "/local/x?pattern=abc", "/local/x#path=/tmp", "/local/x?a=1&dispatch=on"])(
+    "leaves the ordinary parameter in %s alone", (text) => {
+      expect(redactUrl(text)).toBe(text);
+    });
 
   it("leaves a URL without userinfo, query or fragment and a local path alone", () => {
     expect(redactUrl("https://h/x.git")).toBe("https://h/x.git");

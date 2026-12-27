@@ -1,20 +1,33 @@
 # Matrix for tlc-matrix.sh over ResultAggregation.tla.
 #
-# What is checked: one sync run composes its per-destination write outcomes into
-# one result and one journal. A write that landed is reported applied and the
-# destination holds Want; a write that failed keeps the destination's old value
-# and reports failed; the journal records each applied row once and nothing for a
-# row that is not applied; completed work survives an outstanding conflict and a
-# failed commit; a conflict ends the run in conflict with exit 3; the exit code
-# follows docs/cli-messages.md:25-33; and a dry run writes nothing.
+# What is checked: one sync run composes its per-destination write outcomes
+# into one result and one journal. A write that landed is reported applied and
+# the destination holds Want; a write that failed keeps the destination's old
+# value and reports failed; the journal records each applied row once and
+# nothing for a row that is not applied; completed work survives an outstanding
+# conflict and a failed commit; the one row a run takes back is the source row
+# of a follow move the remote dropped, and it reports source_follow_dropped
+# only when a remote commit dropped follow along with other source settings;
+# a run that ends early renders nothing; a sync skipped at the lock
+# does nothing and exits 2; a conflict the run saw ends it in conflict with
+# exit 3; the exit code follows the table in docs/cli.md:157-162; and a dry run
+# writes nothing.
 #
 # Constants. Destinations is always {d1, d2}, so a run can hold one applied and
 # one failed row at the same time. FailAt is {} / {d1} / {d1,d2}: no failure, a
 # partial failure, and every write failing. Enabled0 is the set of destinations
 # already at Want when the run starts, so run-unchanged exercises the row that is
 # reported without a write and never journaled. Want is "enabled" in every run.
-# Mode is "run" except in dry-planned. Conflict is TRUE only in run-conflict, and
-# PlannedExit is the code a dry run exits with (Result.plannedExit).
+# Mode is "run" except in the dry-* runs. Conflict is the outstanding definition
+# conflict, and PlannedExit is the code a plan exits with (Result.plannedExit:
+# 0, 1 or 2). LockHeld skips the sync at the lock. EarlyAt ends the run before
+# its pull ("start") or after its commit ("commit"), and EarlyNeed says whether
+# that exit records a need. Follow gives the run a followed source's row,
+# FollowDropped makes the push find that move dropped ("reported" when a remote
+# commit dropped follow along with other source settings, or "quiet" for a
+# deliberate --no-follow/--to stop or a move that lost a race to another
+# device's pin, which report nothing; "none" leaves it),
+# and Captures gives it a captured row.
 #
 # Not checked, by design: liveness, and any interleaving. The stages run one at a
 # time in a fixed order and a finished run stutters, so no blocked state or lost
@@ -23,6 +36,7 @@
 
 spec ResultAggregation.tla
 check INVARIANTS TypeOK AppliedNeedsWrite FailedKeepsBefore JournalOnce ExitAgrees ReadOnlyNoMutation
+check INVARIANTS WithdrawnReported EarlyRendersNothing RefusedDoesNothing
 check PROPERTIES ConflictPrecedence CompletedWorkRetained
 # a partial outcome: one destination applied, another failed, in one run
 reach ReachPartialOutcome | run-one
@@ -30,19 +44,44 @@ reach ReachPartialOutcome | run-one
 reach ReachConflictKept | run-conflict
 # a dry run plans rows and journals nothing
 reach ReachPlanned | dry-
-run run-none | Destinations={d1,d2} FailAt={} Want="enabled" Mode="run" Conflict=FALSE Enabled0={} PlannedExit=0
-run run-one | Destinations={d1,d2} FailAt={d1} Want="enabled" Mode="run" Conflict=FALSE Enabled0={} PlannedExit=0
-run run-both | Destinations={d1,d2} FailAt={d1,d2} Want="enabled" Mode="run" Conflict=FALSE Enabled0={} PlannedExit=0
-run run-conflict | Destinations={d1,d2} FailAt={} Want="enabled" Mode="run" Conflict=TRUE Enabled0={} PlannedExit=0
-run run-unchanged | Destinations={d1,d2} FailAt={} Want="enabled" Mode="run" Conflict=FALSE Enabled0={d1,d2} PlannedExit=0
-run run-unchanged-conflict | Destinations={d1,d2} FailAt={d1} Want="enabled" Mode="run" Conflict=TRUE Enabled0={d2} PlannedExit=0
-run dry-planned | Destinations={d1,d2} FailAt={} Want="enabled" Mode="dryrun" Conflict=FALSE Enabled0={} PlannedExit=0
+# a plan with a needs-you exits 1
+reach ReachPlannedOne | dry-planned-one
+# a dropped follow move was withdrawn and the captured row stayed
+reach ReachWithdrawn | run-follow-dropped
+# a quiet drop (deliberate stop or lost race) was withdrawn with no need
+reach ReachWithdrawnQuiet | run-follow-quiet
+# a run that ended after its commit keeps and journals what it captured
+reach ReachEarlyKept | early-commit
+# a run that ended before its pull with nothing to report
+reach ReachEarlyQuiet | early-start-quiet
+# a sync skipped because another sync holds the lock
+reach ReachRefused | lock-held
+run run-none | Destinations={d1,d2} FailAt={} Want="enabled" Mode="run" Conflict=FALSE Enabled0={} PlannedExit=0 LockHeld=FALSE EarlyAt="none" EarlyNeed=FALSE Follow=FALSE FollowDropped="none" Captures=FALSE
+run run-one | Destinations={d1,d2} FailAt={d1} Want="enabled" Mode="run" Conflict=FALSE Enabled0={} PlannedExit=0 LockHeld=FALSE EarlyAt="none" EarlyNeed=FALSE Follow=FALSE FollowDropped="none" Captures=FALSE
+run run-both | Destinations={d1,d2} FailAt={d1,d2} Want="enabled" Mode="run" Conflict=FALSE Enabled0={} PlannedExit=0 LockHeld=FALSE EarlyAt="none" EarlyNeed=FALSE Follow=FALSE FollowDropped="none" Captures=FALSE
+run run-conflict | Destinations={d1,d2} FailAt={} Want="enabled" Mode="run" Conflict=TRUE Enabled0={} PlannedExit=0 LockHeld=FALSE EarlyAt="none" EarlyNeed=FALSE Follow=FALSE FollowDropped="none" Captures=FALSE
+run run-unchanged | Destinations={d1,d2} FailAt={} Want="enabled" Mode="run" Conflict=FALSE Enabled0={d1,d2} PlannedExit=0 LockHeld=FALSE EarlyAt="none" EarlyNeed=FALSE Follow=FALSE FollowDropped="none" Captures=FALSE
+run run-unchanged-conflict | Destinations={d1,d2} FailAt={d1} Want="enabled" Mode="run" Conflict=TRUE Enabled0={d2} PlannedExit=0 LockHeld=FALSE EarlyAt="none" EarlyNeed=FALSE Follow=FALSE FollowDropped="none" Captures=FALSE
+run dry-planned | Destinations={d1,d2} FailAt={} Want="enabled" Mode="dryrun" Conflict=FALSE Enabled0={} PlannedExit=0 LockHeld=FALSE EarlyAt="none" EarlyNeed=FALSE Follow=FALSE FollowDropped="none" Captures=FALSE
+run run-follow-kept | Destinations={d1,d2} FailAt={d1} Want="enabled" Mode="run" Conflict=FALSE Enabled0={} PlannedExit=0 LockHeld=FALSE EarlyAt="none" EarlyNeed=FALSE Follow=TRUE FollowDropped="none" Captures=TRUE
+run run-follow-dropped | Destinations={d1,d2} FailAt={} Want="enabled" Mode="run" Conflict=FALSE Enabled0={} PlannedExit=0 LockHeld=FALSE EarlyAt="none" EarlyNeed=FALSE Follow=TRUE FollowDropped="reported" Captures=TRUE
+run run-follow-dropped-alone | Destinations={d1,d2} FailAt={} Want="enabled" Mode="run" Conflict=FALSE Enabled0={d1,d2} PlannedExit=0 LockHeld=FALSE EarlyAt="none" EarlyNeed=FALSE Follow=TRUE FollowDropped="reported" Captures=FALSE
+run run-follow-quiet | Destinations={d1,d2} FailAt={} Want="enabled" Mode="run" Conflict=FALSE Enabled0={d1,d2} PlannedExit=0 LockHeld=FALSE EarlyAt="none" EarlyNeed=FALSE Follow=TRUE FollowDropped="quiet" Captures=FALSE
+run run-captured-conflict | Destinations={d1,d2} FailAt={d2} Want="enabled" Mode="run" Conflict=TRUE Enabled0={} PlannedExit=0 LockHeld=FALSE EarlyAt="none" EarlyNeed=FALSE Follow=TRUE FollowDropped="reported" Captures=TRUE
+run early-start-quiet | Destinations={d1,d2} FailAt={} Want="enabled" Mode="run" Conflict=FALSE Enabled0={} PlannedExit=0 LockHeld=FALSE EarlyAt="start" EarlyNeed=FALSE Follow=FALSE FollowDropped="none" Captures=FALSE
+run early-start-need | Destinations={d1,d2} FailAt={} Want="enabled" Mode="run" Conflict=TRUE Enabled0={} PlannedExit=0 LockHeld=FALSE EarlyAt="start" EarlyNeed=TRUE Follow=TRUE FollowDropped="none" Captures=TRUE
+run early-commit | Destinations={d1,d2} FailAt={} Want="enabled" Mode="run" Conflict=FALSE Enabled0={} PlannedExit=0 LockHeld=FALSE EarlyAt="commit" EarlyNeed=TRUE Follow=TRUE FollowDropped="reported" Captures=TRUE
+run early-commit-conflict | Destinations={d1,d2} FailAt={d1} Want="enabled" Mode="run" Conflict=TRUE Enabled0={} PlannedExit=0 LockHeld=FALSE EarlyAt="commit" EarlyNeed=FALSE Follow=FALSE FollowDropped="none" Captures=TRUE
+run lock-held | Destinations={d1,d2} FailAt={} Want="enabled" Mode="run" Conflict=TRUE Enabled0={} PlannedExit=0 LockHeld=TRUE EarlyAt="none" EarlyNeed=FALSE Follow=TRUE FollowDropped="none" Captures=TRUE
+run dry-planned-one | Destinations={d1,d2} FailAt={} Want="enabled" Mode="dryrun" Conflict=FALSE Enabled0={} PlannedExit=1 LockHeld=FALSE EarlyAt="none" EarlyNeed=FALSE Follow=TRUE FollowDropped="reported" Captures=TRUE
+run dry-planned-two | Destinations={d1,d2} FailAt={} Want="enabled" Mode="dryrun" Conflict=FALSE Enabled0={} PlannedExit=2 LockHeld=TRUE EarlyAt="start" EarlyNeed=TRUE Follow=FALSE FollowDropped="none" Captures=FALSE
 
 #@ smoke
 # Smoke tier: one run per block above, the smallest that still exercises it (two destinations, one failing).
 # verify:formal runs this section by default and the section above with --full.
 spec ResultAggregation.tla
 check INVARIANTS TypeOK AppliedNeedsWrite FailedKeepsBefore JournalOnce ExitAgrees ReadOnlyNoMutation
+check INVARIANTS WithdrawnReported EarlyRendersNothing RefusedDoesNothing
 check PROPERTIES ConflictPrecedence CompletedWorkRetained
 reach ReachPartialOutcome | run-one
-run run-one | Destinations={d1,d2} FailAt={d1} Want="enabled" Mode="run" Conflict=FALSE Enabled0={} PlannedExit=0
+run run-one | Destinations={d1,d2} FailAt={d1} Want="enabled" Mode="run" Conflict=FALSE Enabled0={} PlannedExit=0 LockHeld=FALSE EarlyAt="none" EarlyNeed=FALSE Follow=FALSE FollowDropped="none" Captures=FALSE
