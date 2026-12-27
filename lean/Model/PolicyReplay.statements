@@ -151,6 +151,104 @@
       "valueHash": "f460c0e3627caea1e2992a2916578cdccde1980b15a5189e09f33e82321970bd"
     },
     {
+      "name": "PolicyReplay.Move",
+      "kind": "inductive",
+      "type": "Type → Type",
+      "typeHash": "f1f35cbf99332fc0f316de44a6884a20aaaa038d41a62f1eb86555da417b7763",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyReplay.Move.casesOn",
+      "kind": "definition",
+      "type": "{V : Type} → {motive : PolicyReplay.Move V → Sort u} → (t : PolicyReplay.Move V) → ((from_ to : V) → motive { from_ := from_, to := to }) → motive t",
+      "typeHash": "acc6209ba1299844ab5494a99bffdd29f35c637cf7cb80759eea87c0a6de8825",
+      "valueHash": "f481350c7adf9795535290205589e54d55697e622cf8b1f6bf74d3a4c481f838"
+    },
+    {
+      "name": "PolicyReplay.Move.ctorIdx",
+      "kind": "definition",
+      "type": "{V : Type} → PolicyReplay.Move V → Nat",
+      "typeHash": "9efab4dbbfda839484e37aaaef06cb6e63027ad415515d873e5bab8df187f68b",
+      "valueHash": "1e8076d6c5959865a751ca794e21adc4ca63e7bddae5af63c10ba8b84ded61c3"
+    },
+    {
+      "name": "PolicyReplay.Move.from_",
+      "kind": "definition",
+      "type": "{V : Type} → PolicyReplay.Move V → V",
+      "typeHash": "c1b7a5619499091614d4157e069936d2b9d5b72a3c0f78be0f844b7de1dcbe57",
+      "valueHash": "41a27219ce65270ae193059f07fefdcb6bdd6ccf598320c2cd36f337084fb78d"
+    },
+    {
+      "name": "PolicyReplay.Move.mk",
+      "kind": "constructor",
+      "type": "{V : Type} → V → V → PolicyReplay.Move V",
+      "typeHash": "0543143cb7a1b1f8108891b6e324d4dad3abd47670a0530c679efa17168d493d",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyReplay.Move.mk.inj",
+      "kind": "theorem",
+      "type": "∀ {V : Type} {from_ to from__1 to_1 : V}, { from_ := from_, to := to } = { from_ := from__1, to := to_1 } → from_ = from__1 ∧ to = to_1",
+      "typeHash": "11caa400b50d1913ccb02b4e548ed0050a463fdcd677b7a1264e4964d01130fe",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyReplay.Move.mk.injEq",
+      "kind": "theorem",
+      "type": "∀ {V : Type} (from_ to from__1 to_1 : V), ({ from_ := from_, to := to } = { from_ := from__1, to := to_1 }) = (from_ = from__1 ∧ to = to_1)",
+      "typeHash": "f9955153584dce1ed5c8ea6ff81d4b484dce719f8b0261283176ed36a52ab710",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyReplay.Move.mk.noConfusion",
+      "kind": "definition",
+      "type": "{V : Type} → {P : Sort u} → {from_ to from_' to' : V} → { from_ := from_, to := to } = { from_ := from_', to := to' } → (from_ ≍ from_' → to ≍ to' → P) → P",
+      "typeHash": "abbb0fcabc788ec020463650f00dccdd4f4dcff68997ef663a8e4b506d2a4a68",
+      "valueHash": "e640a64c635be1d666619d7518ed796789afaaba29ae5d2b52227a53a0e36d59"
+    },
+    {
+      "name": "PolicyReplay.Move.mk.sizeOf_spec",
+      "kind": "theorem",
+      "type": "∀ {V : Type} [inst : SizeOf V] (from_ to : V), sizeOf { from_ := from_, to := to } = 1 + sizeOf from_ + sizeOf to",
+      "typeHash": "13e0340ac36614a962616d0b274bd88bba4bfabe4548ebb4a4dd1d1d3a1d1e8a",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyReplay.Move.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort u} → {V : Type} → {t : PolicyReplay.Move V} → {V' : Type} → {t' : PolicyReplay.Move V'} → V = V' → t ≍ t' → PolicyReplay.Move.noConfusionType P t t'",
+      "typeHash": "de68013b043abdc3252a62327acaa1d452ec1337eea7c7ac06b51159f960d856",
+      "valueHash": "e4784555ff7633a081f5afafde0d88eab1592ad62b5c19eda9fead19fde84c1f"
+    },
+    {
+      "name": "PolicyReplay.Move.noConfusionType",
+      "kind": "definition",
+      "type": "Sort u → {V : Type} → PolicyReplay.Move V → {V' : Type} → PolicyReplay.Move V' → Sort u",
+      "typeHash": "f2bc86720b29aca2a52a9f4977d69cd27a079fdfa94b094d337206f110f100b6",
+      "valueHash": "967f72b1cf97da4bf6dc9e987c56e325a0c07997cc0de811a41750241057c0da"
+    },
+    {
+      "name": "PolicyReplay.Move.rec",
+      "kind": "recursor",
+      "type": "{V : Type} → {motive : PolicyReplay.Move V → Sort u} → ((from_ to : V) → motive { from_ := from_, to := to }) → (t : PolicyReplay.Move V) → motive t",
+      "typeHash": "3316340b96c8dda8dda0c672c605918db842ee10b46d5c256a889527408c3bee",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyReplay.Move.recOn",
+      "kind": "definition",
+      "type": "{V : Type} → {motive : PolicyReplay.Move V → Sort u} → (t : PolicyReplay.Move V) → ((from_ to : V) → motive { from_ := from_, to := to }) → motive t",
+      "typeHash": "acc6209ba1299844ab5494a99bffdd29f35c637cf7cb80759eea87c0a6de8825",
+      "valueHash": "8210aa6afb0e0582f37d8345cfcc928bad1bc1b6745d83c8c4e79b9903ad5a1a"
+    },
+    {
+      "name": "PolicyReplay.Move.to",
+      "kind": "definition",
+      "type": "{V : Type} → PolicyReplay.Move V → V",
+      "typeHash": "c1b7a5619499091614d4157e069936d2b9d5b72a3c0f78be0f844b7de1dcbe57",
+      "valueHash": "eb180155c0f54d5bf487540949c8c2211736db16980f4f6b0b96b919b92aedbc"
+    },
+    {
       "name": "PolicyReplay.Op",
       "kind": "inductive",
       "type": "Type → Type",
@@ -783,9 +881,9 @@
     {
       "name": "PolicyReplay.applyFields",
       "kind": "definition",
-      "type": "{K V : Type} → [DecidableEq K] → [DecidableEq V] → Option (PolicyReplay.Store (PolicyReplay.Field K) V) → List (PolicyReplay.Field K × PolicyReplay.Op V) → PolicyReplay.Res (PolicyReplay.Store (PolicyReplay.Field K) V)",
-      "typeHash": "00c5c21a20008328662584a519b90c83a295245648a1add6dd78a563311360a6",
-      "valueHash": "fdf0f1e88a43926798fac1521637aa2a100725c551edee0b46076ee99bee6cb6"
+      "type": "{K V : Type} → [DecidableEq K] → [DecidableEq V] → Option (PolicyReplay.Store (PolicyReplay.Field K) V) → List (PolicyReplay.Move V) → List (PolicyReplay.Move V) → List (PolicyReplay.Field K × PolicyReplay.Op V) → PolicyReplay.Res (PolicyReplay.Store (PolicyReplay.Field K) V)",
+      "typeHash": "eb3418159398a5527e66d7014bcc48dfc14bfb8b9b127738e3b7acf1449f9eae",
+      "valueHash": "74b4a1184c6efd8e76ac74ca00076bc2e42525cf91307377255585868706c70a"
     },
     {
       "name": "PolicyReplay.applyFollow",
@@ -820,6 +918,13 @@
       "kind": "theorem",
       "type": "∀ {K V : Type} [inst : DecidableEq K] [inst_1 : DecidableEq V] (start : PolicyReplay.Store K V) (k : K) (v : Option V) (ops : List (K × PolicyReplay.Op V)) (text t : PolicyReplay.Store K V), PolicyReplay.applyOps start ops text = PolicyReplay.Res.ok t → (∀ (op : PolicyReplay.Op V), (k, op) ∈ ops → op.now = v) → (text k = v ∨ text k = start k ∧ ∃ op, (k, op) ∈ ops) → t k = v",
       "typeHash": "82e109cce904b3bbd1f5b88ccd06ea7af8b4ea0de1287947150b62084c7ad739",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyReplay.applyOps_ok",
+      "kind": "theorem",
+      "type": "∀ {K V : Type} [inst : DecidableEq K] [inst_1 : DecidableEq V] (start : PolicyReplay.Store K V) (ops : List (K × PolicyReplay.Op V)) (text : PolicyReplay.Store K V), (∀ (kop : K × PolicyReplay.Op V), kop ∈ ops → start kop.fst = kop.snd.was ∨ start kop.fst = kop.snd.now) → ∃ t, PolicyReplay.applyOps start ops text = PolicyReplay.Res.ok t",
+      "typeHash": "f5aefaecf46457b120603b4b5acd4f85644ea26c8567ed048ef1439ae28ac889",
       "valueHash": null
     },
     {
@@ -902,8 +1007,15 @@
     {
       "name": "PolicyReplay.deliberate_edit_guards_pin_and_follow",
       "kind": "theorem",
-      "type": "∀ {K V : Type} [inst : DecidableEq K] [inst_1 : DecidableEq V] (names : List K) (before after cur : PolicyReplay.Store (PolicyReplay.Field K) V) (hasMove : Bool) (f : PolicyReplay.Field K), f = PolicyReplay.Field.pin ∨ f = PolicyReplay.Field.follow → PolicyReplay.deliberate (decide (before PolicyReplay.Field.pin ≠ after PolicyReplay.Field.pin)) (decide (before PolicyReplay.Field.follow ≠ after PolicyReplay.Field.follow)) hasMove = true → cur f ≠ before f → cur f ≠ after f → PolicyReplay.applyFields (some cur) (PolicyReplay.fieldOps names before after hasMove) = PolicyReplay.Res.refused",
-      "typeHash": "6e36e063e2de8e65efa51e486d45b7d4d798660ee97fd1f4e9271589b67f998a",
+      "type": "∀ {K V : Type} [inst : DecidableEq K] [inst_1 : DecidableEq V] (names : List K) (before after cur : PolicyReplay.Store (PolicyReplay.Field K) V) (hasMove : Bool) (localMoves remoteMoves : List (PolicyReplay.Move V)) (f : PolicyReplay.Field K), f = PolicyReplay.Field.pin ∨ f = PolicyReplay.Field.follow → PolicyReplay.deliberate (decide (before PolicyReplay.Field.pin ≠ after PolicyReplay.Field.pin)) (decide (before PolicyReplay.Field.follow ≠ after PolicyReplay.Field.follow)) hasMove = true → (f = PolicyReplay.Field.pin → PolicyReplay.followedPin (cur PolicyReplay.Field.pin) (before PolicyReplay.Field.pin) localMoves remoteMoves = false) → cur f ≠ before f → cur f ≠ after f → PolicyReplay.applyFields (some cur) localMoves remoteMoves (PolicyReplay.fieldOps names before after hasMove) = PolicyReplay.Res.refused",
+      "typeHash": "b49d9f5b009b893f0407874b33931b80385499e5c38b95eee75c1c7233424c31",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyReplay.deliberate_edit_lands_over_follow_moves",
+      "kind": "theorem",
+      "type": "∀ {K V : Type} [inst : DecidableEq K] [inst_1 : DecidableEq V] (names : List K) (before after cur : PolicyReplay.Store (PolicyReplay.Field K) V) (hasMove : Bool) (localMoves remoteMoves : List (PolicyReplay.Move V)) (base was theirs : V), PolicyReplay.deliberate (decide (before PolicyReplay.Field.pin ≠ after PolicyReplay.Field.pin)) (decide (before PolicyReplay.Field.follow ≠ after PolicyReplay.Field.follow)) hasMove = true → before PolicyReplay.Field.pin = some was → cur PolicyReplay.Field.pin = some theirs → remoteMoves ≠ [] → PolicyReplay.isRun base remoteMoves theirs → base = was ∨ localMoves ≠ [] ∧ PolicyReplay.isRun base localMoves was → (∀ (f : PolicyReplay.Field K), f ≠ PolicyReplay.Field.pin → cur f = before f ∨ cur f = after f) → ∃ t, PolicyReplay.applyFields (some cur) localMoves remoteMoves (PolicyReplay.fieldOps names before after hasMove) = PolicyReplay.Res.ok t ∧ t PolicyReplay.Field.pin = after PolicyReplay.Field.pin ∧ t PolicyReplay.Field.follow = after PolicyReplay.Field.follow",
+      "typeHash": "206963ab181de016c99d4b02482ba28acf80621e2139b7d512a65144a5163d4f",
       "valueHash": null
     },
     {
@@ -965,15 +1077,15 @@
     {
       "name": "PolicyReplay.fieldsBack",
       "kind": "definition",
-      "type": "Option (List (String × String)) → List (String × String) → List (String × String) → Option (List (Option String))",
-      "typeHash": "dde1c65de8fb74162199827b54626ce1b8b7aa61c86281c57cecb98a82470f4f",
-      "valueHash": "f72205c7f6b8e4f314446829b1a426721a314521b78b300e9fb4a3431aee970e"
+      "type": "Option (List (String × String)) → List (String × String) → List (String × String) → optParam (List (PolicyReplay.Move String)) [] → optParam (List (PolicyReplay.Move String)) [] → Option (List (Option String))",
+      "typeHash": "7739c6793355abe919f0a39ed74d9325ffd0d8f99fabd2f01b4b04882398838a",
+      "valueHash": "ee461e955b29c0b01e37c8e963f239aba9b7a5628a557095f6583a78714a6fa2"
     },
     {
       "name": "PolicyReplay.fields_refuse_a_removed_source",
       "kind": "theorem",
-      "type": "∀ {K V : Type} [inst : DecidableEq K] [inst_1 : DecidableEq V] (ops : List (PolicyReplay.Field K × PolicyReplay.Op V)), PolicyReplay.applyFields none ops = PolicyReplay.Res.refused",
-      "typeHash": "f7f5e3ff55a3846ac8315e2ec6957fb475101ad4b37e9cfc57a08b155ffb1618",
+      "type": "∀ {K V : Type} [inst : DecidableEq K] [inst_1 : DecidableEq V] (localMoves remoteMoves : List (PolicyReplay.Move V)) (ops : List (PolicyReplay.Field K × PolicyReplay.Op V)), PolicyReplay.applyFields none localMoves remoteMoves ops = PolicyReplay.Res.refused",
+      "typeHash": "45f6a55d9bbb2fcd82c059c2077d5e808c4f2b96262937117d6fcf05dcd22179",
       "valueHash": null
     },
     {
@@ -1003,6 +1115,27 @@
       "type": "Nat → optParam String \"lib\" → PolicyReplay.Src Nat String",
       "typeHash": "d6ce1da57a17751537193beba5ddc19f919f2b68757aca2f5fe431f2be6295d5",
       "valueHash": "2aeb9e59d69ca73611816e194a61ff7780bf19b6c3b5180ceb1fb2a0f6726d7c"
+    },
+    {
+      "name": "PolicyReplay.followedFrom",
+      "kind": "definition",
+      "type": "{V : Type} → [DecidableEq V] → Option V → Option (PolicyReplay.Move V) → V → Bool",
+      "typeHash": "41f663b7fdbbdd564200ef1a159ad89fec0e25621835bf0f8b107c0d2d7b1307",
+      "valueHash": "6a0c8411930f7a38c8fee673a99d1493d94247d713a8f35365a03647031af928"
+    },
+    {
+      "name": "PolicyReplay.followedPin",
+      "kind": "definition",
+      "type": "{V : Type} → [DecidableEq V] → Option V → Option V → List (PolicyReplay.Move V) → List (PolicyReplay.Move V) → Bool",
+      "typeHash": "d1f3365797d50e6d7b663ab87346247ea39d1e22ee81d69d18a357771e17592f",
+      "valueHash": "ac765f2daf343cc096fa0d12b36ba268024bf2b9abe412f88dd02d45ad4ddffb"
+    },
+    {
+      "name": "PolicyReplay.guardedOp",
+      "kind": "definition",
+      "type": "{K V : Type} → [DecidableEq V] → PolicyReplay.Store (PolicyReplay.Field K) V → List (PolicyReplay.Move V) → List (PolicyReplay.Move V) → PolicyReplay.Field K × PolicyReplay.Op V → PolicyReplay.Field K × PolicyReplay.Op V",
+      "typeHash": "c22cef6697ca1a70f4f32afb5b6e210681ad67dea974f72f5b3e40aefba20297",
+      "valueHash": "d7da700ca36d11cc9ad06419e63f7dcfcd3e55ce55a954808d04d21f025e04e0"
     },
     {
       "name": "PolicyReplay.hookOp",
@@ -1066,6 +1199,20 @@
       "type": "{K : Type} → [DecidableEq K] → (x x_1 : PolicyReplay.Field K) → Decidable (x = x_1)",
       "typeHash": "0c5741cf555cf4130cd12488a69f50f7a6334cd169aac1b2b00c8f8e041779d7",
       "valueHash": "c6955ec76750774f8b9a30cd6c7adccf1e28a9d16cae9273d87193ea49b56fd9"
+    },
+    {
+      "name": "PolicyReplay.instDecidableEqMove",
+      "kind": "definition",
+      "type": "{V : Type} → [DecidableEq V] → DecidableEq (PolicyReplay.Move V)",
+      "typeHash": "f3dbfb66ce549a9ed28975dd9b549478930abac87d2cde884be0f2e47e46c345",
+      "valueHash": "80a639fcdf69f828d0a2f1f03bb90458ef4f3f0516286387000fbb57e9abba1c"
+    },
+    {
+      "name": "PolicyReplay.instDecidableEqMove.decEq",
+      "kind": "definition",
+      "type": "{V : Type} → [DecidableEq V] → (x x_1 : PolicyReplay.Move V) → Decidable (x = x_1)",
+      "typeHash": "0f76f94cb6687422142b331410f514f616ea805aea7790ecc2a6a9d955bc100d",
+      "valueHash": "e6301ae75a58405768091cb99485ae96a8b7882c5a391f835a700d50a2188d7e"
     },
     {
       "name": "PolicyReplay.instDecidableEqOp",
@@ -1138,6 +1285,20 @@
       "valueHash": "c2bc9b696dbb2453e2a563ef35c845d699dbe62170f811b0d74f62ff6af95ca6"
     },
     {
+      "name": "PolicyReplay.instReprMove",
+      "kind": "definition",
+      "type": "{V : Type} → [Repr V] → Repr (PolicyReplay.Move V)",
+      "typeHash": "e5b49d8719256fc8942134d0a3bb729a6b4a5e6b15baab707af52571dff9424c",
+      "valueHash": "af78ad2270374c0ba708aa3a37ab08fc7b341e96fd143b71b193566c6fa5193a"
+    },
+    {
+      "name": "PolicyReplay.instReprMove.repr",
+      "kind": "definition",
+      "type": "{V : Type} → [Repr V] → PolicyReplay.Move V → Nat → Format",
+      "typeHash": "8f4d16bf7f0d30963e62cfd591b6406d2c32b3938aeeb6bdc0978a63aff82833",
+      "valueHash": "e3d918bfb412f2c7f8e4750e22ae2ebe3f458951b4e4fdda1246525d26eaab27"
+    },
+    {
       "name": "PolicyReplay.instReprOp",
       "kind": "definition",
       "type": "{V : Type} → [Repr V] → Repr (PolicyReplay.Op V)",
@@ -1180,6 +1341,13 @@
       "valueHash": "4f8e17e830678cf9dadca59ae0d28fa7e2879898c504afe46c986e255e2ff317"
     },
     {
+      "name": "PolicyReplay.isRun",
+      "kind": "definition",
+      "type": "{V : Type} → V → List (PolicyReplay.Move V) → V → Prop",
+      "typeHash": "33030449c4c4acc993fa86012b8662edb6cb00ade6bc1ffdda9e9eb3b9f05bd2",
+      "valueHash": "807527916c3a519ec8c15e4c7f6765bc9d835189f28051dc012feac7d728df0a"
+    },
+    {
       "name": "PolicyReplay.landed",
       "kind": "definition",
       "type": "{K V : Type} → [DecidableEq K] → [DecidableEq V] → PolicyReplay.Store K V → List (List (K × PolicyReplay.Op V)) → PolicyReplay.Store K V",
@@ -1194,10 +1362,45 @@
       "valueHash": null
     },
     {
+      "name": "PolicyReplay.mem_fieldOps",
+      "kind": "theorem",
+      "type": "∀ {K V : Type} [inst : DecidableEq V] (names : List K) (before after : PolicyReplay.Store (PolicyReplay.Field K) V) (hasMove : Bool) (f : PolicyReplay.Field K) (op : PolicyReplay.Op V), (f, op) ∈ PolicyReplay.fieldOps names before after hasMove → op = { was := before f, now := after f }",
+      "typeHash": "216b5f8219efdcd4a86daee6fae20aa33464c3aa05ee64f1cefea3a74cd4d232",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyReplay.mem_guarded",
+      "kind": "theorem",
+      "type": "∀ {K V : Type} [inst : DecidableEq V] (cur : PolicyReplay.Store (PolicyReplay.Field K) V) (localMoves remoteMoves : List (PolicyReplay.Move V)) (ops : List (PolicyReplay.Field K × PolicyReplay.Op V)) (f : PolicyReplay.Field K) (op : PolicyReplay.Op V), (f, op) ∈ ops → (f = PolicyReplay.Field.pin → PolicyReplay.followedPin (cur PolicyReplay.Field.pin) op.was localMoves remoteMoves = false) → (f, op) ∈ List.map (PolicyReplay.guardedOp cur localMoves remoteMoves) ops",
+      "typeHash": "71c3176d93fca35ae8717e5a8035cf1180020e08bc296c4687335cb62ac89dc9",
+      "valueHash": null
+    },
+    {
       "name": "PolicyReplay.mem_tableOps",
       "kind": "theorem",
       "type": "∀ {K V : Type} [inst : DecidableEq V] (keys : List K) (before after : PolicyReplay.Store K V) (k : K) (op : PolicyReplay.Op V), (k, op) ∈ PolicyReplay.tableOps keys before after ↔ k ∈ keys ∧ before k ≠ after k ∧ op = { was := before k, now := after k }",
       "typeHash": "2b0596f6697d801ad3aa578fd2bba43f249149a007fc1c1116891ebf07dcf50b",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyReplay.mergeMoves",
+      "kind": "definition",
+      "type": "{V : Type} → [DecidableEq V] → Option (PolicyReplay.Move V) → List (PolicyReplay.Move V) → Option (PolicyReplay.Move V)",
+      "typeHash": "28a856173bd8855c16db87016c825de18b4bcf4870a450dad04fa0c1626571fd",
+      "valueHash": "a71d3b05f1f41727d74687153774da4609468c73e9f0b0f286aeebf7ae83c952"
+    },
+    {
+      "name": "PolicyReplay.mergeMoves_append",
+      "kind": "theorem",
+      "type": "∀ {V : Type} [inst : DecidableEq V] (ys xs : List (PolicyReplay.Move V)) (prev : Option (PolicyReplay.Move V)), PolicyReplay.mergeMoves prev (xs ++ ys) = PolicyReplay.mergeMoves (PolicyReplay.mergeMoves prev xs) ys",
+      "typeHash": "7e4dc40e60c959d531fa4d6e31f1d13fa378562fa8b31687207902bb7e7c23f1",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyReplay.moves_merge_to_their_last_run",
+      "kind": "theorem",
+      "type": "∀ {V : Type} [inst : DecidableEq V] (prev : Option (PolicyReplay.Move V)) (p q : V) (ms : List (PolicyReplay.Move V)), ms ≠ [] → PolicyReplay.isRun p ms q → (∀ (e : PolicyReplay.Move V), prev = some e → e.to ≠ p) → PolicyReplay.mergeMoves prev ms = some { from_ := p, to := q }",
+      "typeHash": "e8d3df6f1764c239c9dce606c95785e01b4b881ca7607c9f51d3962248454cf4",
       "valueHash": null
     },
     {
@@ -1248,6 +1451,20 @@
       "type": "{P R : Type} → Option (PolicyReplay.Src P R) → Bool",
       "typeHash": "46579659c7e8cc803f52b09e402f1bd6a38633b63723678bf958f8634f45d12f",
       "valueHash": "7b2a05328c214436a678b07f62a14f5223c1864a2eb4b30fca2d1d6c934ce18c"
+    },
+    {
+      "name": "PolicyReplay.remote_pin_set_after_its_moves_refuses",
+      "kind": "theorem",
+      "type": "∀ {K V : Type} [inst : DecidableEq K] [inst_1 : DecidableEq V] (names : List K) (before after cur : PolicyReplay.Store (PolicyReplay.Field K) V) (hasMove : Bool) (localMoves remoteMoves : List (PolicyReplay.Move V)), PolicyReplay.deliberate (decide (before PolicyReplay.Field.pin ≠ after PolicyReplay.Field.pin)) (decide (before PolicyReplay.Field.follow ≠ after PolicyReplay.Field.follow)) hasMove = true → (∀ (m : PolicyReplay.Move V), remoteMoves.getLast? = some m → some m.to ≠ cur PolicyReplay.Field.pin) → cur PolicyReplay.Field.pin ≠ before PolicyReplay.Field.pin → cur PolicyReplay.Field.pin ≠ after PolicyReplay.Field.pin → PolicyReplay.applyFields (some cur) localMoves remoteMoves (PolicyReplay.fieldOps names before after hasMove) = PolicyReplay.Res.refused",
+      "typeHash": "ec49278252731ed84908e4908cff5b3d2e39209e7d7f8c63777d6d0bb3bdca27",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyReplay.remote_pin_set_between_moves_refuses",
+      "kind": "theorem",
+      "type": "∀ {K V : Type} [inst : DecidableEq K] [inst_1 : DecidableEq V] (names : List K) (before after cur : PolicyReplay.Store (PolicyReplay.Field K) V) (hasMove : Bool) (localMoves earlier later : List (PolicyReplay.Move V)) (chosen theirs : V), PolicyReplay.deliberate (decide (before PolicyReplay.Field.pin ≠ after PolicyReplay.Field.pin)) (decide (before PolicyReplay.Field.follow ≠ after PolicyReplay.Field.follow)) hasMove = true → later ≠ [] → PolicyReplay.isRun chosen later theirs → (∀ (e : PolicyReplay.Move V), PolicyReplay.mergeMoves none earlier = some e → e.to ≠ chosen) → some chosen ≠ before PolicyReplay.Field.pin → (∀ (m : PolicyReplay.Move V), PolicyReplay.mergeMoves none localMoves = some m → m.from_ = chosen → some m.to ≠ before PolicyReplay.Field.pin) → cur PolicyReplay.Field.pin ≠ before PolicyReplay.Field.pin → cur PolicyReplay.Field.pin ≠ after PolicyReplay.Field.pin → PolicyReplay.applyFields (some cur) localMoves (earlier ++ later) (PolicyReplay.fieldOps names before after hasMove) = PolicyReplay.Res.refused",
+      "typeHash": "6abebede3030556aea9c62f33c5763697061158a6de271fb3709d06de848c17b",
+      "valueHash": null
     },
     {
       "name": "PolicyReplay.remote_untouched_key_survives",
@@ -1306,6 +1523,13 @@
       "valueHash": null
     },
     {
+      "name": "PolicyReplay.run_extends",
+      "kind": "theorem",
+      "type": "∀ {V : Type} [inst : DecidableEq V] (s q : V) (ms : List (PolicyReplay.Move V)) (p : V), PolicyReplay.isRun p ms q → PolicyReplay.mergeMoves (some { from_ := s, to := p }) ms = some { from_ := s, to := q }",
+      "typeHash": "b8b19e2f01b7944f2fd7c262254791b96ac1b012661e2241cc7b9c7810a41d44",
+      "valueHash": null
+    },
+    {
       "name": "PolicyReplay.same_change_is_noop",
       "kind": "theorem",
       "type": "∀ {V : Type} [inst : DecidableEq V] (start : Option V) (op : PolicyReplay.Op V), start = op.now → PolicyReplay.applyKeyed start op = PolicyReplay.Step.keep",
@@ -1322,8 +1546,8 @@
     {
       "name": "PolicyReplay.source_field_conflict_refuses",
       "kind": "theorem",
-      "type": "∀ {K V : Type} [inst : DecidableEq K] [inst_1 : DecidableEq V] (names : List K) (before after cur : PolicyReplay.Store (PolicyReplay.Field K) V) (hasMove : Bool) (f : PolicyReplay.Field K), (∀ (n : K), f = PolicyReplay.Field.other n → n ∈ names) → (f = PolicyReplay.Field.pin → PolicyReplay.emitsFollow (decide (before PolicyReplay.Field.pin ≠ after PolicyReplay.Field.pin)) (decide (before PolicyReplay.Field.follow ≠ after PolicyReplay.Field.follow)) hasMove = false) → before f ≠ after f → cur f ≠ before f → cur f ≠ after f → PolicyReplay.applyFields (some cur) (PolicyReplay.fieldOps names before after hasMove) = PolicyReplay.Res.refused",
-      "typeHash": "99aa199950e69a282ac9183df895214ae66e99cf62c8a8acf0c6ff5755407ed1",
+      "type": "∀ {K V : Type} [inst : DecidableEq K] [inst_1 : DecidableEq V] (names : List K) (before after cur : PolicyReplay.Store (PolicyReplay.Field K) V) (hasMove : Bool) (localMoves remoteMoves : List (PolicyReplay.Move V)) (f : PolicyReplay.Field K), (∀ (n : K), f = PolicyReplay.Field.other n → n ∈ names) → (f = PolicyReplay.Field.pin → PolicyReplay.emitsFollow (decide (before PolicyReplay.Field.pin ≠ after PolicyReplay.Field.pin)) (decide (before PolicyReplay.Field.follow ≠ after PolicyReplay.Field.follow)) hasMove = false) → (f = PolicyReplay.Field.pin → PolicyReplay.followedPin (cur PolicyReplay.Field.pin) (before PolicyReplay.Field.pin) localMoves remoteMoves = false) → before f ≠ after f → cur f ≠ before f → cur f ≠ after f → PolicyReplay.applyFields (some cur) localMoves remoteMoves (PolicyReplay.fieldOps names before after hasMove) = PolicyReplay.Res.refused",
+      "typeHash": "df9742dc5fbca2d9ac174ef2f7793e0b95ced277ebde00d576ef4d83a9f53eaf",
       "valueHash": null
     },
     {

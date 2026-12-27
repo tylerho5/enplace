@@ -1,5 +1,5 @@
 # Mutations for mutate.py. Each one swaps a piece of PolicyReplay.lean for a
-# plausible bug in src/repo.ts:298-483. The text after `- ` must occur exactly once in the model;
+# plausible bug in src/repo.ts:167-175 and 298-484. The text after `- ` must occur exactly once in the model;
 # `+ ` lines replace it. mutate.py reports the declarations that fail on each.
 
 # The `was` guard is dropped, so an entry both sides changed takes the local value.
@@ -23,8 +23,39 @@ mutation a landing change writes the remote's value back
 
 # src/repo.ts before a240daf: a local pin or follow replaced a different remote one.
 mutation pin and follow skip the previous-value guard
--   | some c => applyOps c ops c
+-   | some c => applyOps c (ops.map (guardedOp c localMoves remoteMoves)) c
 +   | some c => applyOps (fun f => if f = .pin ∨ f = .follow then ((ops.lookup f).map fun op => op.was).getD (c f) else c f) ops c
+
+# src/repo.ts before a973300: a pin the remote only followed refused a deliberate local update.
+mutation a followed remote pin refuses a deliberate update
+-   | (.pin, op) => (.pin, if followedPin (cur .pin) op.was localMoves remoteMoves then ⟨cur .pin, op.now⟩ else op)
++   | (.pin, op) => (.pin, if followedPin (cur .pin) op.was localMoves remoteMoves && false then ⟨cur .pin, op.now⟩ else op)
+
+# src/repo.ts before ebc8c25: a remote move was matched against the commit's own previous pin only.
+mutation an unpushed local follow move is not considered
+-   decide (some start = was) || localMove.any fun m => decide (m.from_ = start ∧ some m.to = was)
++   decide (some start = was) || localMove.any fun m => decide (m.from_ = start ∧ some m.to = was) && false
+
+mutation a remote move excuses the pin wherever it started
+-     decide (some m.to = cur) && followedFrom was (mergeMoves none localMoves) m.from_
++     decide (some m.to = cur) && (followedFrom was (mergeMoves none localMoves) m.from_ || true)
+
+mutation a remote move excuses the pin wherever it ended
+-     decide (some m.to = cur) && followedFrom was (mergeMoves none localMoves) m.from_
++     (decide (some m.to = cur) || true) && followedFrom was (mergeMoves none localMoves) m.from_
+
+mutation a remote move excuses a changed follow flag too
+-   | (.pin, op) => (.pin, if followedPin (cur .pin) op.was localMoves remoteMoves then ⟨cur .pin, op.now⟩ else op)
++   | (.pin, op) => (.pin, if followedPin (cur .pin) op.was localMoves remoteMoves then ⟨cur .pin, op.now⟩ else op)
++   | (.follow, op) => (.follow, if (mergeMoves none remoteMoves).isSome then ⟨cur .follow, op.now⟩ else op)
+
+mutation consecutive moves do not chain
+-     | some e => mergeMoves (some (if e.to = m.from_ then ⟨e.from_, m.to⟩ else m)) ms
++     | some e => mergeMoves (some (if e.to = m.from_ then m else m)) ms
+
+mutation moves chain over a pin change no move recorded
+-     | some e => mergeMoves (some (if e.to = m.from_ then ⟨e.from_, m.to⟩ else m)) ms
++     | some e => mergeMoves (some (if e.to = m.from_ then ⟨e.from_, m.to⟩ else ⟨e.from_, m.to⟩)) ms
 
 mutation a deliberate pin replays without its follow flag
 -       [(.pin, ⟨before .pin, after .pin⟩), (.follow, ⟨before .follow, after .follow⟩)]

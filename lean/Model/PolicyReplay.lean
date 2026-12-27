@@ -6,11 +6,14 @@ commit's policy file into `ReplayOp`s, one per entry the commit changed, and app
 remote file. Every op carries the entry's value before the commit (`was`) and after it. An entry
 only the local commit changed takes the local value. An entry both sides changed the same way is
 left alone. An entry both sides changed differently refuses the whole replay, and so does a commit
-that changed a part of the policy no op covers. A refusal leaves the device parked and neither file
-overwritten.
+that changed a part of the policy no op covers. The one exemption is a source's pin that the remote
+moved only by its own recorded follow moves: a deliberate local source update lands over it. A refusal
+leaves the device parked and neither file overwritten.
 
 Sources this model follows:
 - src/repo.ts
+  - 159-175 `FollowMove`, `mergeMoves`: a pin move a sync made on its own, recorded in the commit's
+    `Enplace-Follow` trailer, and the merge that keeps one move per source (`Move`, `mergeMoves`).
   - 280-291 `type ReplayOp`: `reach`, `repo_copy`, `group`, `mcp`, `skill`, `hook_removal`,
     `mcp_ignore`, `export`, `source`, `source_fields`, `follow`.
   - 293-295 `canon`: the equality every guard uses. The model writes it as `=`.
@@ -24,16 +27,18 @@ Sources this model follows:
     (`hookOp`). 347-363 a source both sides of the commit hold replays per field, and a pin change
     replays either as a recorded follow move or as a deliberate `pin` and `follow` pair (`deliberate`,
     `emitsFollow`, `fieldOps`). 379-385 an export replays per key, a removed key as null.
-  - 391-483 `applyOp`. 400-417 `reach`, `repo_copy` and `group` (`applyKeyed`). 418-429 `mcp` and
+  - 391-484 `applyOp`. 400-417 `reach`, `repo_copy` and `group` (`applyKeyed`). 418-429 `mcp` and
     `skill`, where a removed definition only checks and the reach op that follows deletes the entry
     (`applyDef`). 431-435 `hook_removal`, check-only too (`applyHook`). 436-441 `mcp_ignore`
     (`applyKeyed`). 442-452 `export` (`applyExport`). 453-461 `source`, which leaves the pin out of
-    the comparison when the remote follows (`applySource`). 462-472 `source_fields`, which guards
-    every field (`applyFields`). 475-480 `follow` (`applyFollow`).
-  - 522-578 `planReplay` and its body `replayPlan`: each commit's ops read the remote policy as it stood
-    before that commit (`start`, 565) and write into the running text (`applyOps`, `replay`, `replayCommit`,
+    the comparison when the remote follows (`applySource`). 462-474 `source_fields`, which guards
+    every field (`applyFields`) and lets a pin the remote only followed pass the guard (468-470,
+    `followedFrom`, `followedPin`, `guardedOp`). 477-482 `follow` (`applyFollow`).
+  - 524-583 `planReplay` and its body `replayPlan`: each commit's ops read the remote policy as it stood
+    before that commit (`start`, 570) and write into the running text (`applyOps`, `replay`, `replayCommit`,
     `replayPolicy`); any refusal returns null, and line 218 then builds nothing, so the branch stays
-    where it was (`landed`).
+    where it was (`landed`). 545 merges the moves of the remote's commits since the merge base, and 556
+    the moves of the local commits up to and including the one being replayed.
 - src/policy/edit.ts
   - 242 `setReach`, 282 `setRepoCopy`, 307 `setGroup`, 319 `defineItem`, 404 `setMcpIgnore`,
     441 `writeSource`, 468 `setExport`: each writes one entry and leaves every other entry's value as it was. The
@@ -57,14 +62,18 @@ Assumptions:
   for it to be in the list.
 - In the `source` and `follow` ops a source is its `pin`, its `follow` flag and the rest of its fields
   taken as one value (`Src`). In the `source_fields` op it is a table of its fields (`Field`).
+- A list of `Move`s holds one source's moves, oldest first, over all the commits lines 545 and 556 merge.
+  `mergeMoves` keeps at most one move per alias, so for one source it is an optional move.
+- The remote's pin moves that carry no trailer are deliberate. The model does not derive that from the
+  remote's history: a theorem about a deliberate remote pin says how the recorded moves miss it.
 
 Known gap in the code, outside the model and not proved away, reproduced through `pull` with two clones:
-line 558 skips a commit whose parent policy does not parse. When both devices repair a policy that did
+line 563 skips a commit whose parent policy does not parse. When both devices repair a policy that did
 not parse, and the local repair also edits an entry, the replay lands the remote text and that edit is
 gone with nothing reported. The model's commits all have a parent that parses.
 
 Outside the model: TOML text and comments, the other parse errors (`planReplay` refuses on a commit or
-a result that does not parse, lines 556 and 572), the inline-table case where `setMcpIgnore` throws and
+a result that does not parse, lines 561 and 577), the inline-table case where `setMcpIgnore` throws and
 the replay refuses, `libraryAt` and `repoSkillsAt`, the non-policy files a commit carries, the rebase
 that runs first, and git mechanics, which `tla/ReplayTransaction.tla` covers.
 -/
@@ -150,7 +159,7 @@ inductive Res (α : Type) where
   | refused
 deriving DecidableEq
 
-/-- One commit's ops on one table (`src/repo.ts:565-573`): every op reads `start`, the remote policy
+/-- One commit's ops on one table (`src/repo.ts:570-578`): every op reads `start`, the remote policy
 before this commit's ops, and writes into the running text. -/
 def applyOps (start : Store K V) : List (K × Op V) → Store K V → Res (Store K V)
   | [], text => .ok text
@@ -160,7 +169,7 @@ def applyOps (start : Store K V) : List (K × Op V) → Store K V → Res (Store
     | .keep => applyOps start rest text
     | .write v => applyOps start rest (setKey text k v)
 
-/-- The commits in order (`src/repo.ts:551-574`): each starts from the text the previous one left. -/
+/-- The commits in order (`src/repo.ts:555-579`): each starts from the text the previous one left. -/
 def replay : List (List (K × Op V)) → Store K V → Res (Store K V)
   | [], text => .ok text
   | c :: cs, text =>
@@ -304,6 +313,25 @@ private theorem applyOps_lands (start : Store K V) (k : K) (v : Option V) :
       · exact applyOps_lands start k v rest text t h hall' hs'
       · refine applyOps_lands start k v rest _ t h hall' ?_
         simpa [setKey, Ne.symm hj] using hs'
+
+/-- Ops that each find their entry at its value before the commit, or at the local value, do not refuse. -/
+private theorem applyOps_ok (start : Store K V) :
+    ∀ (ops : List (K × Op V)) (text : Store K V),
+      (∀ kop ∈ ops, start kop.1 = kop.2.was ∨ start kop.1 = kop.2.now) → ∃ t, applyOps start ops text = .ok t
+  | [], text, _ => ⟨text, rfl⟩
+  | (k, op) :: rest, text, h => by
+    have hrest : ∀ kop ∈ rest, start kop.1 = kop.2.was ∨ start kop.1 = kop.2.now :=
+      fun kop hm => h kop (List.mem_cons_of_mem _ hm)
+    simp only [applyOps]
+    cases hstep : applyKeyed (start k) op with
+    | refuse =>
+      have hk := h (k, op) List.mem_cons_self
+      simp only at hk
+      unfold applyKeyed at hstep
+      rcases hk with hk | hk <;> simp [hk] at hstep
+      split at hstep <;> cases hstep
+    | keep => exact applyOps_ok start rest text hrest
+    | write v => exact applyOps_ok start rest _ hrest
 
 /-- A table whose ops did not refuse holds the local value at every key the commit changed and the
 remote's value at every other key. -/
@@ -449,18 +477,104 @@ inductive Field (K : Type) where
   | other (name : K)
 deriving DecidableEq, Repr
 
-/-- The `source_fields` case (`src/repo.ts:462-472`): a source the remote removed refuses; otherwise
-each field is guarded, `pin` and `follow` like any other. The fields are read from the running text
-and the changed ones are merged over them. -/
-def applyFields (cur : Option (Store (Field K) V)) (ops : List (Field K × Op V)) :
-    Res (Store (Field K) V) :=
+/-! ### Recorded follow moves -/
+
+/-- `FollowMove` (`src/repo.ts:159`) for one source: a pin move a sync made on its own to follow a ref. -/
+structure Move (V : Type) where
+  from_ : V
+  to : V
+deriving DecidableEq, Repr
+
+/-- `mergeMoves` (`src/repo.ts:167-175`) for one source: a move that starts where the merged one ended
+extends it, and any other move replaces it. -/
+def mergeMoves (merged : Option (Move V)) : List (Move V) → Option (Move V)
+  | [] => merged
+  | m :: ms =>
+    match merged with
+    | none => mergeMoves (some m) ms
+    | some e => mergeMoves (some (if e.to = m.from_ then ⟨e.from_, m.to⟩ else m)) ms
+
+/-- The moves lead from pin `p` to pin `q`, each starting where the one before it ended. -/
+def isRun (p : V) : List (Move V) → V → Prop
+  | [], q => p = q
+  | m :: ms, q => m.from_ = p ∧ isRun m.to ms q
+
+private theorem run_extends (s q : V) : ∀ (ms : List (Move V)) (p : V), isRun p ms q →
+    mergeMoves (some ⟨s, p⟩) ms = some ⟨s, q⟩
+  | [], p, h => by
+    simp only [isRun] at h
+    simp [mergeMoves, h]
+  | m :: ms, p, h => by
+    simp only [isRun] at h
+    simp only [mergeMoves, h.1, ite_true]
+    exact run_extends s q ms m.to h.2
+
+/-- An unbroken run of moves merges to the one move from its first pin to its last. A run that starts
+somewhere other than where the moves before it ended forgets them, so the merged move starts after the
+last pin change no move recorded. -/
+theorem moves_merge_to_their_last_run (prev : Option (Move V)) (p q : V) (ms : List (Move V))
+    (hne : ms ≠ []) (hrun : isRun p ms q) (hprev : ∀ e, prev = some e → e.to ≠ p) :
+    mergeMoves prev ms = some ⟨p, q⟩ := by
+  cases ms with
+  | nil => exact absurd rfl hne
+  | cons m ms =>
+    obtain ⟨from_, to⟩ := m
+    simp only [isRun] at hrun
+    obtain ⟨rfl, hrun⟩ := hrun
+    cases prev with
+    | none => exact run_extends from_ q ms to hrun
+    | some e =>
+      simp only [mergeMoves, hprev e rfl, ite_false]
+      exact run_extends from_ q ms to hrun
+
+private theorem mergeMoves_append (ys : List (Move V)) : ∀ (xs : List (Move V)) (prev : Option (Move V)),
+    mergeMoves prev (xs ++ ys) = mergeMoves (mergeMoves prev xs) ys
+  | [], _ => rfl
+  | x :: xs, prev => by
+    cases prev <;> simp [mergeMoves, mergeMoves_append ys xs]
+
+/-- `followedFrom` (`src/repo.ts:468`): the pin a remote move started at is the one the local commit
+started from, or the one an unpushed local move started at on its way there. -/
+def followedFrom (was : Option V) (localMove : Option (Move V)) (start : V) : Bool :=
+  decide (some start = was) || localMove.any fun m => decide (m.from_ = start ∧ some m.to = was)
+
+/-- `followed` (`src/repo.ts:469`) for the pin: the remote's merged move ends at the remote's pin and
+started where `followedFrom` accepts. -/
+def followedPin (cur was : Option V) (localMoves remoteMoves : List (Move V)) : Bool :=
+  (mergeMoves none remoteMoves).any fun m =>
+    decide (some m.to = cur) && followedFrom was (mergeMoves none localMoves) m.from_
+
+/-- Line 470: `!followed && current ≠ was` refuses. A followed pin passes whatever `was` holds, which is
+the guard of `applyKeyed` with the remote's own pin as `was`. Every other field keeps its `was`. -/
+def guardedOp (cur : Store (Field K) V) (localMoves remoteMoves : List (Move V)) :
+    Field K × Op V → Field K × Op V
+  | (.pin, op) => (.pin, if followedPin (cur .pin) op.was localMoves remoteMoves then ⟨cur .pin, op.now⟩ else op)
+  | kop => kop
+
+/-- The `source_fields` case (`src/repo.ts:462-474`): a source the remote removed refuses; otherwise
+each field is guarded, `follow` like any other and `pin` with its exemption. The fields are read from the
+running text and the changed ones are merged over them. -/
+def applyFields (cur : Option (Store (Field K) V)) (localMoves remoteMoves : List (Move V))
+    (ops : List (Field K × Op V)) : Res (Store (Field K) V) :=
   match cur with
   | none => .refused
-  | some c => applyOps c ops c
+  | some c => applyOps c (ops.map (guardedOp c localMoves remoteMoves)) c
 
 /-- A field edit refuses where the remote removed the source. -/
-theorem fields_refuse_a_removed_source (ops : List (Field K × Op V)) :
-    applyFields (none : Option (Store (Field K) V)) ops = .refused := rfl
+theorem fields_refuse_a_removed_source (localMoves remoteMoves : List (Move V)) (ops : List (Field K × Op V)) :
+    applyFields (none : Option (Store (Field K) V)) localMoves remoteMoves ops = .refused := rfl
+
+omit [DecidableEq K] in
+/-- An op the exemption does not touch reaches the guard as it is. -/
+private theorem mem_guarded (cur : Store (Field K) V) (localMoves remoteMoves : List (Move V))
+    (ops : List (Field K × Op V)) (f : Field K) (op : Op V) (hmem : (f, op) ∈ ops)
+    (hpin : f = .pin → followedPin (cur .pin) op.was localMoves remoteMoves = false) :
+    (f, op) ∈ ops.map (guardedOp cur localMoves remoteMoves) := by
+  refine List.mem_map.mpr ⟨(f, op), hmem, ?_⟩
+  cases f with
+  | pin => simp [guardedOp, hpin rfl]
+  | follow => rfl
+  | other n => rfl
 
 /-- `deliberate` (`src/repo.ts:359`): the commit changed `follow`, or changed `pin` with no recorded
 follow move from the old pin to the new one. -/
@@ -491,41 +605,152 @@ def fieldOps (names : List K) (before after : Store (Field K) V) (hasMove : Bool
     else []
 
 /-- A local change to any field of a source refuses when the remote changed that field to a different
-value, `pin` and `follow` included. The one local change that is not a field edit is a pin that moved by
-a recorded follow move, which `applyFollow` decides. -/
+value, `pin` and `follow` included. Two pins are decided elsewhere: a local pin that moved by a recorded
+follow move, which `applyFollow` decides, and a remote pin that only followed
+(`deliberate_edit_lands_over_follow_moves`). -/
 theorem source_field_conflict_refuses (names : List K) (before after cur : Store (Field K) V)
-    (hasMove : Bool) (f : Field K) (hname : ∀ n, f = .other n → n ∈ names)
+    (hasMove : Bool) (localMoves remoteMoves : List (Move V)) (f : Field K) (hname : ∀ n, f = .other n → n ∈ names)
     (hmove : f = .pin → emitsFollow (decide (before .pin ≠ after .pin)) (decide (before .follow ≠ after .follow)) hasMove = false)
+    (hremote : f = .pin → followedPin (cur .pin) (before .pin) localMoves remoteMoves = false)
     (hlocal : before f ≠ after f) (h1 : cur f ≠ before f) (h2 : cur f ≠ after f) :
-    applyFields (some cur) (fieldOps names before after hasMove) = .refused := by
-  refine applyOps_refuses cur _ f ⟨before f, after f⟩ ?_ h1 h2 cur
-  cases f with
-  | other n =>
-    refine List.mem_append_left _ ((mem_tableOps _ _ _ _ _).mpr ⟨?_, hlocal, rfl⟩)
-    exact List.mem_map.mpr ⟨n, hname n rfl, rfl⟩
-  | pin =>
-    refine List.mem_append_right _ ?_
-    have hd : deliberate (decide (before .pin ≠ after .pin)) (decide (before .follow ≠ after .follow)) hasMove = true := by
-      have := hmove rfl
-      cases hasMove <;> simp_all [emitsFollow, deliberate]
-    rw [ite_eq_left hd]
-    simp
-  | follow =>
-    refine List.mem_append_right _ ?_
-    simp [deliberate, hlocal]
+    applyFields (some cur) localMoves remoteMoves (fieldOps names before after hasMove) = .refused := by
+  refine applyOps_refuses cur _ f ⟨before f, after f⟩ (mem_guarded _ _ _ _ _ _ ?_ ?_) h1 h2 cur
+  · cases f with
+    | other n =>
+      refine List.mem_append_left _ ((mem_tableOps _ _ _ _ _).mpr ⟨?_, hlocal, rfl⟩)
+      exact List.mem_map.mpr ⟨n, hname n rfl, rfl⟩
+    | pin =>
+      refine List.mem_append_right _ ?_
+      have hd : deliberate (decide (before .pin ≠ after .pin)) (decide (before .follow ≠ after .follow)) hasMove = true := by
+        have := hmove rfl
+        cases hasMove <;> simp_all [emitsFollow, deliberate]
+      rw [ite_eq_left hd]
+      simp
+    | follow =>
+      refine List.mem_append_right _ ?_
+      simp [deliberate, hlocal]
+  · rintro rfl
+    exact hremote rfl
 
 /-- A deliberate edit replays `pin` and `follow` as one pair, so it also refuses when the remote changed
-the one of the two that the local commit left alone. -/
+the one of the two that the local commit left alone. No recorded move excuses a changed `follow`. -/
 theorem deliberate_edit_guards_pin_and_follow (names : List K) (before after cur : Store (Field K) V)
-    (hasMove : Bool) (f : Field K) (hf : f = .pin ∨ f = .follow)
+    (hasMove : Bool) (localMoves remoteMoves : List (Move V)) (f : Field K) (hf : f = .pin ∨ f = .follow)
     (hd : deliberate (decide (before .pin ≠ after .pin)) (decide (before .follow ≠ after .follow)) hasMove = true)
+    (hremote : f = .pin → followedPin (cur .pin) (before .pin) localMoves remoteMoves = false)
     (h1 : cur f ≠ before f) (h2 : cur f ≠ after f) :
-    applyFields (some cur) (fieldOps names before after hasMove) = .refused := by
-  refine applyOps_refuses cur _ f ⟨before f, after f⟩ (List.mem_append_right _ ?_) h1 h2 cur
-  rw [ite_eq_left hd]
-  rcases hf with rfl | rfl <;> simp
+    applyFields (some cur) localMoves remoteMoves (fieldOps names before after hasMove) = .refused := by
+  refine applyOps_refuses cur _ f ⟨before f, after f⟩
+    (mem_guarded _ _ _ _ _ _ (List.mem_append_right _ ?_) ?_) h1 h2 cur
+  · rw [ite_eq_left hd]
+    rcases hf with rfl | rfl <;> simp
+  · rintro rfl
+    exact hremote rfl
 
-/-- The `follow` case (`src/repo.ts:475-480`): the move lands only where the remote still follows
+omit [DecidableEq K] in
+private theorem mem_fieldOps (names : List K) (before after : Store (Field K) V) (hasMove : Bool)
+    (f : Field K) (op : Op V) (h : (f, op) ∈ fieldOps names before after hasMove) :
+    op = ⟨before f, after f⟩ := by
+  rcases List.mem_append.mp h with h | h
+  · exact ((mem_tableOps _ _ _ _ _).mp h).2.2
+  · split at h
+    · simp only [List.mem_cons, Prod.mk.injEq, List.not_mem_nil, or_false] at h
+      rcases h with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> rfl
+    · simp at h
+
+/-- A deliberate source update lands over a pin the remote only followed. The remote's recorded moves lead
+in one run from `base` to the remote's pin, and `base` is the pin the local commit started from, or the
+pin an unpushed run of local moves left on its way there. The local `pin` and `follow` both land, as long
+as the remote left every other field, `follow` included, where the commit found it or as the commit set it. -/
+theorem deliberate_edit_lands_over_follow_moves (names : List K) (before after cur : Store (Field K) V)
+    (hasMove : Bool) (localMoves remoteMoves : List (Move V)) (base was theirs : V)
+    (hd : deliberate (decide (before .pin ≠ after .pin)) (decide (before .follow ≠ after .follow)) hasMove = true)
+    (hwas : before .pin = some was) (hcur : cur .pin = some theirs)
+    (hr : remoteMoves ≠ []) (hrrun : isRun base remoteMoves theirs)
+    (hl : base = was ∨ (localMoves ≠ [] ∧ isRun base localMoves was))
+    (hrest : ∀ f, f ≠ .pin → cur f = before f ∨ cur f = after f) :
+    ∃ t, applyFields (some cur) localMoves remoteMoves (fieldOps names before after hasMove) = .ok t ∧
+      t .pin = after .pin ∧ t .follow = after .follow := by
+  have hrm := moves_merge_to_their_last_run none base theirs remoteMoves hr hrrun (by simp)
+  have hfol : followedPin (cur .pin) (before .pin) localMoves remoteMoves = true := by
+    rcases hl with rfl | ⟨hne, hlrun⟩
+    · simp [followedPin, followedFrom, hrm, hcur, hwas]
+    · have hlm := moves_merge_to_their_last_run none base was localMoves hne hlrun (by simp)
+      simp [followedPin, followedFrom, hrm, hlm, hcur, hwas]
+  have hops : ∀ f op, (f, op) ∈ (fieldOps names before after hasMove).map (guardedOp cur localMoves remoteMoves) →
+      op.now = after f ∧ (cur f = op.was ∨ cur f = op.now) := by
+    intro f op hm
+    obtain ⟨⟨g, o⟩, hmem, heq⟩ := List.mem_map.mp hm
+    have ho := mem_fieldOps names before after hasMove g o hmem
+    subst ho
+    cases g with
+    | pin =>
+      simp only [guardedOp, hfol, ite_true, Prod.mk.injEq] at heq
+      obtain ⟨rfl, rfl⟩ := heq
+      exact ⟨rfl, Or.inl rfl⟩
+    | follow =>
+      simp only [guardedOp, Prod.mk.injEq] at heq
+      obtain ⟨rfl, rfl⟩ := heq
+      exact ⟨rfl, hrest _ (by simp)⟩
+    | other n =>
+      simp only [guardedOp, Prod.mk.injEq] at heq
+      obtain ⟨rfl, rfl⟩ := heq
+      exact ⟨rfl, hrest _ (by simp)⟩
+  obtain ⟨t, ht⟩ := applyOps_ok cur _ cur fun kop hm => (hops kop.1 kop.2 hm).2
+  have hpair : ∀ f, f = .pin ∨ f = .follow → t f = after f := by
+    intro f hf
+    refine applyOps_lands cur f (after f) _ cur t ht (fun op hm => (hops f op hm).1) (Or.inr ⟨rfl, ?_⟩)
+    refine ⟨(guardedOp cur localMoves remoteMoves (f, ⟨before f, after f⟩)).2, List.mem_map.mpr ⟨(f, ⟨before f, after f⟩), ?_, ?_⟩⟩
+    · refine List.mem_append_right _ ?_
+      rw [ite_eq_left hd]
+      rcases hf with rfl | rfl <;> simp
+    · rcases hf with rfl | rfl <;> rfl
+  exact ⟨t, ht, hpair _ (Or.inl rfl), hpair _ (Or.inr rfl)⟩
+
+/-- A pin the remote set on purpose after its last recorded move refuses a deliberate local edit: the
+moves do not end at the remote's pin. A remote with no recorded move is the case of an empty list. -/
+theorem remote_pin_set_after_its_moves_refuses (names : List K) (before after cur : Store (Field K) V)
+    (hasMove : Bool) (localMoves remoteMoves : List (Move V))
+    (hd : deliberate (decide (before .pin ≠ after .pin)) (decide (before .follow ≠ after .follow)) hasMove = true)
+    (hlast : ∀ m, remoteMoves.getLast? = some m → some m.to ≠ cur .pin)
+    (h1 : cur .pin ≠ before .pin) (h2 : cur .pin ≠ after .pin) :
+    applyFields (some cur) localMoves remoteMoves (fieldOps names before after hasMove) = .refused := by
+  refine deliberate_edit_guards_pin_and_follow names before after cur hasMove localMoves remoteMoves .pin
+    (Or.inl rfl) hd (fun _ => ?_) h1 h2
+  rcases List.eq_nil_or_concat remoteMoves with rfl | ⟨ms, m, rfl⟩
+  · simp [followedPin, mergeMoves]
+  · have hm : some m.to ≠ cur .pin := hlast m (by simp)
+    cases hp : mergeMoves none ms with
+    | none => simp [followedPin, mergeMoves_append, mergeMoves, hp, hm]
+    | some e =>
+      by_cases he : e.to = m.from_ <;> simp [followedPin, mergeMoves_append, mergeMoves, hp, he, hm]
+
+/-- A pin the remote set on purpose and then followed on from refuses too. The moves after that change
+start at `chosen`, which is neither the pin the local commit started from nor the start of a local run
+that led there. -/
+theorem remote_pin_set_between_moves_refuses (names : List K) (before after cur : Store (Field K) V)
+    (hasMove : Bool) (localMoves earlier later : List (Move V)) (chosen theirs : V)
+    (hd : deliberate (decide (before .pin ≠ after .pin)) (decide (before .follow ≠ after .follow)) hasMove = true)
+    (hne : later ≠ []) (hrun : isRun chosen later theirs)
+    (hbreak : ∀ e, mergeMoves none earlier = some e → e.to ≠ chosen)
+    (hwas : some chosen ≠ before .pin)
+    (hlocal : ∀ m, mergeMoves none localMoves = some m → m.from_ = chosen → some m.to ≠ before .pin)
+    (h1 : cur .pin ≠ before .pin) (h2 : cur .pin ≠ after .pin) :
+    applyFields (some cur) localMoves (earlier ++ later) (fieldOps names before after hasMove) = .refused := by
+  refine deliberate_edit_guards_pin_and_follow names before after cur hasMove localMoves (earlier ++ later) .pin
+    (Or.inl rfl) hd (fun _ => ?_) h1 h2
+  have hrm : mergeMoves none (earlier ++ later) = some ⟨chosen, theirs⟩ := by
+    rw [mergeMoves_append]
+    exact moves_merge_to_their_last_run _ chosen theirs later hne hrun hbreak
+  have hfrom : followedFrom (before .pin) (mergeMoves none localMoves) chosen = false := by
+    cases hm : mergeMoves none localMoves with
+    | none => simp [followedFrom, hwas]
+    | some m =>
+      have := hlocal m hm
+      simpa [followedFrom, hwas] using this
+  simp [followedPin, hrm, hfrom]
+
+/-- The `follow` case (`src/repo.ts:477-482`): the move lands only where the remote still follows
 from the pin the move started at. The flag is `kept.push(op.move)`. -/
 def applyFollow (cur : Option (Src P R)) (from_ to : P) : Option (Src P R) × Bool :=
   match cur with
@@ -597,7 +822,7 @@ def hooksReplay (keys : List K) (remote before after : Store K H) : Bool :=
     | .ok none => true
     | .ok (some was) => decide (applyHook (remote k) was ≠ .refuse)
 
-/-- One commit on the whole policy: `opsBetween`, then `applyOp` for each op (`src/repo.ts:559-573`). A
+/-- One commit on the whole policy: `opsBetween`, then `applyOp` for each op (`src/repo.ts:564-578`). A
 hook op writes nothing, and nothing writes the parts no op covers. -/
 def replayCommit (keys : List K) (remote before after : Policy K V N S H U) : Res (Policy K V N S H U) :=
   if unreplayedChanged keys before after then .refused
@@ -608,7 +833,7 @@ def replayCommit (keys : List K) (remote before after : Policy K V N S H U) : Re
     | .ok ignore, .ok entries => .ok { remote with ignore, entries }
     | _, _ => .refused
 
-/-- The commits in order, each as its parent's policy and its own (`src/repo.ts:551-574`). -/
+/-- The commits in order, each as its parent's policy and its own (`src/repo.ts:555-579`). -/
 def replayPolicy (keys : List K) :
     List (Policy K V N S H U × Policy K V N S H U) → Policy K V N S H U → Res (Policy K V N S H U)
   | [], text => .ok text
@@ -855,11 +1080,12 @@ def fieldTable (es : List (String × String)) : Store (Field String) String
   | .follow => es.lookup "follow"
   | .other k => es.lookup k
 
-/-- The source after one local commit with no recorded follow move, read back as `repo`, `ref`, `pin`
-and `follow`; `none` for a refusal. -/
-def fieldsBack (cur : Option (List (String × String))) (before after : List (String × String)) :
-    Option (List (Option String)) :=
-  match applyFields (cur.map fieldTable)
+/-- The source after one local commit with no recorded follow move of its own, read back as `repo`, `ref`,
+`pin` and `follow`; `none` for a refusal. The moves are those of the earlier local commits and of the
+remote's. -/
+def fieldsBack (cur : Option (List (String × String))) (before after : List (String × String))
+    (localMoves remoteMoves : List (Move String) := []) : Option (List (Option String)) :=
+  match applyFields (cur.map fieldTable) localMoves remoteMoves
       (fieldOps ["repo", "ref"] (fieldTable before) (fieldTable after) false) with
   | .ok t => some [t (.other "repo"), t (.other "ref"), t .pin, t .follow]
   | .refused => none
@@ -885,6 +1111,28 @@ def src (pin follow : String) (ref : String := "main") (repo : String := "lib") 
 -- Both sides set the same pin: nothing to write, nothing refused.
 #guard fieldsBack (some (src "b" "false")) (src "a" "false") (src "b" "false")
   == some [some "lib", some "main", some "b", some "false"]
+
+-- "a deliberate source update (...) lands over the remote's automatic follow moves": `--to`, `--no-follow`,
+-- and a plain update that follows on, each over two moves.
+#guard fieldsBack (some (src "e" "true")) (src "a" "true") (src "o" "false") [] [⟨"a", "d"⟩, ⟨"d", "e"⟩]
+  == some [some "lib", some "main", some "o", some "false"]
+#guard fieldsBack (some (src "e" "true")) (src "a" "true") (src "a" "false") [] [⟨"a", "d"⟩, ⟨"d", "e"⟩]
+  == some [some "lib", some "main", some "a", some "false"]
+#guard fieldsBack (some (src "e" "true")) (src "a" "true") (src "b" "true") [] [⟨"a", "d"⟩, ⟨"d", "e"⟩]
+  == some [some "lib", some "main", some "b", some "true"]
+-- "a deliberate source update after an unpushed follow move lands ...": one move past, and the same move
+-- and then another.
+#guard fieldsBack (some (src "d" "true")) (src "b" "true") (src "o" "false") [⟨"a", "b"⟩] [⟨"a", "d"⟩]
+  == some [some "lib", some "main", some "o", some "false"]
+#guard fieldsBack (some (src "d" "true")) (src "b" "true") (src "o" "false") [⟨"a", "b"⟩] [⟨"a", "b"⟩, ⟨"b", "d"⟩]
+  == some [some "lib", some "main", some "o", some "false"]
+-- "... parks when the remote moved the pin on purpose after an automatic follow move".
+#guard fieldsBack (some (src "c" "false")) (src "a" "true") (src "a" "false") [] [⟨"a", "b"⟩] == none
+-- The remote set the pin to `c` on purpose and followed on from there, with and without a move before it.
+#guard fieldsBack (some (src "d" "true")) (src "a" "true") (src "o" "false") [] [⟨"c", "d"⟩] == none
+#guard fieldsBack (some (src "d" "true")) (src "a" "true") (src "o" "false") [] [⟨"a", "b"⟩, ⟨"c", "d"⟩] == none
+-- The remote followed on and then stopped following: a moved pin does not excuse the changed flag.
+#guard fieldsBack (some (src "d" "false")) (src "a" "true") (src "b" "true") [] [⟨"a", "d"⟩] == none
 
 -- "a rejected push replays a follow move": it lands from the pin it started at.
 #guard applyFollow (some (followed 1)) 1 2 == (some (followed 2), true)
